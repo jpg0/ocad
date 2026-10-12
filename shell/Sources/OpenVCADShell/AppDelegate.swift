@@ -351,22 +351,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         let numberSize: CGFloat = 2.5
 
         let gap = large + 2
-        let xAxis = SCNVector3(1, 0, 0), zAxis = SCNVector3(0, 0, 1)
-        // Face the default view: X and Z numbers face -Y.
-        let front = SCNVector3(0, -1, 0)
+        // Label orientation per axis, as (reading direction, face normal);
+        // TextLabel derives the up vector. Tuned by eye against the view.
+        let xLabel = (reading: SCNVector3(1, 0, 0), normal: SCNVector3(0, -1, 0))
+        let yLabel = (reading: SCNVector3(0, 0, -1), normal: SCNVector3(1, 0, 0))
+        let zLabel = (reading: SCNVector3(0, -1, 0), normal: SCNVector3(1, 0, 0))
         for tick in plan.ticks where tick.large {
             let text = String(Int(tick.offset))
             let o = tick.offset
             axesNode.addChildNode(TextLabel.node(
-                text, reading: xAxis, normal: front, at: SCNVector3(o, 0, gap), size: numberSize, color: .white))
-            // Y numbers: spun +90 deg about Y, in place.
+                text, reading: xLabel.reading, normal: xLabel.normal, at: SCNVector3(o, 0, gap),
+                size: numberSize, color: .white))
             axesNode.addChildNode(TextLabel.node(
-                text, reading: SCNVector3(0, 0, -1), normal: SCNVector3(1, 0, 0),
-                at: SCNVector3(0, o, gap), size: numberSize, color: .white))
-            // Z numbers: spun +90 deg about Z, in place.
+                text, reading: yLabel.reading, normal: yLabel.normal, at: SCNVector3(0, o, gap),
+                size: numberSize, color: .white))
             axesNode.addChildNode(TextLabel.node(
-                text, reading: zAxis, normal: SCNVector3(1, 0, 0),
-                at: SCNVector3(-gap, 0, o), size: numberSize, color: .white))
+                text, reading: zLabel.reading, normal: zLabel.normal, at: SCNVector3(-gap, 0, o),
+                size: numberSize, color: .white))
         }
     }
 
