@@ -360,7 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
             let text = String(Int(tick.offset))
             let o = tick.offset
             axesNode.addChildNode(TextLabel.node(
-                text, reading: xLabel.reading, normal: xLabel.normal, at: SCNVector3(o, 0, gap),
+                text, reading: xLabel.reading, normal: xLabel.normal, at: SCNVector3(o, -gap, 0),
                 size: numberSize, color: .white))
             axesNode.addChildNode(TextLabel.node(
                 text, reading: yLabel.reading, normal: yLabel.normal, at: SCNVector3(0, o, gap),
