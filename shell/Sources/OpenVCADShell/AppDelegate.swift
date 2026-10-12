@@ -145,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         gizmoView.translatesAutoresizingMaskIntoConstraints = false
         gizmoView.backgroundColor = .clear
         gizmoView.allowsCameraControl = false
+        gizmoView.isPlaying = true
         gizmoView.isHidden = !gizmoVisible
         buildGizmoScene()
         sceneView.addSubview(gizmoView)
@@ -211,6 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         sceneView.scene = scene
         sceneView.pointOfView = cameraNode
         sceneView.delegate = self
+        // Keep the render loop running so the corner indicator tracks the view.
+        sceneView.isPlaying = true
     }
 
     /// Frame the model: put the camera a few radii away along a three-quarter
@@ -339,15 +342,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         axesNode.addChildNode(LineBuilder.node(smallSegments, color: NSColor(white: 0.45, alpha: 1)))
         axesNode.addChildNode(LineBuilder.node(largeSegments, color: NSColor(white: 0.75, alpha: 1)))
 
-        // Labels: the axis name at the positive end, and a number on each large
-        // mark. Drawn on top (they ignore the depth buffer) so the part never
-        // hides them, and billboarded so they always face the camera.
+        // A number on each large mark, drawn on top (they ignore the depth
+        // buffer) and billboarded so they always face the camera. The axis
+        // names live on the corner indicator, so they are not repeated here.
         let numberSize: CGFloat = 2.5
-        let letterSize: CGFloat = 4
-        let end = plan.range + large * 2
-        axesNode.addChildNode(TextLabel.node("X", at: SCNVector3(end, 0, 0), size: letterSize, color: .systemRed))
-        axesNode.addChildNode(TextLabel.node("Y", at: SCNVector3(0, end, 0), size: letterSize, color: .systemGreen))
-        axesNode.addChildNode(TextLabel.node("Z", at: SCNVector3(0, 0, end), size: letterSize, color: .systemBlue))
 
         let gap = large + 2
         for tick in plan.ticks where tick.large {
@@ -411,14 +409,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         node.pivot = SCNMatrix4MakeTranslation((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, 0)
         node.scale = SCNVector3(0.32, 0.32, 0.32)
         node.position = position
+        // Always face the viewer: the axis lines turn with the model, but the
+        // letters stay readable.
+        node.constraints = [SCNBillboardConstraint()]
         return node
     }
 
     /// Match the indicator to the view: the fixed gizmo camera sees world axes
     /// rotated by the inverse of the main camera's orientation, which is how the
-    /// main camera sees them.
+    /// main camera sees them. Read the renderer's own point of view, since the
+    /// camera controller drives that node.
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-        let q = cameraNode.presentation.orientation
+        guard gizmoVisible, let pov = renderer.pointOfView else { return }
+        let q = pov.presentation.orientation
         gizmoContent.orientation = SCNQuaternion(x: -q.x, y: -q.y, z: -q.z, w: q.w)
     }
 }
@@ -440,8 +443,9 @@ enum TextLabel {
         material.lightingModel = .constant
         material.diffuse.contents = color
         material.isDoubleSided = true
-        material.readsFromDepthBuffer = false
-        material.writesToDepthBuffer = false
+        // Participate in depth so a label behind the part is occluded.
+        material.readsFromDepthBuffer = true
+        material.writesToDepthBuffer = true
         text.materials = [material]
 
         let node = SCNNode(geometry: text)
