@@ -5,7 +5,7 @@ A code-first desktop application for designing 3D objects with an OpenSCAD-like 
 ## Language
 
 **Model**:
-A user-authored OCaml program, written in the Modelling DSL, that evaluates to a Geometry tree.
+A user-authored OCaml program, written in the Modelling DSL, that evaluates to a Geometry tree; saved as a UTF-8 `.ocad` file.
 _Avoid_: Script, design, project file
 
 **Modelling DSL**:

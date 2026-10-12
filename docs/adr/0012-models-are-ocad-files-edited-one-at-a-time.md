@@ -1,15 +1,19 @@
-# The Shell edits one Model file at a time; a Model is a `.ml` file
+# The Shell edits one Model file at a time; a Model is an `.ocad` file
 
 The Shell now needs New, Open, Save, Save As and Open Recent. Two decisions
 were open: what a Model *is* on disk, and whether the Shell becomes a
 document-based (`NSDocument`) app to get those for free.
 
-A Model is written in the Modelling DSL, which is OCaml (ADR-0007), and the
-Engine already ships Models as `engine/examples/*.ml`. That settles the format:
-a Model is an ordinary **`.ml` file, UTF-8 encoded** — plain OCaml source, no
-wrapper, no custom `.vcad` container. Keeping the `.ml` extension means a Model
-is still highlighted and tool-able in any OCaml editor, and the Engine's own
-examples are Models the Shell can open as-is.
+A Model is written in the Modelling DSL, which is OCaml (ADR-0007), and its
+contents are ordinary OCaml source. On disk it is an **`.ocad` file, UTF-8
+encoded** — OpenVCAD's own extension, the way OpenSCAD names its sources
+`.scad`. The extension is the whole difference: the bytes are plain OCaml, so
+evaluation (ADR-0003) is unchanged, and the Shell's highlighting is by content,
+not by name. Saving as `.ml` would have made a Model indistinguishable from any
+other OCaml module in the user's tree; `.ocad` says what it is. The Engine's
+bundled fixture Models under `engine/examples/*.ml` keep the `.ml` suffix — they
+are Engine test material, not Shell documents — and the Shell opens them anyway,
+since `.ml` is offered alongside `.ocad` in the Open and Save panels.
 
 The Shell stays a **plain, non-document app** (ADR-0001). It holds one Model per
 window, tracks the current file URL and an edited flag, and offers the usual
@@ -42,6 +46,8 @@ stay in step, and calls `clearRecentDocuments(_:)` when its list is cleared.
   `NSDocument` app, or an explicit multi-document model), not extending it.
 - A Model's identity is its file URL. New/Open/Close/Quit prompt when the
   buffer has unsaved changes and save first if asked.
-- There is no document type to register, so the Shell will open any plain-text
-  file, and a `.ml` file is not double-clickable *into* OpenVCAD — it belongs to
-  the system's OCaml tooling.
+- `.ocad` is a convention, not yet a registered type. The Shell is unbundled, so
+  it can claim no UTI: it will open any plain-text file, and a `.ocad` file is
+  not double-clickable *into* OpenVCAD until the app ships as a bundle that
+  declares the extension. Until then the Shell sets the extension on Save and
+  filters the panels, which is all a `.swift run` build can do.

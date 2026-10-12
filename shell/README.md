@@ -30,7 +30,7 @@ The Shell finds the binaries by convention (run it from `shell/`) or via
 | `Sources/OpenVCADKit/Engine.swift` | warm Engine pool client (framed protocol) |
 | `Sources/OpenVCADKit/Kernel.swift` | one-shot Kernel client |
 | `Sources/OpenVCADKit/Pipeline.swift` | Model → Engine → Kernel → `Render` |
-| `Sources/OpenVCADKit/ModelFile.swift` | read/write a Model's `.ml` source |
+| `Sources/OpenVCADKit/ModelFile.swift` | read/write a Model's `.ocad` source |
 | `Sources/OpenVCADKit/RecentFiles.swift` | the Open Recent list, persisted in `UserDefaults` |
 | `Sources/OpenVCADShell/` | the AppKit app (editor, SceneKit viewport, status) |
 | `Sources/probe/` | a tiny CLI over the pipeline, for headless debugging |
@@ -42,7 +42,8 @@ the real warm Engine pool and the real Kernel.
 
 ## Notes
 
-- A Model is an OCaml **`.ml` file**, and the Shell edits **one at a time**
+- A Model is an OCaml **`.ocad` file** (its own extension, like OpenSCAD's
+  `.scad`), and the Shell edits **one at a time**
   (ADR-0012): File ▸ New/Open/Save/Save As, an Open Recent submenu, and the
   usual ⌘N/O/S/W (⇧⌘S to Save As). Unsaved changes are always asked about
   before New/Open/Close/Quit. Not an `NSDocument` app — the window's
@@ -51,6 +52,11 @@ the real warm Engine pool and the real Kernel.
   lifetime, so an edit costs ~3 ms, not a process spawn.
 - **Fidelity is shown, not hidden.** A Model that looks right but degraded to
   triangle soup turns the status bar orange and names the degradation (ADR-0005).
+- **STL export** (the toolbar button, or File ▸ Export STL… ⌘⇧E) re-tessellates
+  at a finer tolerance than the preview (`Pipeline.exportTessellationDeg`), so
+  the saved facets are printer-ready while the viewport stays fast. That
+  tolerance is a per-request field on the Engine protocol; preview and export
+  share one warm Engine.
 - The viewport is SceneKit with a fixed three-quarter camera; `allowsCameraControl`
   gives free orbit.
 - The GUI window itself is not verified here (no display); the app compiles and

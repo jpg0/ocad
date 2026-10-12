@@ -16,6 +16,11 @@ final class ModelFileTests: XCTestCase {
         super.tearDown()
     }
 
+    func testNewModelsAreNamedOcad() {
+        XCTAssertEqual(ModelFile.fileExtension, "ocad")
+        XCTAssertEqual(ModelFile.defaultName, "Untitled.ocad")
+    }
+
     func testRoundTrip() throws {
         let source = """
         (* A Model. *)

@@ -53,11 +53,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var recentFiles = RecentFiles()
     private var recentMenu: NSMenu!
 
-    /// What New/Open/Save will offer: a Model is OCaml source, so `.ml` first,
-    /// with plain text as a fallback.
+    /// What New/Open/Save will offer: a Model is our own `.ocad` file, but
+    /// `.ml` is still offered (the Engine's bundled examples are named that
+    /// way) and any other plain text opens too.
     private static let modelContentTypes: [UTType] = {
         var types: [UTType] = []
-        if let ml = UTType(filenameExtension: "ml") { types.append(ml) }
+        for ext in [ModelFile.fileExtension, "ml", "txt"] {
+            if let type = UTType(filenameExtension: ext) { types.append(type) }
+        }
         types.append(.sourceCode)
         types.append(.plainText)
         return types
@@ -645,12 +648,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     // MARK: - Export
 
-    /// Save the Mesh the viewport is showing as a binary STL. The Mesh is the
-    /// one already on screen (the *preview* tessellation); export-quality
-    /// re-tessellation is a later refinement (CONTEXT.md, *Tessellation
-    /// quality*).
+    /// Save the Model in the editor as a binary STL. `Pipeline.exportSTL`
+    /// re-tessellates at *export* quality — finer than the preview (CONTEXT.md,
+    /// *Tessellation quality*) — on the same serial render queue, so the warm
+    /// Engine is never driven from two places at once.
     @objc private func exportSTL(_ sender: Any?) {
-        guard let mesh = lastMesh, !mesh.triangles.isEmpty else {
+        guard pipeline != nil, let mesh = lastMesh, !mesh.triangles.isEmpty else {
             status.stringValue = "nothing to export yet"
             status.textColor = .systemOrange
             return
@@ -661,21 +664,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         panel.allowedContentTypes = [UTType(filenameExtension: "stl") ?? .data]
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.write(mesh: mesh, to: url)
+            guard response == .OK, let url = panel.url, let self else { return }
+            self.export(to: url)
         }
     }
 
-    /// Write the Mesh and report the outcome in the status bar, so a failed or
-    /// empty export is never silent.
-    private func write(mesh: Mesh, to url: URL) {
-        do {
-            try mesh.binarySTL().write(to: url, options: .atomic)
-            status.stringValue = "exported \(mesh.triangles.count) triangles to \(url.lastPathComponent)"
-            status.textColor = .secondaryLabelColor
-        } catch {
-            status.stringValue = "export failed: \(error.localizedDescription)"
-            status.textColor = .systemRed
+    /// Re-render the Model at export quality and write it, reporting the outcome
+    /// in the status bar (and an alert) so a failed or empty export is never
+    /// silent.
+    private func export(to url: URL) {
+        guard let pipeline else { return }
+        let model = editor.string
+        status.stringValue = "exporting STL…"
+        status.textColor = .secondaryLabelColor
+        renderQueue.async { [weak self] in
+            do {
+                let mesh = try pipeline.exportSTL(model: model, to: url)
+                DispatchQueue.main.async {
+                    self?.status.stringValue =
+                        "exported \(mesh.triangles.count) triangles to \(url.lastPathComponent)"
+                    self?.status.textColor = .secondaryLabelColor
+                }
+            } catch {
+                DispatchQueue.main.async { self?.report(error, while: "export") }
+            }
         }
     }
 

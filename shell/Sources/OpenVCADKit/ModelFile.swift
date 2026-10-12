@@ -3,8 +3,10 @@ import Foundation
 /// Reading and writing a Model's source.
 ///
 /// A Model is an OCaml program (CONTEXT.md, *Model*), and lives on disk as an
-/// ordinary `.ml` file, UTF-8 encoded — the same shape as the Engine's own
-/// `engine/examples/*.ml`. AppKit-free and testable (ADR-0011, ADR-0012).
+/// OpenVCAD file — `.ocad`, UTF-8 encoded — the way OpenSCAD uses `.scad`. The
+/// contents are still ordinary OCaml source, so nothing about evaluation
+/// changes; only the extension marks it as a Model. AppKit-free and testable
+/// (ADR-0011, ADR-0012).
 public enum ModelFile {
     public enum Failure: Error, CustomStringConvertible {
         case notUTF8(URL)
@@ -17,8 +19,11 @@ public enum ModelFile {
         }
     }
 
+    /// A Model's extension.
+    public static let fileExtension = "ocad"
+
     /// What a new, unsaved Model is called.
-    public static let defaultName = "Untitled.ml"
+    public static let defaultName = "Untitled.\(fileExtension)"
 
     public static func read(_ url: URL) throws -> String {
         let data = try Data(contentsOf: url)
