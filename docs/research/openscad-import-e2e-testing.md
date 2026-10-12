@@ -61,8 +61,8 @@ and writes to `out/`; it hard-codes this machine's OpenSCAD path.)
 | `Old/example005`, `022`, `024` | — | — | — | — | — | Kernel timeout (>45 s) |
 
 Volumes are from the tree path; the DSL path is identical to it in every row.
-`example014` and `example018` moved to exact matches once bugs 1 and 2 below were
-fixed.
+`example014` and `example018` moved to exact matches once the translator bugs
+were fixed; the cone cases below moved once the Kernel adapter was fixed.
 
 `geomdiff` for `Functions/functions`: 1.1 mm³ left each way across ~500 slivers —
 pure faceting; an excellent match. `geomdiff` is unreliable on the
@@ -71,29 +71,40 @@ the finding below.
 
 ## Fixes applied
 
-Two bugs were fixed in `crates/scad-import` (the importer only — vcad is
-untouched; the importer adapts OpenSCAD to the Kernel's conventions):
+Three bugs were fixed in our own crates — `third_party/vcad` is untouched; the
+front-end and the Kernel adapter absorb its conventions:
 
 1. **`cube(size, center)`.** `prim_cube` now reads the positional `center` flag
-   (`src/builtins.rs`), mirroring `prim_cylinder`.
+   (`crates/scad-import/src/builtins.rs`), mirroring `prim_cylinder`.
 2. **Euler order.** `shape.rs` gained `matrix_from_vcad_euler`,
-   `vcad_euler_from_matrix`, and `oscad_euler_to_vcad`, and `builtins.rs` now
-   routes `rotate([x,y,z])`, axis-angle `rotate(a,v)`, and `multmatrix` through
-   them, so the emitted `Op::Rotate` angles name the same orientation to vcad
+   `vcad_euler_from_matrix`, and `oscad_euler_to_vcad`, and `builtins.rs` routes
+   `rotate([x,y,z])`, axis-angle `rotate(a,v)`, and `multmatrix` through them, so
+   the emitted `Op::Rotate` angles name the same orientation to vcad
    (`Rx·Ry·Rz`) as OpenSCAD means (`Rz·Ry·Rx`). Because the DSL printer emits
    those same angles and the engine lowers them to the same op, the DSL path is
-   fixed too — no engine or Kernel change is needed.
+   fixed too — no engine change is needed.
+3. **Widening and zero-radius cones.** vcad's `Solid::cone` is wrong when
+   `radius_top > radius_bottom` (it produces a bottom radius of `radius_top` and a
+   top radius of `2·radius_top − radius_bottom`). The frustum *volume and bbox are
+   symmetric* in `r1/r2`, so this hid for a long time. `crates/kernel-host/src/realize.rs`
+   now lowers any such cone to a rotated cone with `radius_bottom ≥ radius_top` —
+   the regime vcad renders correctly. This fixes widening frustums
+   (`cylinder(r1<r2)`) *and* zero-radius cones (`cylinder(r1=0, …)`), which vcad
+   also botched.
 
 Regression tests: `shape::tests::oscad_euler_converts_to_vcad_order`,
 `shape::tests::axis_angle_recovers_vcad_euler` (property tests over a spread of
-angles including gimbal lock), `cube_positional_center_is_honored`, and
-`multi_axis_rotate_uses_the_kernels_euler_order`. `cargo test --workspace` and
-`dune test` are green (39 importer tests).
+angles including gimbal lock), `cube_positional_center_is_honored`,
+`multi_axis_rotate_uses_the_kernels_euler_order`,
+`widening_cone_keeps_its_bottom_and_top_radii`, and
+`zero_bottom_radius_cone_is_correct_and_closed`.
 
-Re-run after the fix: `example014` and `example018` now match the reference
-exactly. The direct `scad-import in.scad out.stl`, `--to stl`, `-o`, and
-`stdin → stdout` CLI forms all render identically to the reference on these
-cases (verifying the CLI, not just the library).
+Re-run after the fixes: `example014`, `example018`, and the cone cases
+(`tipdown_cone`, `axisangle`, `rot_twoarg_axis`) all match the reference exactly,
+through both the tree and DSL paths. The direct `scad-import in.scad out.stl`,
+`--to stl`, `-o`, and `stdin → stdout` CLI forms render identically to the
+reference. `cargo test --workspace`, `cargo clippy --workspace -- -D warnings`,
+and `dune test` are green.
 
 ## Bugs found
 
@@ -131,11 +142,9 @@ rotate([30,20,10]) cube([10,2,2], center=true);
 ref bbox `(-5.024,-2.139,-2.994)..(5.024,2.139,2.994)`,
 importer bbox `(-5.132,-2.887,-2.382)..(5.132,2.887,2.382)`.
 
-`Old/example014` misses by 2.35 mm for exactly this reason. **Fix:** the
-`Op::Rotate` convention must be pinned (see *Recommendation* below); the doc
-comments in `geometry.rs` ("applied X then Y then Z") and `shape.rs`
-("vcad's convention, which OpenSCAD's `rotate([x,y,z])` matches") are both
-inaccurate today.
+`Old/example014` missed by 2.35 mm for exactly this reason. **Fixed** by
+converting OpenSCAD's angles to the Kernel's order in the importer (see *Fixes
+applied*).
 
 ### 3. `rotate(a, v)` axis-angle inherits bug 2  *(translator — fixed with bug 2)*
 
@@ -149,17 +158,14 @@ rotate(a=30, v=[1,1,0]) cube([10,2,2], center=true);
 ref bbox `(-5.086,-1.621,-2.987)..(5.086,1.621,2.987)`,
 importer `(-5.086,-2.265,-2.764)..(5.086,2.265,2.764)`.
 
-### 4. `cylinder(r1=0, …)` — broken solid through the tree path  *(translator + Kernel)*
+### 4. `cylinder(r1=0, …)` — broken solid through the tree path  *(fixed)*
 
-`cylinder(r1=0, r2=5, h=10)` becomes `Op::Cone { radius_bottom: 0, … }`. The
-Kernel realizes that as a **non-watertight, two-body mesh of double the radius**
+`cylinder(r1=0, r2=5, h=10)` becomes `Op::Cone { radius_bottom: 0, … }`. vcad
+realized that as a **non-watertight, two-body mesh of double the radius**
 (bbox `±10` instead of `±5`; volume 1035 vs the true 258.8; 72 open edges) — and
-reports `fidelity: analytic`. The DSL printer happens to *avoid* this: for a zero
-bottom radius it emits the flipped `cone` with a positive bottom radius, so the
-DSL path yields the correct 258.8 mm³.
-
-**Fix:** either fix `vcad`'s cone with a zero radius, or have the importer lower
-zero-radius cones the same way the DSL printer does.
+reported `fidelity: analytic`. The same `radius_top > radius_bottom` cone bug
+from *Fixes applied* item 3 is the root cause: the Kernel adapter now flips such
+cones, and both the tree and DSL paths yield the correct 258.8 mm³.
 
 ### 5. Cones with `radius_top = 0` mesh with inverted winding  *(Kernel)*
 
@@ -240,28 +246,26 @@ scope, which is a documented divergence.
   and bounds; `tree|dsl` `geomdiff` empty where checkable). The centring/anchor
   reconstruction, negative-literal parenthesisation, and the tip-down cone
   workaround all behave.
-- **It inherits bug 2/3:** because the printer emits the imported `Rotate`
-  angles verbatim, a DSL Model printed from `rotate([30,20,10])` evaluates to the
-  same (wrong-relative-to-OpenSCAD) orientation as the tree path. The importer
-  is the right place to fix this, so both outputs follow.
-- **It is *more* robust than the tree path for `cylinder(r1=0,…)`**, whose raw
-  `Cone{radius_bottom:0}` the Kernel breaks on (bug 4).
+- **It inherits bugs 2/3 and 4** — the printer emits the imported angles and cone
+  verbatim, so both paths are wrong together. The fixes above are in the importer
+  and the Kernel adapter, so the DSL follows automatically.
 
 ## Recommendation
 
-The two translator bugs are **fixed** (see *Fixes applied*). The remaining work
-falls into two piles:
+Three bugs are **fixed** (see *Fixes applied*). What remains is:
 
 - **Translator coverage** (cheap, improves how many real models import): unary
   `+`; `s.x/.y/.z` member access; `assert`/`echo` as expressions; hoisting
   top-level module/function definitions so forward references resolve; a sane
   `version()`. Each is a self-contained change in `parser.rs`/`eval.rs`.
-- **Kernel** (bugs 4–8): the silent cone `intersection` (6) is the most serious,
-  since it defeats the fidelity reporting that is supposed to make exactly this
-  class of error impossible to miss; then the non-watertight boolean outputs (7),
-  the zero-radius cone and inverted cone winding (4–5), and the union performance
-  (8).
+- **Kernel** (bugs 5–8, all inside vcad): the silent cone `intersection` (6) is
+  the most serious, since it defeats the fidelity reporting that is supposed to
+  make exactly this class of error impossible to miss. Then the non-watertight
+  boolean fallbacks (7) — which also cap `panoply` at ~6% (2.7% per conical
+  hole) — inverted cone winding (5), and union performance (8). None can be fixed
+  from `kernel-host` without vcad changes.
 
-If the Kernel's Euler order is ever changed to OpenSCAD's `Rz·Ry·Rx`, the
-importer's conversion (`oscad_euler_to_vcad`) becomes an identity and can be
-removed — but until then it is the correct adapter.
+If vcad's Euler order is ever changed to OpenSCAD's `Rz·Ry·Rx`, the importer's
+conversion (`oscad_euler_to_vcad`) becomes an identity; if vcad's cone is fixed,
+the flip in `kernel-host/src/realize.rs` becomes a no-op. Both stay as the
+correct adapters until then.
