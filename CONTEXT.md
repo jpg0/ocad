@@ -1,0 +1,41 @@
+# OpenVCAD
+
+A code-first desktop application for designing 3D objects with an OpenSCAD-like workflow: edit a Model as OCaml code, see a live 3D preview.
+
+## Language
+
+**Model**:
+A user-authored OCaml program, written in the Modelling DSL, that evaluates to a Geometry tree.
+_Avoid_: Script, design, project file
+
+**Modelling DSL**:
+The OCaml-embedded vocabulary (primitives, transforms, booleans, extrusions) in which a Model is written.
+_Avoid_: SCAD, scripting language
+
+**Geometry tree**:
+The immutable, content-hashable value a Model evaluates to; the single description of a shape that every front-end produces and the Kernel consumes.
+_Avoid_: Scene graph, CSG tree, AST
+
+**Kernel**:
+The geometry engine (vcad, in Rust) that turns a Geometry tree into a Mesh.
+_Avoid_: Backend, CAD engine
+
+**Engine**:
+The OCaml process that evaluates Models and brokers requests to the Kernel.
+_Avoid_: Server, backend
+
+**Shell**:
+The native macOS application (editor, viewport, controls) that the user sees.
+_Avoid_: Frontend, GUI process
+
+**Mesh**:
+The tessellated triangle result of evaluating a Geometry tree, used for preview and export.
+_Avoid_: Render, model output
+
+**Tessellation quality**:
+The resolution at which the Kernel approximates curved surfaces when producing a Mesh; chosen per request (preview vs export), never stored in the Geometry tree.
+_Avoid_: $fn, resolution, facets
+
+**OpenSCAD import**:
+A possible future front-end that converts `.scad` source into a Geometry tree (or Modelling DSL source). Not part of v1, but the Geometry tree must not preclude it.
+_Avoid_: SCAD compatibility mode
