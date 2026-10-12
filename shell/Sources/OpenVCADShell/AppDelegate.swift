@@ -31,7 +31,7 @@ cube ~size:(v 20. 20. 20.) ()
 -- cylinder ~radius:5. ~height:40. ()
 """
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SCNSceneRendererDelegate {
     private var window: NSWindow!
     private var editor: NSTextView!
     private var sceneView: SCNView!
@@ -42,6 +42,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     private var axesVisible = true
     private var axesButton: NSButton!
     private var lastMesh: Mesh?
+
+    // The corner orientation indicator.
+    private let gizmoContent = SCNNode()
+    private let gizmoCameraNode = SCNNode()
+    private var gizmoView: PassthroughSCNView!
+    private var gizmoVisible = true
+    private var gizmoButton: NSButton!
     private var pipeline: Pipeline?
     private var debounce: Timer?
     private let renderQueue = DispatchQueue(label: "openvcad.render")
@@ -85,6 +92,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         axesButton.toolTip = "Show the X, Y and Z axes, graduated in millimetres"
         stack.addArrangedSubview(axesButton)
 
+        gizmoButton = NSButton(title: "XYZ", target: self, action: #selector(toggleGizmo(_:)))
+        gizmoButton.setButtonType(.pushOnPushOff)
+        gizmoButton.state = gizmoVisible ? .on : .off
+        gizmoButton.image = NSImage(systemSymbolName: "cube.transparent", accessibilityDescription: "Orientation")
+        gizmoButton.imagePosition = .imageLeading
+        gizmoButton.toolTip = "Show the orientation indicator in the corner"
+        stack.addArrangedSubview(gizmoButton)
+
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         stack.addArrangedSubview(spacer)
@@ -123,6 +138,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         sceneView.autoenablesDefaultLighting = false
         sceneView.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
         buildScene()
+
+        // Corner orientation indicator, over the bottom-left of the viewport.
+        // Passthrough so it never steals the orbit gestures behind it.
+        gizmoView = PassthroughSCNView()
+        gizmoView.translatesAutoresizingMaskIntoConstraints = false
+        gizmoView.backgroundColor = .clear
+        gizmoView.allowsCameraControl = false
+        gizmoView.isHidden = !gizmoVisible
+        buildGizmoScene()
+        sceneView.addSubview(gizmoView)
+        NSLayoutConstraint.activate([
+            gizmoView.leadingAnchor.constraint(equalTo: sceneView.leadingAnchor, constant: 10),
+            gizmoView.bottomAnchor.constraint(equalTo: sceneView.bottomAnchor, constant: -10),
+            gizmoView.widthAnchor.constraint(equalToConstant: 96),
+            gizmoView.heightAnchor.constraint(equalToConstant: 96),
+        ])
 
         split.addArrangedSubview(editorScroll)
         split.addArrangedSubview(sceneView)
@@ -179,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         scene.rootNode.addChildNode(content)
         sceneView.scene = scene
         sceneView.pointOfView = cameraNode
+        sceneView.delegate = self
     }
 
     /// Frame the model: put the camera a few radii away along a three-quarter
@@ -326,6 +358,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
             axesNode.addChildNode(TextLabel.node(text, at: SCNVector3(gap, 0, o), size: numberSize, color: .white))
         }
     }
+
+    // MARK: - Orientation gizmo
+
+    @objc private func toggleGizmo(_ sender: NSButton) {
+        gizmoVisible = sender.state == .on
+        gizmoView.isHidden = !gizmoVisible
+    }
+
+    /// A tiny fixed scene: R/G/B axes with labels, seen by a fixed camera. The
+    /// content is rotated to match the main camera each frame
+    /// (see `renderer(_:updateAtTime:)`), so it reads as a compass.
+    private func buildGizmoScene() {
+        let scene = SCNScene()
+
+        let camera = SCNCamera()
+        camera.usesOrthographicProjection = true
+        camera.orthographicScale = 1.6
+        gizmoCameraNode.camera = camera
+        gizmoCameraNode.position = SCNVector3(0, 0, 3)
+        scene.rootNode.addChildNode(gizmoCameraNode)
+
+        let length: Float = 1
+        let back: Float = 0.35
+        gizmoContent.addChildNode(
+            LineBuilder.node([SCNVector3(-back, 0, 0), SCNVector3(length, 0, 0)], color: .systemRed))
+        gizmoContent.addChildNode(
+            LineBuilder.node([SCNVector3(0, -back, 0), SCNVector3(0, length, 0)], color: .systemGreen))
+        gizmoContent.addChildNode(
+            LineBuilder.node([SCNVector3(0, 0, -back), SCNVector3(0, 0, length)], color: .systemBlue))
+
+        let tip = length + 0.32
+        gizmoContent.addChildNode(gizmoLabel("X", SCNVector3(tip, 0, 0), .systemRed))
+        gizmoContent.addChildNode(gizmoLabel("Y", SCNVector3(0, tip, 0), .systemGreen))
+        gizmoContent.addChildNode(gizmoLabel("Z", SCNVector3(0, 0, tip), .systemBlue))
+        scene.rootNode.addChildNode(gizmoContent)
+        gizmoView.scene = scene
+        gizmoView.pointOfView = gizmoCameraNode
+    }
+
+    private func gizmoLabel(_ string: String, _ position: SCNVector3, _ color: NSColor) -> SCNNode {
+        let text = SCNText(string: string, extrusionDepth: 0)
+        text.font = NSFont.systemFont(ofSize: 1, weight: .bold)
+        text.flatness = 0.1
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = color
+        material.isDoubleSided = true
+        text.materials = [material]
+        let node = SCNNode(geometry: text)
+        let box = text.boundingBox
+        node.pivot = SCNMatrix4MakeTranslation((box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, 0)
+        node.scale = SCNVector3(0.32, 0.32, 0.32)
+        node.position = position
+        return node
+    }
+
+    /// Match the indicator to the view: the fixed gizmo camera sees world axes
+    /// rotated by the inverse of the main camera's orientation, which is how the
+    /// main camera sees them.
+    func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        let q = cameraNode.presentation.orientation
+        gizmoContent.orientation = SCNQuaternion(x: -q.x, y: -q.y, z: -q.z, w: q.w)
+    }
+}
+
+/// An SCNView that ignores mouse events, so the corner indicator never steals
+/// orbit gestures behind it.
+final class PassthroughSCNView: SCNView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// A billboarded 3-D text label that ignores the depth buffer, for axis names
