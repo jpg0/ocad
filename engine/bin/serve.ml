@@ -14,8 +14,8 @@
      SHUTDOWN
 
    The optional <deg> is the tessellation tolerance the caller wants (CONTEXT.md,
-   *Tessellation quality*); omitted means the preview default. It is forwarded to
-   the worker unchanged. *)
+   "Tessellation quality"); omitted means the preview default. It is forwarded to
+   the worker unchanged.
 
    usage: serve <libdir> [pool-size] [max-evals-per-worker] *)
 

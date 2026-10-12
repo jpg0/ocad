@@ -65,6 +65,33 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(exported.volume, render.mesh.volume, accuracy: 1e-6)
     }
 
+    /// `Pipeline.exportSTL` — the Shell's one export entry point — writes a
+    /// valid binary STL at *export* quality: finer than the preview, and closer
+    /// to the exact volume. This drives the real Engine, Kernel and filesystem.
+    func testExportSTLWritesAFinerMeshThanThePreview() throws {
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        let sphere = "sphere ~radius:10. ()"
+        let preview = try pipeline.render(model: sphere)
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openvcad-export-\(UUID().uuidString).stl")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let written = try pipeline.exportSTL(model: sphere, to: url)
+        let readBack = try Mesh(binarySTL: Data(contentsOf: url))
+        XCTAssertEqual(readBack.triangles.count, written.triangles.count)
+        XCTAssertEqual(readBack.volume, written.volume, accuracy: 1e-6)
+
+        // Export really is the finer tolerance, not the preview.
+        XCTAssertGreaterThan(written.triangles.count, preview.mesh.triangles.count)
+        let analytic = 4.0 / 3.0 * Double.pi * 1000.0  // (4/3)·π·r³, r = 10
+        XCTAssertLessThanOrEqual(
+            abs(written.volume - analytic), abs(preview.mesh.volume - analytic) + 1)
+        XCTAssertEqual(written.volume, analytic, accuracy: analytic * 0.01)
+    }
+
     func testWarmEngineReusesAcrossEdits() throws {
         let pipeline = try makePipeline()
         defer { pipeline.close() }

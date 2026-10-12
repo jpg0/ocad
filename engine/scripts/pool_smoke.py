@@ -9,9 +9,10 @@ SERVE = "_build/default/bin/serve.bc"
 p = subprocess.Popen([SERVE, LIB, "2", "100"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 sin, sout = p.stdin, p.stdout
 
-def eval_req(req_id, src, deadline=2000):
+def eval_req(req_id, src, deadline=2000, deg=None):
     b = src.encode()
-    sin.write(f"EVAL {req_id} {deadline} {len(b)}\n".encode() + b); sin.flush()
+    tol = f"{deg} " if deg is not None else ""
+    sin.write(f"EVAL {req_id} {deadline} {tol}{len(b)}\n".encode() + b); sin.flush()
 
 def control(word):
     sin.write(word.encode() + b"\n"); sin.flush()
@@ -58,6 +59,11 @@ for i in range(6, 26):
     eval_req(i, "cube ~size:(v 2. 2. 2.) ()")
     read_frame()
 print(f"ok   20 warm edits, {(time.time() - t0) / 20 * 1000:.1f} ms each")
+
+# The optional per-request tessellation tolerance reaches to_request unchanged.
+eval_req(26, "sphere ~radius:3. ()", deg=2)
+h, pay = read_frame()
+expect(h[0] == "OK" and '"deg":2' in pay, "explicit ~deg is forwarded to the request")
 
 control("SHUTDOWN")
 p.wait(timeout=5)

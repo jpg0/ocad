@@ -61,4 +61,17 @@ public final class Pipeline {
     }
 
     public func close() { engine.close() }
+
+    /// Render the Model at *export* quality and write it as binary STL.
+    ///
+    /// Export is finer than the preview (CONTEXT.md, *Tessellation quality*), and
+    /// the caller supplies the destination; the Mesh written is returned so the
+    /// caller can report it. This is the Shell's one export entry point, so the
+    /// behavior lives here — testable headlessly — rather than in the UI.
+    @discardableResult
+    public func exportSTL(model: String, to url: URL) throws -> Mesh {
+        let render = try render(model: model, tessellationDeg: Pipeline.exportTessellationDeg)
+        try render.mesh.binarySTL().write(to: url, options: .atomic)
+        return render.mesh
+    }
 }

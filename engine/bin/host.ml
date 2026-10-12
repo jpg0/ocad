@@ -71,7 +71,7 @@ let init ~libdir =
 (* Evaluate a Model, returning the request JSON or a diagnostic JSON. A failed
    edit is rolled back (Btype.backtrack) so it cannot corrupt the warm env.
    [deg] is the per-request tessellation tolerance in degrees (CONTEXT.md,
-   *Tessellation quality*): the caller picks preview (coarse) or export (fine). *)
+   "Tessellation quality"): the caller picks preview (coarse) or export (fine). *)
 let eval_model ?(deg = 15.) source =
   Buffer.clear buf;
   timed_out := false;
