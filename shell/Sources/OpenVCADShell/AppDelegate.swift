@@ -336,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
             let o = tick.offset
             let marks = [
                 SCNVector3(o, -s, 0), SCNVector3(o, s, 0),  // on X (rotated into the ground plane)
-                SCNVector3(0, o, -s), SCNVector3(0, o, s),  // on Y
+                SCNVector3(-s, o, 0), SCNVector3(s, o, 0),  // on Y (rotated into the ground plane)
                 SCNVector3(-s, 0, o), SCNVector3(s, 0, o),  // on Z
             ]
             if tick.large { largeSegments.append(contentsOf: marks) }
@@ -354,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         // Label orientation per axis, as (reading direction, face normal);
         // TextLabel derives the up vector. Tuned by eye against the view.
         let xLabel = (reading: SCNVector3(1, 0, 0), normal: SCNVector3(0, 0, 1))
-        let yLabel = (reading: SCNVector3(0, 1, 0), normal: SCNVector3(0, 0, -1))
+        let yLabel = (reading: SCNVector3(0, 1, 0), normal: SCNVector3(0, 0, 1))
         let zLabel = (reading: SCNVector3(0, -1, 0), normal: SCNVector3(1, 0, 0))
         for tick in plan.ticks where tick.large {
             let text = String(Int(tick.offset))
