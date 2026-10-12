@@ -351,20 +351,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         let numberSize: CGFloat = 2.5
 
         let gap = large + 2
-        let xAxis = SCNVector3(1, 0, 0), yAxis = SCNVector3(0, 1, 0), zAxis = SCNVector3(0, 0, 1)
-        // Face the default view: X and Z numbers face -Y, Y numbers face +X.
+        let xAxis = SCNVector3(1, 0, 0), zAxis = SCNVector3(0, 0, 1)
+        // Face the default view: X and Z numbers face -Y.
         let front = SCNVector3(0, -1, 0)
-        let side = SCNVector3(1, 0, 0)
         for tick in plan.ticks where tick.large {
             let text = String(Int(tick.offset))
             let o = tick.offset
-            // Run each number along its axis, tilted so the bottom of the
-            // numeral is the part nearest the axis (the axis sits below the X
-            // and Y numbers, and to the +X side of the Z numbers).
             axesNode.addChildNode(TextLabel.node(
                 text, reading: xAxis, normal: front, at: SCNVector3(o, 0, gap), size: numberSize, color: .white))
+            // Y numbers: rotated -90 deg about Z then -90 deg about X, i.e.
+            // reading +X, up +Y, facing +Z.
             axesNode.addChildNode(TextLabel.node(
-                text, reading: yAxis, normal: side, at: SCNVector3(0, o, gap), size: numberSize, color: .white))
+                text, reading: xAxis, normal: zAxis, at: SCNVector3(0, o, gap), size: numberSize, color: .white))
             axesNode.addChildNode(TextLabel.node(
                 text, reading: zAxis, normal: front, at: SCNVector3(-gap, 0, o), size: numberSize, color: .white))
         }
