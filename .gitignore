@@ -5,3 +5,11 @@
 *.step
 .DS_Store
 .cargo/config.toml
+
+# OCaml build products (engine/)
+engine/engine
+*.cmi
+*.cmo
+*.cmx
+*.cma
+*.cmxa
