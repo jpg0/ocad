@@ -38,6 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     private var status: NSTextField!
     private var content = SCNNode()
     private let cameraNode = SCNNode()
+    private let gridNode = SCNNode()
+    private var gridVisible = true
+    private var gridButton: NSButton!
+    private var lastMesh: Mesh?
     private var pipeline: Pipeline?
     private var debounce: Timer?
     private let renderQueue = DispatchQueue(label: "openvcad.render")
@@ -62,6 +66,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         appMenu.addItem(withTitle: "Quit OpenVCAD", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         NSApp.mainMenu = mainMenu
+    }
+
+    /// The top toolbar. Extensible: more buttons go in this stack.
+    private func buildToolbar() -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        gridButton = NSButton(title: "Grid", target: self, action: #selector(toggleGrid(_:)))
+        gridButton.setButtonType(.pushOnPushOff)
+        gridButton.state = gridVisible ? .on : .off
+        gridButton.image = NSImage(systemSymbolName: "square.grid.3x3", accessibilityDescription: "Grid")
+        gridButton.imagePosition = .imageLeading
+        gridButton.toolTip = "Show the ground grid and axes"
+        stack.addArrangedSubview(gridButton)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        stack.addArrangedSubview(spacer)
+        return stack
     }
 
     private func buildWindow() {
@@ -107,10 +134,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         status.translatesAutoresizingMaskIntoConstraints = false
 
         let root = NSView()
+        let toolbar = buildToolbar()
+        root.addSubview(toolbar)
         root.addSubview(split)
         root.addSubview(status)
         NSLayoutConstraint.activate([
-            split.topAnchor.constraint(equalTo: root.topAnchor),
+            toolbar.topAnchor.constraint(equalTo: root.topAnchor),
+            toolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            toolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            toolbar.heightAnchor.constraint(equalToConstant: 34),
+            split.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
             split.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             split.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             split.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -4),
@@ -142,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         fill.light = SCNLight(); fill.light?.type = .ambient
         fill.light?.intensity = 350
         scene.rootNode.addChildNode(fill)
+        scene.rootNode.addChildNode(gridNode)
         scene.rootNode.addChildNode(content)
         sceneView.scene = scene
         sceneView.pointOfView = cameraNode
@@ -203,6 +237,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
 
     private func present(_ render: Render, ms: Double) {
         content.geometry = SceneGeometry.geometry(from: render.mesh)
+        lastMesh = render.mesh
+        rebuildGrid(for: render.mesh)
         frameCamera(render.mesh)
         let fidelity = render.isAnalytic ? "analytic" : "fidelity \(render.fidelity)"
         var line = String(format: "%.0f ms · %d triangles · %@", ms, render.mesh.triangles.count, fidelity)
@@ -216,6 +252,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     private func present(error: Error) {
         status.stringValue = "\(error)"
         status.textColor = .systemRed
+    }
+
+    // MARK: - Grid
+
+    @objc private func toggleGrid(_ sender: NSButton) {
+        gridVisible = sender.state == .on
+        gridNode.isHidden = !gridVisible
+        if gridVisible, let mesh = lastMesh { rebuildGrid(for: mesh) }
+    }
+
+    /// (Re)build the ground grid and axes to fit the model, at the model's
+    /// floor so the part sits on it, as in OpenSCAD. Line-based, so the grid
+    /// stays crisp at any zoom.
+    private func rebuildGrid(for mesh: Mesh) {
+        gridNode.isHidden = !gridVisible
+        for child in gridNode.childNodes { child.removeFromParentNode() }
+        guard gridVisible else { return }
+
+        let recommendation = Grid.recommend(for: mesh)
+        let floor: Float = mesh.bounds?.min.z ?? 0
+        let extent = recommendation.extent
+        let lines = recommendation.linesPerSide
+
+        var segments: [SCNVector3] = []
+        segments.reserveCapacity((2 * lines + 1) * 4)
+        for i in -lines...lines {
+            let t = Float(i) * recommendation.step
+            segments.append(SCNVector3(t, -extent, floor))
+            segments.append(SCNVector3(t, extent, floor))
+            segments.append(SCNVector3(-extent, t, floor))
+            segments.append(SCNVector3(extent, t, floor))
+        }
+        gridNode.addChildNode(LineBuilder.node(segments, color: NSColor(white: 0.32, alpha: 1)))
+
+        // Axes in OpenSCAD's colours.
+        gridNode.addChildNode(
+            LineBuilder.node([SCNVector3(-extent, 0, floor), SCNVector3(extent, 0, floor)], color: .systemRed))
+        gridNode.addChildNode(
+            LineBuilder.node([SCNVector3(0, -extent, floor), SCNVector3(0, extent, floor)], color: .systemGreen))
+        let top: Float = mesh.bounds.map { max($0.max.z, floor + recommendation.step) } ?? extent
+        gridNode.addChildNode(
+            LineBuilder.node([SCNVector3(0, 0, floor), SCNVector3(0, 0, top)], color: .systemBlue))
+    }
+}
+
+/// A node of flat-coloured line segments, for the grid and axes.
+enum LineBuilder {
+    static func node(_ points: [SCNVector3], color: NSColor) -> SCNNode {
+        guard points.count >= 2 else { return SCNNode() }
+        let element = SCNGeometryElement(
+            indices: (0..<UInt32(points.count)).map { $0 }, primitiveType: .line)
+        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: points)], elements: [element])
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = color
+        geometry.materials = [material]
+        return SCNNode(geometry: geometry)
     }
 }
 
