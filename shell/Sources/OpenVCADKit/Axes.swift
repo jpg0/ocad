@@ -27,14 +27,15 @@ public enum Axes {
     public static let smallStep: Float = 1
     public static let largeStep: Float = 10
     public static let infiniteLength: Float = 1_000_000
-    public static let minRange: Float = 50
+    public static let minRange: Float = 30
     public static let maxRange: Float = 200
 
     /// Plan the axes for a model whose largest coordinate is `halfExtent`.
     /// Ticks are graduated at a fixed 1 mm / 10 mm — a metric ruler, not a
     /// resolution-dependent grid — so the range only decides how far they run.
+    /// It is sized to roughly fill the framed view, so labels stay visible.
     public static func plan(halfExtent: Float) -> AxesPlan {
-        let range = min(max(halfExtent * 1.5, minRange), maxRange)
+        let range = min(max(halfExtent * 2.5, minRange), maxRange)
         let count = Int(range / smallStep)
         let every = Int((largeStep / smallStep).rounded())
 

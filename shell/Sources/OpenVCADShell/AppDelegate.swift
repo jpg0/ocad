@@ -306,6 +306,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         }
         axesNode.addChildNode(LineBuilder.node(smallSegments, color: NSColor(white: 0.45, alpha: 1)))
         axesNode.addChildNode(LineBuilder.node(largeSegments, color: NSColor(white: 0.75, alpha: 1)))
+
+        // Labels: the axis name at the positive end, and a number on each large
+        // mark. Drawn on top (they ignore the depth buffer) so the part never
+        // hides them, and billboarded so they always face the camera.
+        let numberSize: CGFloat = 2.5
+        let letterSize: CGFloat = 4
+        let end = plan.range + large * 2
+        axesNode.addChildNode(TextLabel.node("X", at: SCNVector3(end, 0, 0), size: letterSize, color: .systemRed))
+        axesNode.addChildNode(TextLabel.node("Y", at: SCNVector3(0, end, 0), size: letterSize, color: .systemGreen))
+        axesNode.addChildNode(TextLabel.node("Z", at: SCNVector3(0, 0, end), size: letterSize, color: .systemBlue))
+
+        let gap = large + 2
+        for tick in plan.ticks where tick.large {
+            let text = String(Int(tick.offset))
+            let o = tick.offset
+            axesNode.addChildNode(TextLabel.node(text, at: SCNVector3(o, 0, gap), size: numberSize, color: .white))
+            axesNode.addChildNode(TextLabel.node(text, at: SCNVector3(0, o, gap), size: numberSize, color: .white))
+            axesNode.addChildNode(TextLabel.node(text, at: SCNVector3(gap, 0, o), size: numberSize, color: .white))
+        }
+    }
+}
+
+/// A billboarded 3-D text label that ignores the depth buffer, for axis names
+/// and numbers.
+enum TextLabel {
+    static func node(_ string: String, at position: SCNVector3, size: CGFloat, color: NSColor) -> SCNNode {
+        let text = SCNText(string: string, extrusionDepth: 0)
+        text.font = NSFont.monospacedDigitSystemFont(ofSize: 1, weight: .regular)
+        text.flatness = 0.1
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = color
+        material.isDoubleSided = true
+        material.readsFromDepthBuffer = false
+        material.writesToDepthBuffer = false
+        text.materials = [material]
+
+        let node = SCNNode(geometry: text)
+        let box = text.boundingBox
+        node.pivot = SCNMatrix4MakeTranslation(
+            (box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, 0)
+        node.scale = SCNVector3(size, size, size)
+        node.position = position
+        node.constraints = [SCNBillboardConstraint()]
+        return node
     }
 }
 
