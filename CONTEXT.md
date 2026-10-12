@@ -48,6 +48,10 @@ _Avoid_: handle, port, attachment point
 The operation that places a child at a parent's named Anchor, with spin and orient; it compiles to a transform and never reaches the Kernel.
 _Avoid_: snap, mount
 
-**OpenSCAD import**:
-A possible future front-end that converts `.scad` source into a Geometry tree (or Modelling DSL source). Not part of v1, but the Geometry tree must not preclude it.
+**Document**:
+A tab in the Shell: either a Model (`.ocad`) or an OpenSCAD script (`.scad`), edited and rendered in its own language. The Shell holds one or more, one per tab.
+_Avoid_: buffer, file
+
+**OpenSCAD front-end** (scad-import):
+The front-end that converts `.scad` source into a Geometry tree (or a Modelling DSL Model); a standalone Rust tool the Shell drives to render an OpenSCAD document and, on request, to convert one to a Model. It supports a declared subset and refuses the rest by name, never silently.
 _Avoid_: SCAD compatibility mode

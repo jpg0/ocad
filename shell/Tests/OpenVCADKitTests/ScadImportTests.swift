@@ -1,0 +1,118 @@
+import XCTest
+@testable import OpenVCADKit
+
+final class ScadImportTests: XCTestCase {
+    private func repoRoot() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private func makeImporter() throws -> ScadImporter {
+        let binary = repoRoot().appendingPathComponent("target/debug/scad-import")
+        try XCTSkipUnless(
+            FileManager.default.isExecutableFile(atPath: binary.path),
+            "scad-import not built; run `cargo build -p scad-import` first")
+        return ScadImporter(binary: binary)
+    }
+
+    private func makePipeline() throws -> Pipeline {
+        let root = repoRoot()
+        let engine = root.appendingPathComponent("engine/_build/default/bin/serve.bc")
+        let lib = root.appendingPathComponent("engine/_build/default/lib")
+        let kernel = root.appendingPathComponent("target/debug/kernel-host")
+        let scad = root.appendingPathComponent("target/debug/scad-import")
+        try XCTSkipUnless(
+            FileManager.default.fileExists(atPath: engine.path)
+                && FileManager.default.fileExists(atPath: kernel.path),
+            "Engine/Kernel not built; run `dune build` and `cargo build` first")
+        return try Pipeline(
+            engineBinary: engine, libDirectory: lib, kernelBinary: kernel, scadBinary: scad)
+    }
+
+    private func write(_ source: String, named name: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openvcad-scad-\(UUID().uuidString)-\(name)")
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private let scad = """
+    difference() {
+        translate([-10, -10, -10]) cube(20);
+        cylinder(h = 40, r = 5, center = true);
+    }
+    """
+    private var expectedVolume: Double { 8000.0 - Double.pi * 25.0 * 20.0 }
+
+    func testImportsScadAndRendersItAnalytically() throws {
+        let importer = try makeImporter()
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        let file = try write(scad, named: "cube-minus-cylinder.scad")
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let model = try importer.toModel(scadFile: file)
+        XCTAssertTrue(model.contains("cube"), "expected a Model, got:\n\(model)")
+
+        let render = try pipeline.render(model: model)
+        XCTAssertEqual(render.fidelity, "analytic", "degradations: \(render.degradations)")
+        XCTAssertEqual(render.mesh.volume, expectedVolume, accuracy: expectedVolume * 0.01)
+    }
+
+    func testPipelineRendersScadSourceDirectly() throws {
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        let render = try pipeline.render(source: scad, language: .openscad)
+        XCTAssertEqual(render.fidelity, "analytic", "degradations: \(render.degradations)")
+        XCTAssertEqual(render.mesh.volume, expectedVolume, accuracy: expectedVolume * 0.01)
+    }
+
+    func testConvertsScadSourceToAModel() throws {
+        let importer = try makeImporter()
+        let model = try importer.toModel(source: scad)
+        XCTAssertTrue(model.contains("cube"), "expected a Model, got:\n\(model)")
+    }
+
+    func testSourceRequestIsAGeometryTree() throws {
+        let importer = try makeImporter()
+        let json = try importer.toRequest(source: scad)
+        XCTAssertTrue(json.contains("\"Cube\""), "expected a Geometry tree, got:\n\(json)")
+        XCTAssertTrue(json.contains("\"tessellation\""), "expected a request, got:\n\(json)")
+    }
+
+    func testUnsupportedConstructSurfacesAnAlert() throws {
+        let importer = try makeImporter()
+        let file = try write("linear_extrude(1) square(5);", named: "unsupported.scad")
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        XCTAssertThrowsError(try importer.toModel(scadFile: file)) { error in
+            XCTAssertTrue("\(error)".contains("linear_extrude"), "got: \(error)")
+        }
+    }
+
+    func testDirectRenderSurfacesAnImportDiagnostic() throws {
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        XCTAssertThrowsError(
+            try pipeline.render(source: "linear_extrude(1) square(5);", language: .openscad)
+        ) { error in
+            guard case OpenVCADError.openSCAD(let message) = error else {
+                return XCTFail("expected an OpenSCAD diagnostic, got \(error)")
+            }
+            XCTAssertTrue(message.contains("linear_extrude"), "got: \(message)")
+        }
+    }
+
+    func testMissingFileIsReported() throws {
+        let importer = try makeImporter()
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openvcad-scad-missing-\(UUID().uuidString).scad")
+        XCTAssertThrowsError(try importer.toModel(scadFile: missing))
+    }
+}

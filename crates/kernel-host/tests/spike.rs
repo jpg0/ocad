@@ -1,21 +1,9 @@
-//! End-to-end check of the boundary ADR-0002/0005 describe: a Geometry tree
-//! with a primitive, a transform and a boolean realizes to a mesh whose volume
-//! matches the analytic answer, whose surface is closed, and which reports
-//! *analytic* fidelity (no silent degradation).
-//!
-//! This is the regression guard for ADR-0002/0004/0005.
-
 use kernel_host::geometry::{Mesh, Op, Tree};
 use kernel_host::realize::{realize, segments_for, to_mesh};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use vcad_ir::CsgOp;
 
-/// Cube (20³) moved so a +Z cylinder bores fully through it.
-///
-/// Anchors, per ADR-0006 / `docs/geometry-tree.md`: `Cube` is corner-at-origin
-/// and `Cylinder` spans `z ∈ [0, height]`, so the cube is translated to be
-/// xy-centred while the 40-tall cylinder covers its `z ∈ [0, 20]` span.
 fn cube_minus_cylinder() -> Tree {
     let nodes = BTreeMap::from([
         (
@@ -50,7 +38,6 @@ fn cube_minus_cylinder() -> Tree {
     Tree { nodes, root: 4 }
 }
 
-/// Signed volume via the divergence theorem (sum of signed tetrahedra).
 fn signed_volume(mesh: &Mesh) -> f64 {
     mesh.triangles
         .iter()
@@ -65,7 +52,6 @@ fn signed_volume(mesh: &Mesh) -> f64 {
         .sum()
 }
 
-/// A closed surface has every edge shared an even number of times.
 fn is_closed(mesh: &Mesh) -> bool {
     let mut edges: BTreeMap<(u32, u32), usize> = BTreeMap::new();
     for t in &mesh.triangles {
@@ -95,8 +81,6 @@ fn cube_minus_cylinder_bore_is_correct_closed_and_analytic() {
 
     assert!(is_closed(&mesh), "mesh surface is not closed");
 
-    // The whole point of ADR-0005's fidelity field: a clean result must be
-    // reported as such, so a *degraded* one is distinguishable.
     assert_eq!(
         evaluation.fidelity(),
         "analytic",
@@ -108,8 +92,6 @@ fn cube_minus_cylinder_bore_is_correct_closed_and_analytic() {
 
 #[test]
 fn failed_boolean_is_an_error_not_a_dropped_cut() {
-    // A Difference whose operands do not exist must fail loudly, not return the
-    // target unchanged as the infallible `difference` would.
     let nodes = BTreeMap::from([
         (1, Op::Cube { size: [1.0, 1.0, 1.0] }),
         (2, Op::Difference { left: 1, right: 99 }),
@@ -120,8 +102,6 @@ fn failed_boolean_is_an_error_not_a_dropped_cut() {
 
 #[test]
 fn subset_mirrors_vcad_ir_vocabulary() {
-    // The declared subset is only honest if it maps onto the real CsgOp
-    // variants; a rename or shape change upstream should fail here.
     assert!(matches!(
         Op::Cube { size: [1.0, 2.0, 3.0] }.to_csg_op(),
         CsgOp::Cube { .. }
@@ -156,4 +136,60 @@ fn subset_mirrors_vcad_ir_vocabulary() {
         Op::Scale { child: 1, factor: [1.0, 1.0, 2.0] }.to_csg_op(),
         CsgOp::Scale { .. }
     ));
+}
+
+fn max_radius_at(mesh: &Mesh, z: f64) -> f64 {
+    mesh.vertices
+        .iter()
+        .filter(|v| (v[2] - z).abs() < 0.5)
+        .map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn widening_cone_keeps_its_bottom_and_top_radii() {
+    let tree = Tree {
+        nodes: BTreeMap::from([(
+            1,
+            Op::Cone {
+                radius_bottom: 2.0,
+                radius_top: 10.0,
+                height: 10.0,
+                segments: 0,
+            },
+        )]),
+        root: 1,
+    };
+    let evaluation = realize(&tree).expect("realize");
+    let mesh = to_mesh(&evaluation.solid.to_mesh(segments_for(15.0)));
+    let bottom = max_radius_at(&mesh, 0.0);
+    let top = max_radius_at(&mesh, 10.0);
+    assert!((bottom - 2.0).abs() < 0.5, "bottom radius is {bottom}, want 2");
+    assert!((top - 10.0).abs() < 0.5, "top radius is {top}, want 10");
+}
+
+#[test]
+fn zero_bottom_radius_cone_is_correct_and_closed() {
+    let tree = Tree {
+        nodes: BTreeMap::from([(
+            1,
+            Op::Cone {
+                radius_bottom: 0.0,
+                radius_top: 5.0,
+                height: 10.0,
+                segments: 0,
+            },
+        )]),
+        root: 1,
+    };
+    let evaluation = realize(&tree).expect("realize");
+    let mesh = to_mesh(&evaluation.solid.to_mesh(segments_for(15.0)));
+    let expected = PI * 25.0 * 10.0 / 3.0;
+    let got = signed_volume(&mesh);
+    assert!(
+        (got - expected).abs() / expected < 0.02,
+        "volume {got:.3} differs from analytic {expected:.3}"
+    );
+    assert!(is_closed(&mesh), "cone mesh is not closed");
+    assert!((max_radius_at(&mesh, 10.0) - 5.0).abs() < 0.5);
 }

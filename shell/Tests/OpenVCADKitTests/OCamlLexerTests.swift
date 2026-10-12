@@ -23,7 +23,6 @@ final class OCamlLexerTests: XCTestCase {
         XCTAssertEqual(tokens.first?.1, .comment)
         XCTAssertEqual(tokens.first { $0.1 == .string }?.0, "\"cube 123\"")
 
-        // Nothing inside the comment/string is separately classified.
         let strayWords = tokens.filter { $0.0 == "cube" || $0.0 == "123" }
         XCTAssertTrue(strayWords.isEmpty)
     }

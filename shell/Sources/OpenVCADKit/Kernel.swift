@@ -1,7 +1,5 @@
 import Foundation
 
-/// The Kernel's fidelity for a rendered Model (ADR-0005): `analytic` when the
-/// B-rep survived, down to `triangle-soup`/`mesh-only` when a boolean degraded.
 public struct KernelSummary: Decodable, Equatable {
     public let fidelity: String
     public let triangles: Int
@@ -42,8 +40,6 @@ public enum KernelError: Error, CustomStringConvertible {
     }
 }
 
-/// Runs the Kernel helper once per request: a whole Geometry tree in, an STL out
-/// (ADR-0002). The Kernel is one-shot by design; the Engine is what stays warm.
 public final class KernelClient {
     private let binary: URL
 

@@ -1,12 +1,8 @@
 import XCTest
 @testable import OpenVCADKit
 
-/// Headless end-to-end tests of the Shell's client: they drive the real warm
-/// Engine pool and the real Kernel, so they prove the Shell's side of the
-/// pipeline, not just its types. Skipped if those binaries are not built.
 final class PipelineTests: XCTestCase {
     private func repoRoot() -> URL {
-        // .../shell/Tests/OpenVCADKitTests/PipelineTests.swift
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -19,15 +15,15 @@ final class PipelineTests: XCTestCase {
         let engine = root.appendingPathComponent("engine/_build/default/bin/serve.bc")
         let lib = root.appendingPathComponent("engine/_build/default/lib")
         let kernel = root.appendingPathComponent("target/debug/kernel-host")
+        let scad = root.appendingPathComponent("target/debug/scad-import")
         try XCTSkipUnless(
             FileManager.default.fileExists(atPath: engine.path)
                 && FileManager.default.fileExists(atPath: kernel.path),
             "Engine/Kernel not built; run `dune build` and `cargo build` first")
-        return try Pipeline(engineBinary: engine, libDirectory: lib, kernelBinary: kernel)
+        return try Pipeline(
+            engineBinary: engine, libDirectory: lib, kernelBinary: kernel, scadBinary: scad)
     }
 
-    /// Cube minus cylinder: the same fixture as the DSL and Kernel tests.
-    /// Primitives are centred (ADR-0006), so no placement is needed.
     private let model = """
     cube ~size:(v 20. 20. 20.) ()
     -- cylinder ~radius:5. ~height:40. ()
@@ -51,9 +47,6 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(Double(bounds.max.z), 10, accuracy: 1e-3)
     }
 
-    /// The Mesh the Shell previews must export to STL unchanged: the writer is
-    /// what the toolbar button hands to the filesystem, and a slicer reads it
-    /// directly. Round-tripping through the reader proves both halves agree.
     func testPreviewMeshExportsToSTL() throws {
         let pipeline = try makePipeline()
         defer { pipeline.close() }
@@ -65,9 +58,6 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(exported.volume, render.mesh.volume, accuracy: 1e-6)
     }
 
-    /// `Pipeline.exportSTL` — the Shell's one export entry point — writes a
-    /// valid binary STL at *export* quality: finer than the preview, and closer
-    /// to the exact volume. This drives the real Engine, Kernel and filesystem.
     func testExportSTLWritesAFinerMeshThanThePreview() throws {
         let pipeline = try makePipeline()
         defer { pipeline.close() }
@@ -84,9 +74,8 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(readBack.triangles.count, written.triangles.count)
         XCTAssertEqual(readBack.volume, written.volume, accuracy: 1e-6)
 
-        // Export really is the finer tolerance, not the preview.
         XCTAssertGreaterThan(written.triangles.count, preview.mesh.triangles.count)
-        let analytic = 4.0 / 3.0 * Double.pi * 1000.0  // (4/3)·π·r³, r = 10
+        let analytic = 4.0 / 3.0 * Double.pi * 1000.0
         XCTAssertLessThanOrEqual(
             abs(written.volume - analytic), abs(preview.mesh.volume - analytic) + 1)
         XCTAssertEqual(written.volume, analytic, accuracy: analytic * 0.01)
@@ -96,7 +85,6 @@ final class PipelineTests: XCTestCase {
         let pipeline = try makePipeline()
         defer { pipeline.close() }
 
-        // Several edits on one warm pool, each a fresh Model.
         for _ in 0..<5 {
             let render = try pipeline.render(model: "sphere ~radius:3. ()")
             XCTAssertFalse(render.mesh.triangles.isEmpty)

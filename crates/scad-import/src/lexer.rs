@@ -1,9 +1,3 @@
-//! Tokenizer for OpenSCAD source.
-//!
-//! The only wrinkle is `include <path>` / `use <path>`: the angle-bracketed
-//! filename is not a normal token, so the lexer recognises those two keywords
-//! and reads the path itself, emitting [`Tok::Include`] / [`Tok::Use`].
-
 use crate::ast::Pos;
 use crate::diag::Diag;
 
@@ -12,9 +6,7 @@ pub enum Tok {
     Ident(String),
     Num(f64),
     Str(String),
-    /// `include <file>` — the payload is the file path.
     Include(String),
-    /// `use <file>` — the payload is the file path.
     Use(String),
 
     LParen,
@@ -48,7 +40,6 @@ pub enum Tok {
 }
 
 impl Tok {
-    /// A short human name, for "expected X, found Y" messages.
     pub fn describe(&self) -> String {
         match self {
             Tok::Ident(s) => format!("`{s}`"),
@@ -131,7 +122,6 @@ impl Lexer {
         Some(c)
     }
 
-    /// Skip whitespace and `//` / `/* */` comments.
     fn skip_trivia(&mut self) {
         loop {
             match self.peek() {
@@ -163,7 +153,6 @@ impl Lexer {
         }
     }
 
-    /// The next token, or `None` at end of input.
     pub fn next_token(&mut self) -> Result<Option<(Tok, Pos)>, Diag> {
         self.skip_trivia();
         let pos = self.pos();
@@ -171,7 +160,6 @@ impl Lexer {
             return Ok(None);
         };
 
-        // Identifiers and keywords (special variables begin with `$`).
         if c.is_ascii_alphabetic() || c == '_' || c == '$' {
             let ident = self.read_ident();
             if ident == "include" || ident == "use" {
@@ -187,7 +175,6 @@ impl Lexer {
             return Ok(Some((Tok::Ident(ident), pos)));
         }
 
-        // Numbers (a leading `.` is also a number if followed by a digit).
         if c.is_ascii_digit() || (c == '.' && self.peek_at(1).is_some_and(|d| d.is_ascii_digit())) {
             let n = self.read_number(pos)?;
             return Ok(Some((Tok::Num(n), pos)));
@@ -198,7 +185,6 @@ impl Lexer {
             return Ok(Some((Tok::Str(s), pos)));
         }
 
-        // Operators and punctuation. Two-character forms first.
         self.bump();
         let tok = match c {
             '(' => Tok::LParen,
@@ -286,10 +272,7 @@ impl Lexer {
         s
     }
 
-    /// After an `include`/`use` keyword, read `<path>` or `"path"` if that is
-    /// what follows; otherwise leave the stream untouched.
     fn try_read_include_path(&mut self) -> Result<Option<String>, Diag> {
-        // Save state so we can backtrack when this is not actually an include.
         let (i, line, col) = (self.i, self.line, self.col);
         self.skip_trivia();
         match self.peek() {
@@ -318,7 +301,7 @@ impl Lexer {
             Some('"') => {
                 let pos = self.pos();
                 let path = self.read_string(pos)?;
-                return Ok(Some(path));
+                Ok(Some(path))
             }
             _ => {
                 self.i = i;
@@ -339,7 +322,6 @@ impl Lexer {
                 break;
             }
         }
-        // Exponent.
         if matches!(self.peek(), Some('e') | Some('E')) {
             s.push(self.bump().unwrap());
             if matches!(self.peek(), Some('+') | Some('-')) {
@@ -359,7 +341,6 @@ impl Lexer {
     }
 
     fn read_string(&mut self, pos: Pos) -> Result<String, Diag> {
-        // The opening quote.
         self.bump();
         let mut s = String::new();
         loop {
@@ -372,7 +353,6 @@ impl Lexer {
                     Some('"') => s.push('"'),
                     Some('\\') => s.push('\\'),
                     Some('u') => {
-                        // \uXXXX
                         let mut hex = String::new();
                         for _ in 0..4 {
                             if let Some(c) = self.bump() {

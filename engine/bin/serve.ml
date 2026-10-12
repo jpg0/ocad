@@ -1,33 +1,8 @@
-(* The pool supervisor (ADR-0003 sandboxing).
-
-   The embedded toplevel has no in-language sandbox: a Model can reach
-   [Sys.command], the filesystem and [Marshal]. So workers run in separate
-   processes under OS resource limits and a wall-clock deadline, and a worker
-   that hangs or dies is killed and replaced. Workers are warm — the DSL is
-   loaded once per worker — and recycled after a bounded number of edits so the
-   toplevel's shadowed bindings do not accumulate forever.
-
-   Client protocol (stdin/stdout, same framing as Protocol):
-
-     EVAL <id> <deadline_ms> [<deg>] <len>\n<model source>  -> OK|ERR <id> <len>\n<json>
-     PING                                            -> PONG
-     SHUTDOWN
-
-   The optional <deg> is the tessellation tolerance the caller wants (CONTEXT.md,
-   "Tessellation quality"); omitted means the preview default. It is forwarded to
-   the worker unchanged.
-
-   usage: serve <libdir> [pool-size] [max-evals-per-worker] *)
-
 type worker = { pid : int; ic : in_channel; oc : out_channel; mutable evals : int }
 
 let spawn ~bin ~libdir ~cpu =
   let i_r, i_w = Unix.pipe () in
   let o_r, o_w = Unix.pipe () in
-  (* ulimit gives OS-enforced CPU and file-size caps. macOS has no settable
-     address-space limit (so memory is unenforced), and RLIMIT_NPROC (-u) is
-     per-user — capping it here makes `fork` fail in a busy session, so it is
-     deliberately not set. *)
   let cmd =
     Printf.sprintf "ulimit -t %d -f %d; exec %s %s" cpu 200000
       (Filename.quote bin) (Filename.quote libdir)
@@ -43,8 +18,6 @@ let dispose w =
   (try Unix.kill w.pid Sys.sigkill with _ -> ());
   try ignore (Unix.waitpid [] w.pid) with _ -> ()
 
-(* Send one edit, wait up to [timeout] seconds for the reply header, then read
-   the payload. None means the worker did not answer in time (it is hung). *)
 let eval_on w ~timeout ~deg src =
   Protocol.frame w.oc
     (Printf.sprintf "EVAL 0 %d %s %d"

@@ -7,7 +7,6 @@ final class AxesTests: XCTestCase {
         XCTAssertEqual(plan.smallStep, 1)
         XCTAssertEqual(plan.largeStep, 10)
 
-        // Large marks exactly at multiples of 10, small marks at the rest.
         for tick in plan.ticks {
             XCTAssertEqual(
                 tick.large, tick.offset.truncatingRemainder(dividingBy: 10) == 0,
@@ -22,7 +21,6 @@ final class AxesTests: XCTestCase {
             let plan = Axes.plan(halfExtent: half)
             XCTAssertLessThanOrEqual(plan.range, Axes.maxRange)
             XCTAssertGreaterThanOrEqual(plan.range, Axes.minRange)
-            // Symmetric, and no tick at the origin (the axes cross there).
             XCTAssertFalse(plan.ticks.contains { $0.offset == 0 })
             XCTAssertEqual(plan.ticks.count, Int(plan.range / plan.smallStep) * 2)
         }

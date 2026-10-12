@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    The identity of OpenVCAD.app. `CFBundleName` is the name macOS shows in the
+    menu bar and the About panel; `CFBundleIconFile` names the icon bundle.sh
+    copies into Contents/Resources. Assembled by shell/bundle.sh.
+-->
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>OpenVCAD</string>
+    <key>CFBundleDisplayName</key>
+    <string>OpenVCAD</string>
+    <key>CFBundleExecutable</key>
+    <string>OpenVCAD</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.openvcad.OpenVCAD</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.graphics-design</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>OpenVCAD</string>
+    <!-- A Model is our own .ocad file (ADR-0012), so the bundle claims it and
+         Finder's Open With routes back through the Shell's open-URL handling.
+         An OpenSCAD .scad is also editable (ADR-0014); it is OpenSCAD's own
+         type, so we claim it only as an Alternate handler. -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>OpenVCAD Model</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>ocad</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>OpenSCAD Script</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>scad</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

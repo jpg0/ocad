@@ -1,11 +1,3 @@
-//! One-shot spike driver: read a Geometry-tree `Request` as JSON on stdin,
-//! realize it, write the mesh as binary STL, and print the response summary as
-//! JSON on stdout — geometry counts **and fidelity**.
-//!
-//! The settled design is a *long-lived* process answering many requests over a
-//! framed protocol (ADR-0002). That is a transport change on top of an already
-//! data-only boundary.
-
 use anyhow::{bail, Context, Result};
 use kernel_host::geometry::Request;
 use kernel_host::{realize, stl};
@@ -35,8 +27,6 @@ fn main() -> Result<()> {
     std::fs::write(out_path, stl::binary_stl(&mesh))
         .with_context(|| format!("writing STL to {out_path}"))?;
 
-    // The response. Fidelity rides alongside the geometry so a degraded or
-    // silently-no-op'd boolean cannot arrive looking like a clean result.
     println!(
         "{}",
         serde_json::json!({

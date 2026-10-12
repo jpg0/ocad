@@ -1,0 +1,340 @@
+use scad_import::{dsl, import, tree, Diag, Phase};
+
+fn shape(src: &str) -> scad_import::Shape {
+    import(src, ".")
+        .unwrap_or_else(|e| panic!("import {src:?} failed: {e}"))
+        .shape
+}
+
+fn json(src: &str) -> String {
+    tree::to_json(&shape(src), 15.0)
+}
+
+fn diag(src: &str) -> Diag {
+    match import(src, ".") {
+        Ok(_) => panic!("expected {src:?} to fail"),
+        Err(e) => e,
+    }
+}
+
+fn volume(src: &str) -> f64 {
+    let tree = tree::to_tree(&shape(src));
+    let evaluation = kernel_host::realize::realize(&tree).expect("the kernel accepts the tree");
+    let mesh = kernel_host::realize::to_mesh(
+        &evaluation
+            .solid
+            .to_mesh(kernel_host::realize::segments_for(15.0)),
+    );
+    let mut v = 0.0;
+    for t in &mesh.triangles {
+        let a = mesh.vertices[t[0] as usize];
+        let b = mesh.vertices[t[1] as usize];
+        let c = mesh.vertices[t[2] as usize];
+        v += (a[0] * (b[1] * c[2] - b[2] * c[1])
+            + a[1] * (b[2] * c[0] - b[0] * c[2])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            / 6.0;
+    }
+    v.abs()
+}
+
+#[test]
+fn cube_corner_and_centered() {
+    let raw = json("cube([2, 4, 6]);");
+    assert!(raw.contains(r#""type":"Cube","size":[2.0,4.0,6.0]"#));
+    assert!(!raw.contains("Translate"), "raw cube needs no translate");
+
+    let centered = json("cube([2, 4, 6], center=true);");
+    assert!(centered.contains(r#""type":"Translate","child":1,"offset":[-1.0,-2.0,-3.0]"#));
+}
+
+#[test]
+fn cube_positional_center_is_honored() {
+    let j = json("cube([2, 4, 6], true);");
+    assert!(
+        j.contains(r#""type":"Translate","child":1,"offset":[-1.0,-2.0,-3.0]"#),
+        "{j}"
+    );
+    assert_eq!(json("cube(2, false);"), json("cube(2);"));
+}
+
+#[test]
+fn multi_axis_rotate_uses_the_kernels_euler_order() {
+    use scad_import::shape::{matrix_from_euler, matrix_from_vcad_euler};
+
+    for oscad in [[30.0, 20.0, 10.0], [45.0, 45.0, 0.0], [0.0, 45.0, 45.0]] {
+        let j = json(&format!(
+            "rotate([{}, {}, {}]) cube([10,2,2], center=true);",
+            oscad[0], oscad[1], oscad[2]
+        ));
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+        let angles = v["tree"]["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find_map(|n| {
+                (n["type"] == "Rotate").then(|| {
+                    let a = n["angles"].as_array().unwrap();
+                    [
+                        a[0].as_f64().unwrap(),
+                        a[1].as_f64().unwrap(),
+                        a[2].as_f64().unwrap(),
+                    ]
+                })
+            })
+            .expect("a Rotate node");
+        let want = matrix_from_euler(oscad);
+        let got = matrix_from_vcad_euler(angles);
+        for i in 0..9 {
+            assert!(
+                (want[i] - got[i]).abs() < 1e-9,
+                "rotate({oscad:?}) -> angles {angles:?}\nwant {want:?}\ngot  {got:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sphere_and_cylinder() {
+    assert!(json("sphere(r=3);").contains(r#""type":"Sphere","radius":3.0"#));
+    assert!(json("sphere(d=6);").contains(r#""type":"Sphere","radius":3.0"#));
+    let cyl = json("cylinder(h=10, r=2);");
+    assert!(cyl.contains(r#""type":"Cylinder","radius":2.0,"height":10.0"#));
+    assert!(!cyl.contains("Translate"));
+    let cone = json("cylinder(h=10, r1=4, r2=1);");
+    assert!(cone.contains(r#""type":"Cone","radius_bottom":4.0,"radius_top":1.0,"height":10.0"#));
+}
+
+#[test]
+fn cylinder_center_and_positional_forms() {
+    let c = json("cylinder(10, 5, true);");
+    assert!(c.contains("Translate"));
+    assert!(c.contains(r#""type":"Cylinder","radius":5.0,"height":10.0"#));
+}
+
+#[test]
+fn transforms_map_to_ops() {
+    assert!(json("translate([1,2,3]) cube(1);").contains(r#""type":"Translate""#));
+    assert!(json("rotate([0,0,45]) cube(1);").contains(r#""type":"Rotate""#));
+    assert!(json("rotate(90) cube(1);").contains(r#""angles":[0.0,0.0,90.0]"#));
+    assert!(json("scale([2,1,1]) cube(1);").contains(r#""type":"Scale""#));
+    assert!(json("mirror([1,0,0]) cube(1);").contains(r#""type":"Mirror""#));
+}
+
+#[test]
+fn axis_angle_rotate_becomes_euler() {
+    let j = json("rotate(a=90, v=[0,0,1]) cube(1);");
+    assert!(j.contains(r#""type":"Rotate""#));
+    assert!(j.contains(r#""angles":[0.0,0.0,90.0]"#));
+}
+
+#[test]
+fn cube_minus_cylinder_matches_the_dsl_fixture() {
+    let src =
+        "difference() { translate([-10,-10,-10]) cube(20); cylinder(h=40, r=5, center=true); }";
+    let v = volume(src);
+    let expected = 8000.0 - std::f64::consts::PI * 25.0 * 20.0;
+    assert!(
+        (v - expected).abs() < expected * 0.01,
+        "volume {v} vs {expected}"
+    );
+}
+
+#[test]
+fn nary_difference_subtracts_the_union_of_the_rest() {
+    let j =
+        json("difference() { cube(10); translate([1,1,1]) cube(2); translate([5,5,5]) cube(2); }");
+    assert_eq!(j.matches(r#""type":"Difference""#).count(), 1, "{j}");
+    assert_eq!(j.matches(r#""type":"Union""#).count(), 1, "{j}");
+    assert_eq!(j.matches(r#""type":"Translate""#).count(), 2, "{j}");
+}
+
+#[test]
+fn intersection_and_union() {
+    assert!(json("intersection() { cube(2); sphere(1); }").contains("Intersection"));
+    assert!(json("union() { cube(2); sphere(1); }").contains("Union"));
+}
+
+#[test]
+fn variables_arithmetic_and_ternary() {
+    let j = json("x = 3; y = x * 2; cube([x, y, x > 2 ? 1 : 5]);");
+    assert!(j.contains(r#""size":[3.0,6.0,1.0]"#));
+}
+
+#[test]
+fn for_loop_builds_a_union() {
+    let j = json("for (i = [0:2]) translate([i*10 + 5, 0, 0]) cube(1);");
+    assert_eq!(j.matches(r#""type":"Translate""#).count(), 3, "{j}");
+    assert!(j.contains("Union"));
+}
+
+#[test]
+fn nested_for_is_a_cartesian_product() {
+    let j = json("for (i=[0:1], j=[0:1]) translate([i+5,j+5,0]) cube(1);");
+    assert_eq!(j.matches(r#""type":"Translate""#).count(), 4, "{j}");
+}
+
+#[test]
+fn if_else_selects_geometry() {
+    assert!(json("if (true) cube(1); else sphere(1);").contains("Cube"));
+    assert!(json("if (false) cube(1); else sphere(1);").contains("Sphere"));
+}
+
+#[test]
+fn list_comprehensions() {
+    assert!(
+        json("v = [for (i=[0:3]) i*i]; cube([v[0]+1, v[1]+1, v[2]+1]);")
+            .contains(r#""size":[1.0,2.0,5.0]"#)
+    );
+    assert!(json("v = [1, 2, each [3,4], 5]; cube([v[0], v[3], v[4]]);")
+        .contains(r#""size":[1.0,4.0,5.0]"#));
+}
+
+#[test]
+fn user_module_with_parameters_and_children() {
+    let src = r#"
+        module post(len = 10, r = 2) {
+            cylinder(h = len, r = r);
+            children();
+        }
+        post() cube(1);
+    "#;
+    let j = json(src);
+    assert!(j.contains("Cylinder"));
+    assert!(j.contains("Cube"));
+}
+
+#[test]
+fn user_function_is_callable() {
+    let j = json("function double(x) = x * 2; cube(double(3));");
+    assert!(j.contains(r#""size":[6.0,6.0,6.0]"#));
+}
+
+#[test]
+fn function_literal_value() {
+    let j = json("f = function (x) x + 1; cube(f(4));");
+    assert!(j.contains(r#""size":[5.0,5.0,5.0]"#));
+}
+
+#[test]
+fn children_index_selects_one_child() {
+    let src = r#"
+        module pick() { children(1); }
+        pick() { cube(2); sphere(3); }
+    "#;
+    assert!(json(src).contains("Sphere"));
+}
+
+#[test]
+fn disable_and_background_modifiers_drop_geometry() {
+    let only_sphere = json("* cube(1); sphere(2);");
+    assert!(!only_sphere.contains("Cube"));
+    assert!(only_sphere.contains("Sphere"));
+
+    let no_bg = json("% cube(1); sphere(2);");
+    assert!(!no_bg.contains("Cube"));
+    assert!(no_bg.contains("Sphere"));
+}
+
+#[test]
+fn root_modifier_overrides_the_model() {
+    let j = json("cube(1); ! sphere(2);");
+    assert!(j.contains("Sphere"));
+    assert!(
+        !j.contains("Cube"),
+        "the `!` subtree should be the whole model: {j}"
+    );
+}
+
+#[test]
+fn builtin_math_is_in_degrees() {
+    let j = json("cube(sin(90));");
+    assert!(j.contains(r#""size":[1.0,1.0,1.0]"#));
+}
+
+#[test]
+fn vector_arithmetic() {
+    let j = json("v = [1,2,3] + [1,1,1]; cube(v);");
+    assert!(j.contains(r#""size":[2.0,3.0,4.0]"#));
+}
+
+#[test]
+fn indexing_with_negative_and_slice() {
+    assert!(
+        json("v = [10,20,30]; cube([v[-1], v[0], v[1]]);").contains(r#""size":[30.0,10.0,20.0]"#)
+    );
+}
+
+#[test]
+fn unsupported_construct_is_named() {
+    let d = diag("linear_extrude(1) square(1);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("linear_extrude"), "{}", d.message);
+    assert_eq!(d.pos.line, 1);
+}
+
+#[test]
+fn parse_error_has_a_position() {
+    let d = diag("cube(;");
+    assert_eq!(d.phase, Phase::Parse);
+    assert_eq!(d.pos.line, 1);
+}
+
+#[test]
+fn eval_error_has_a_position() {
+    let d = diag("x = 1;\ncube(nope + 1);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert_eq!(d.pos.line, 2);
+}
+
+#[test]
+fn empty_program_is_reported() {
+    let d = diag("x = 1;");
+    assert!(d.message.contains("no geometry"), "{}", d.message);
+}
+
+#[test]
+fn dsl_parenthesises_negative_literals() {
+    let src = "translate([-10, 0, 0]) cube(1);";
+    let printed = dsl::to_dsl(&shape(src));
+    assert!(printed.contains("(-10.0)"), "{printed}");
+    assert!(!printed.contains(" -10.0"), "{printed}");
+}
+
+#[test]
+fn dsl_restores_the_raw_frame_with_anchors() {
+    let printed = dsl::to_dsl(&shape("cube(2);"));
+    assert!(
+        printed.contains("~anchor:(dir [bottom; left; front])"),
+        "{printed}"
+    );
+    let printed = dsl::to_dsl(&shape("cylinder(h=3, r=1);"));
+    assert!(printed.contains("~anchor:bottom"), "{printed}");
+}
+
+#[test]
+fn include_inlines_definitions_and_geometry() {
+    let dir = std::env::temp_dir().join(format!("scad-import-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lib.scad"), "module thing() { cube(3); }\n").unwrap();
+    let src = "include <lib.scad>\nthing();\n";
+    let j = tree::to_json(&import(src, &dir).unwrap().shape, 15.0);
+    assert!(j.contains(r#""size":[3.0,3.0,3.0]"#));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_include_is_reported() {
+    let d = diag("include <does-not-exist.scad>");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("does-not-exist"), "{}", d.message);
+}
+
+#[test]
+fn to_stl_writes_a_binary_stl() {
+    let bytes = scad_import::to_stl(&shape("cube(2);"), 15.0).expect("realizing STL");
+    assert!(bytes.len() >= 84, "expected a header and a triangle count");
+    let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+    assert!(count > 0, "expected at least one triangle");
+    assert_eq!(bytes.len(), 84 + 50 * count);
+}

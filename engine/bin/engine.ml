@@ -1,7 +1,3 @@
-(* One-shot Engine: flatten a single Model and print its request (or a
-   diagnostic). The warm [worker]/[serve] are the real thing; this stays for
-   scripts and debugging. *)
-
 let () =
   match Array.to_list Sys.argv with
   | _ :: libdir :: model :: _ -> (

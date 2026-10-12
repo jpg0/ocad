@@ -1,5 +1,3 @@
-//! Realizing a Geometry tree against the vcad kernel (ADR-0001).
-
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -8,48 +6,30 @@ use vcad_kernel::{BooleanOp, Solid};
 
 use crate::geometry::{Mesh, NodeId, Op, Tree};
 
-/// The outcome of realizing a tree: the geometry, plus whether the Kernel
-/// actually produced it as a true B-rep.
-///
-/// The fidelity is not decoration. A boolean can *succeed* yet drop to
-/// triangle soup, or fail and silently skip the cut, with the infallible
-/// operators reporting nothing (ADR-0005). This is how the caller finds out.
 pub struct Evaluation {
     pub solid: Solid,
     pub degradations: Vec<Degradation>,
 }
 
-/// One recorded representation loss, serialized for the response.
 #[derive(Debug, Clone, Serialize)]
 pub struct Degradation {
-    /// The operation responsible: `"union"`, `"difference"`, …
     pub op: String,
-    /// The `NodeId` that caused it, when attribution reached it.
     pub node: Option<String>,
-    /// Stable kind identifier, e.g. `"boolean-failed-no-op"`.
     pub kind: String,
-    /// Whether the *geometry* is wrong, as opposed to merely coarse.
     pub wrong_geometry: bool,
     pub message: String,
 }
 
 impl Evaluation {
-    /// `"analytic" | "triangle-soup" | "mesh-only" | "empty"`.
     pub fn fidelity(&self) -> &'static str {
         self.solid.fidelity().as_str()
     }
 
-    /// Why the solid is no longer a true B-rep, if it is not.
     pub fn why_not_brep(&self) -> Option<String> {
         self.solid.why_not_brep()
     }
 }
 
-/// Realize a whole tree, memoizing shared subgraphs (it is a DAG, not a tree).
-///
-/// Booleans go through `try_boolean_reported`, so a *failed* boolean is an
-/// `Err` here rather than a silently-dropped cut, and a *degraded* one lands in
-/// [`Evaluation::degradations`].
 pub fn realize(tree: &Tree) -> Result<Evaluation> {
     let mut memo: HashMap<NodeId, Solid> = HashMap::new();
     let solid = eval(tree, tree.root, &mut memo)?;
@@ -92,12 +72,16 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<So
             radius_top,
             height,
             segments,
-        } => Solid::cone(
-            *radius_bottom,
-            *radius_top,
-            *height,
-            segments_or_default(*segments),
-        ),
+        } => {
+            let segments = segments_or_default(*segments);
+            if radius_top > radius_bottom {
+                Solid::cone(*radius_top, *radius_bottom, *height, segments)
+                    .rotate(180.0, 0.0, 0.0)
+                    .translate(0.0, 0.0, *height)
+            } else {
+                Solid::cone(*radius_bottom, *radius_top, *height, segments)
+            }
+        }
         Op::Torus {
             major_radius,
             minor_radius,
@@ -129,8 +113,6 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<So
             plane_normal,
         } => eval(tree, *child, memo)?.mirror(*plane_origin, *plane_normal),
     };
-    // Stamp any loss this node caused with its id, so a warning can name the
-    // node rather than just the operation. Inherited losses keep their own node.
     solid.attribute_to(format!("node {id}"));
     memo.insert(id, solid.clone());
     Ok(solid)
@@ -145,8 +127,6 @@ fn boolean(
 ) -> Result<Solid> {
     let a = eval(tree, left, memo)?;
     let b = eval(tree, right, memo)?;
-    // The event is redundant with the returned solid's provenance ledger; the
-    // ledger is what we serialize.
     let (solid, _event) = a
         .try_boolean_reported(&b, op)
         .map_err(|e| anyhow!("{} failed: {e}", op_name(op)))?;
@@ -161,8 +141,6 @@ fn op_name(op: BooleanOp) -> &'static str {
     }
 }
 
-/// vcad treats `0` as "auto"; mirror its default so the meaning is explicit in
-/// our protocol rather than delegated silently.
 fn segments_or_default(segments: u32) -> u32 {
     if segments == 0 {
         32
@@ -171,8 +149,6 @@ fn segments_or_default(segments: u32) -> u32 {
     }
 }
 
-/// Unflatten vcad's `TriangleMesh` (flat `f32` positions, flat `u32` indices)
-/// into the protocol's `Mesh`.
 pub fn to_mesh(tm: &TriangleMesh) -> Mesh {
     let vertices = tm
         .vertices
@@ -190,8 +166,6 @@ pub fn to_mesh(tm: &TriangleMesh) -> Mesh {
     }
 }
 
-/// Map a per-request angular tolerance to vcad's `segments` parameter. vcad
-/// tessellates by segment count, not angle; the choice stays per-request.
 pub fn segments_for(deg: f64) -> u32 {
     if deg <= 0.0 {
         64

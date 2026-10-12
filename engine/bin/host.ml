@@ -1,27 +1,14 @@
-(* Shared toplevel host: initialize the embedded toplevel, load the Modelling
-   DSL library, and evaluate a Model into a Geometry-tree request.
-
-   Used by the one-shot [engine], the warm [worker], and (indirectly) the pool
-   [serve]. Diagnostics are captured as JSON with a phase and a location, so a
-   callers (the Shell, later) can render them uniformly. *)
-
 let fmt = Format.std_formatter
 
-(* Toplevel diagnostics are captured here rather than printed. *)
 let buf = Buffer.create 512
 let err_fmt = Format.formatter_of_buffer buf
 
 exception Timeout
 
-(* The toplevel's [execute_phrase] catches exceptions raised by user code and
-   returns false, so a timeout never reaches a [with Timeout] handler. The
-   signal handler sets this flag as well as raising, and [eval_model] checks it. *)
 let timed_out = ref false
 
 let eval_phrase phr = Toploop.execute_phrase false err_fmt phr
 
-(* Evaluate source as phrases, terminating explicitly: this OCaml inserts `;;`
-   between phrases but not at end of input. Returns false if a phrase failed. *)
 let parse_and_eval source =
   let lexbuf = Lexing.from_string (source ^ "\n;;\n") in
   let ok = ref true in
@@ -59,8 +46,6 @@ let read_file path =
   close_in ic;
   s
 
-(* Initialize once per process: this is the expensive part a warm worker pays
-   exactly once. *)
 let init ~libdir =
   if not (Toploop.prepare fmt ()) then failwith "toplevel initialization failed";
   Toploop.set_paths ();
@@ -68,10 +53,6 @@ let init ~libdir =
   ignore (parse_and_eval (Printf.sprintf "#directory %S" (libdir ^ "/.openvcad.objs/byte")));
   if not (parse_and_eval {|#load "openvcad.cma"|}) then failwith "loading openvcad.cma failed"
 
-(* Evaluate a Model, returning the request JSON or a diagnostic JSON. A failed
-   edit is rolled back (Btype.backtrack) so it cannot corrupt the warm env.
-   [deg] is the per-request tessellation tolerance in degrees (CONTEXT.md,
-   "Tessellation quality"): the caller picks preview (coarse) or export (fine). *)
 let eval_model ?(deg = 15.) source =
   Buffer.clear buf;
   timed_out := false;

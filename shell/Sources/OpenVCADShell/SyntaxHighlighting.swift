@@ -1,7 +1,6 @@
 import AppKit
 import OpenVCADKit
 
-/// A Darcula-style (JetBrains dark) palette.
 enum Darcula {
     static let background = NSColor(hex: 0x2B2B2B)
     static let foreground = NSColor(hex: 0xA9B7C6)
@@ -26,8 +25,6 @@ extension NSColor {
     }
 }
 
-/// Applies the Kit's lexical tokens to an NSTextStorage as Darcula colours.
-/// Kept in the app (not the Kit) so the Kit stays free of AppKit.
 enum SyntaxHighlighting {
     static let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
 
@@ -35,7 +32,7 @@ enum SyntaxHighlighting {
         [.font: font, .foregroundColor: Darcula.foreground]
     }
 
-    private static func color(for kind: OCamlTokenKind) -> NSColor {
+    private static func color(for kind: TokenKind) -> NSColor {
         switch kind {
         case .comment: return Darcula.comment
         case .string: return Darcula.string
@@ -47,13 +44,17 @@ enum SyntaxHighlighting {
         }
     }
 
-    /// Re-colour the whole document. Cheap enough for a Model-sized source.
-    static func apply(to storage: NSTextStorage) {
+    static func apply(to storage: NSTextStorage, language: DocumentLanguage) {
         let text = storage.string
         let full = NSRange(location: 0, length: (text as NSString).length)
+        let tokens: [Token]
+        switch language {
+        case .openvcad: tokens = OCamlLexer.tokens(in: text)
+        case .openscad: tokens = ScadLexer.tokens(in: text)
+        }
         storage.beginEditing()
         storage.setAttributes(baseAttributes(), range: full)
-        for token in OCamlLexer.tokens(in: text) {
+        for token in tokens {
             storage.addAttribute(.foregroundColor, value: color(for: token.kind), range: token.range)
         }
         storage.endEditing()

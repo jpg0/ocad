@@ -1,8 +1,6 @@
 import XCTest
 @testable import OpenVCADKit
 
-/// The Open Recent list. It lives in `UserDefaults`, so each test gets its own
-/// suite and tears it down, leaving the developer's real defaults alone.
 final class RecentFilesTests: XCTestCase {
     private var suite = ""
     private var defaults: UserDefaults!
@@ -74,8 +72,6 @@ final class RecentFilesTests: XCTestCase {
         XCTAssertEqual(recents.paths, [])
     }
 
-    /// A fresh store over the same defaults sees what a previous one wrote:
-    /// the list outlives the process (it is what makes it "recent" at all).
     func testItPersistsAcrossStoreInstances() {
         recents().add(URL(fileURLWithPath: "/tmp/a.ml"))
         XCTAssertEqual(recents().paths, ["/tmp/a.ml"])

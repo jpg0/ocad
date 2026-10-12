@@ -44,12 +44,10 @@ eval_req(3, "let x =")
 h, pay = read_frame()
 expect(h[0] == "ERR" and '"phase":"parse"' in pay, "malformed source -> ERR parse")
 
-# Type-checks as a shape (so it gets past type-checking) but never returns.
 eval_req(4, "let rec g (u:unit) : shape = g u in g ()", deadline=800)
 h, pay = read_frame()
 expect(h[0] == "ERR" and '"phase":"timeout"' in pay, "runaway Model -> ERR timeout   [got %s %s]" % (h, pay[:90]))
 
-# The hung worker was killed and replaced, so the pool still answers.
 eval_req(5, "sphere ~radius:3. ()")
 h, pay = read_frame()
 expect(h[0] == "OK", "pool recovered after the timeout")
@@ -60,7 +58,6 @@ for i in range(6, 26):
     read_frame()
 print(f"ok   20 warm edits, {(time.time() - t0) / 20 * 1000:.1f} ms each")
 
-# The optional per-request tessellation tolerance reaches to_request unchanged.
 eval_req(26, "sphere ~radius:3. ()", deg=2)
 h, pay = read_frame()
 expect(h[0] == "OK" and '"deg":2' in pay, "explicit ~deg is forwarded to the request")

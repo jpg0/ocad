@@ -1,0 +1,531 @@
+use std::rc::Rc;
+
+use crate::ast::{Pos, Stmt};
+use crate::diag::Diag;
+use crate::eval::{EArgs, Evaluator};
+use crate::shape::{self, matrix_from_axis_angle, Shape};
+use crate::value::Value;
+
+pub(crate) fn call_module(
+    ev: &mut Evaluator,
+    name: &str,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    match name {
+        "cube" => prim_cube(args, pos),
+        "sphere" => prim_sphere(args, pos),
+        "cylinder" => prim_cylinder(args, pos),
+
+        "translate" => {
+            let by = vec3(args, "v", 0, false, pos, "translate()")?;
+            Ok(children_union(ev, children, env)?.map(|s| s.translate(by)))
+        }
+        "rotate" => rotate(ev, args, children, pos, env),
+        "scale" => {
+            let by = vec3(args, "v", 0, true, pos, "scale()")?;
+            Ok(children_union(ev, children, env)?.map(|s| s.scale(by)))
+        }
+        "mirror" => {
+            let normal = vec3(args, "v", 0, false, pos, "mirror()")?;
+            if shape::norm(normal) == 0.0 {
+                return Err(Diag::eval(pos, "mirror() needs a non-zero normal vector"));
+            }
+            Ok(children_union(ev, children, env)?.map(|s| s.mirror([0.0, 0.0, 0.0], normal)))
+        }
+        "multmatrix" => multmatrix(ev, args, children, pos, env),
+
+        "union" => Ok(children_union(ev, children, env)?),
+        "difference" => difference(ev, children, pos, env),
+        "intersection" => intersection(ev, children, pos, env),
+
+        "color" => Ok(children_union(ev, children, env)?),
+        "render" => Ok(children_union(ev, children, env)?),
+        "group" => Ok(children_union(ev, children, env)?),
+
+        "children" => ev.call_children(args, pos),
+
+        "echo" => {
+            let message: Vec<String> = args
+                .positional
+                .iter()
+                .map(Value::str_form)
+                .chain(args.named.values().map(Value::str_form))
+                .collect();
+            eprintln!("ECHO: {}", message.join(", "));
+            Ok(children_union(ev, children, env)?)
+        }
+        "assert" => {
+            let ok = args.pos(0).map(Value::truthy).unwrap_or(false);
+            if !ok {
+                let message = args
+                    .pos(1)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "assertion failed".to_string());
+                return Err(Diag::eval(pos, format!("assertion failed: {message}")));
+            }
+            Ok(children_union(ev, children, env)?)
+        }
+
+        other => Err(unsupported_module(other, pos)),
+    }
+}
+
+pub(crate) fn call_function(
+    _ev: &mut Evaluator,
+    name: &str,
+    args: &EArgs,
+    pos: Pos,
+) -> Result<Value, Diag> {
+    let n = |i: usize| -> Result<f64, Diag> {
+        args.pos(i).and_then(Value::as_num).ok_or_else(|| {
+            Diag::eval(
+                pos,
+                format!("{name}() needs a number as argument {}", i + 1),
+            )
+        })
+    };
+    let v3 = |i: usize| -> Result<[f64; 3], Diag> {
+        args.pos(i)
+            .and_then(|v| v.as_vec3(false).ok())
+            .ok_or_else(|| {
+                Diag::eval(
+                    pos,
+                    format!("{name}() needs a 3-vector as argument {}", i + 1),
+                )
+            })
+    };
+    let deg = |x: f64| x.to_radians();
+    let un = |x: f64| x.to_degrees();
+
+    Ok(match name {
+        "abs" => Value::Num(n(0)?.abs()),
+        "sign" => Value::Num(n(0)?.signum()),
+        "floor" => Value::Num(n(0)?.floor()),
+        "ceil" => Value::Num(n(0)?.ceil()),
+        "round" => Value::Num(n(0)?.round()),
+        "sqrt" => Value::Num(n(0)?.sqrt()),
+        "exp" => Value::Num(n(0)?.exp()),
+        "ln" => Value::Num(n(0)?.ln()),
+        "log" => Value::Num(n(0)?.log10()),
+        "sin" => Value::Num(deg(n(0)?).sin()),
+        "cos" => Value::Num(deg(n(0)?).cos()),
+        "tan" => Value::Num(deg(n(0)?).tan()),
+        "asin" => Value::Num(un(n(0)?.asin())),
+        "acos" => Value::Num(un(n(0)?.acos())),
+        "atan" => Value::Num(un(n(0)?.atan())),
+        "atan2" => Value::Num(un(n(0)?.atan2(n(1)?))),
+        "pow" => Value::Num(n(0)?.powf(n(1)?)),
+        "min" => Value::Num(fold_numbers(args, true, pos, name)?),
+        "max" => Value::Num(fold_numbers(args, false, pos, name)?),
+        "norm" => {
+            let inner = args
+                .pos(0)
+                .ok_or_else(|| Diag::eval(pos, "norm() needs an argument"))?;
+            match inner.as_list() {
+                Some(items) => {
+                    let mut acc = 0.0;
+                    for v in &items {
+                        let x = v
+                            .as_num()
+                            .ok_or_else(|| Diag::eval(pos, "norm() needs a list of numbers"))?;
+                        acc += x * x;
+                    }
+                    Value::Num(acc.sqrt())
+                }
+                None => Value::Num(n(0)?.abs()),
+            }
+        }
+        "cross" => {
+            let a = v3(0)?;
+            let b = v3(1)?;
+            Value::list(vec![
+                Value::Num(a[1] * b[2] - a[2] * b[1]),
+                Value::Num(a[2] * b[0] - a[0] * b[2]),
+                Value::Num(a[0] * b[1] - a[1] * b[0]),
+            ])
+        }
+        "len" => {
+            let v = args
+                .pos(0)
+                .ok_or_else(|| Diag::eval(pos, "len() needs an argument"))?;
+            Value::Num(v.len().ok_or_else(|| {
+                Diag::eval(
+                    pos,
+                    format!("len() needs a list, range or string, got {}", v.type_name()),
+                )
+            })? as f64)
+        }
+        "concat" => {
+            let mut out = Vec::new();
+            for v in &args.positional {
+                match v.as_list() {
+                    Some(items) => out.extend(items),
+                    None => out.push(v.clone()),
+                }
+            }
+            Value::list(out)
+        }
+        "str" => Value::Str(Rc::from(
+            args.positional
+                .iter()
+                .map(Value::str_form)
+                .collect::<Vec<_>>()
+                .join("")
+                .as_str(),
+        )),
+        "chr" => {
+            let c = char::from_u32(n(0)?.max(0.0) as u32)
+                .ok_or_else(|| Diag::eval(pos, "chr() got an invalid code point"))?;
+            Value::Str(Rc::from(c.to_string().as_str()))
+        }
+        "ord" => match args
+            .pos(0)
+            .and_then(Value::as_str)
+            .and_then(|s| s.chars().next())
+        {
+            Some(c) => Value::Num(c as u32 as f64),
+            None => Value::Undef,
+        },
+        "is_undef" => Value::Bool(args.pos(0).map(Value::is_undef).unwrap_or(true)),
+        "is_bool" => Value::Bool(matches!(args.pos(0), Some(Value::Bool(_)))),
+        "is_num" => Value::Bool(matches!(args.pos(0), Some(Value::Num(_)))),
+        "is_string" => Value::Bool(matches!(args.pos(0), Some(Value::Str(_)))),
+        "is_list" => Value::Bool(matches!(args.pos(0), Some(Value::List(_)))),
+        "is_function" => Value::Bool(matches!(args.pos(0), Some(Value::Function(_)))),
+        "version" => Value::list(vec![Value::Num(2019.0), Value::Num(5.0), Value::Num(0.0)]),
+        other => {
+            return Err(Diag::eval(
+                pos,
+                format!("unknown function `{other}()` (not a Geometry-tree construct)"),
+            ))
+        }
+    })
+}
+
+
+fn prim_cube(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+    let size_v = args
+        .named("size")
+        .or_else(|| args.pos(0))
+        .ok_or_else(|| Diag::eval(pos, "cube() needs a size"))?;
+    let size = size_v
+        .as_vec3(true)
+        .map_err(|e| Diag::eval(pos, format!("cube(): {e}")))?;
+    if size.iter().any(|s| *s <= 0.0) {
+        return Err(Diag::eval(
+            pos,
+            "cube(): non-positive sizes are not supported",
+        ));
+    }
+    let center = args.named("center").map(Value::truthy).unwrap_or_else(|| {
+        args.pos(1).map(Value::truthy).unwrap_or(false)
+    });
+    let mut s = Shape::Cube(size);
+    if center {
+        s = s.translate([-size[0] / 2.0, -size[1] / 2.0, -size[2] / 2.0]);
+    }
+    Ok(Some(s))
+}
+
+fn prim_sphere(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+    let r = args
+        .named("r")
+        .and_then(Value::as_num)
+        .or_else(|| args.named("d").and_then(Value::as_num).map(|d| d / 2.0))
+        .or_else(|| args.pos(0).and_then(Value::as_num))
+        .ok_or_else(|| Diag::eval(pos, "sphere() needs `r` or `d`"))?;
+    if r <= 0.0 {
+        return Err(Diag::eval(pos, "sphere() needs a positive radius"));
+    }
+    Ok(Some(Shape::Sphere(r)))
+}
+
+fn prim_cylinder(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+    let h = args
+        .num("h", 0)
+        .ok_or_else(|| Diag::eval(pos, "cylinder() needs a height `h`"))?;
+    if h <= 0.0 {
+        return Err(Diag::eval(pos, "cylinder() needs a positive height"));
+    }
+    let named = |k: &str| args.named(k).and_then(Value::strict_num);
+    let (r1, r2) = if let Some(v) = named("r1") {
+        (v, named("r2").unwrap_or(v))
+    } else if let Some(d) = named("d1") {
+        (d / 2.0, named("d2").map(|d| d / 2.0).unwrap_or(d / 2.0))
+    } else if let Some(v) = named("r") {
+        (v, v)
+    } else if let Some(d) = named("d") {
+        (d / 2.0, d / 2.0)
+    } else {
+        let first = args.pos(1).and_then(Value::strict_num).ok_or_else(|| {
+            Diag::eval(
+                pos,
+                "cylinder() needs a radius (`r`, `d`, `r1`/`r2` or `d1`/`d2`)",
+            )
+        })?;
+        let second = args.pos(2).and_then(Value::strict_num).unwrap_or(first);
+        (first, second)
+    };
+    if r1 <= 0.0 && r2 <= 0.0 {
+        return Err(Diag::eval(pos, "cylinder() needs a positive radius"));
+    }
+    if r1 < 0.0 || r2 < 0.0 {
+        return Err(Diag::eval(pos, "cylinder() radii must not be negative"));
+    }
+    let center = args
+        .named("center")
+        .map(Value::truthy)
+        .or_else(|| match args.pos(2) {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => args.pos(3).map(Value::truthy),
+        })
+        .unwrap_or(false);
+
+    let mut s = if r1 == r2 {
+        Shape::Cylinder {
+            radius: r1,
+            height: h,
+        }
+    } else {
+        Shape::Cone {
+            radius_bottom: r1,
+            radius_top: r2,
+            height: h,
+        }
+    };
+    if center {
+        s = s.translate([0.0, 0.0, -h / 2.0]);
+    }
+    Ok(Some(s))
+}
+
+
+fn rotate(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    let a = args.named("a").or_else(|| args.pos(0));
+    let axis = args.named("v").or_else(|| args.pos(1));
+    let euler = match a {
+        Some(Value::List(items)) if items.len() == 3 => {
+            let mut out = [0.0; 3];
+            for (i, it) in items.iter().enumerate() {
+                out[i] = it.as_num().ok_or_else(|| {
+                    Diag::eval(pos, format!("rotate(): angle {} is not a number", i + 1))
+                })?;
+            }
+            shape::oscad_euler_to_vcad(out)
+        }
+        Some(v) => {
+            let angle = v
+                .as_num()
+                .ok_or_else(|| Diag::eval(pos, "rotate(): `a` must be a number or a 3-vector"))?;
+            match axis {
+                Some(ax) => {
+                    let axis = ax
+                        .as_vec3(false)
+                        .map_err(|e| Diag::eval(pos, format!("rotate(): {e}")))?;
+                    let m = matrix_from_axis_angle(axis, angle);
+                    shape::vcad_euler_from_matrix(m)
+                }
+                None => [0.0, 0.0, angle],
+            }
+        }
+        None => match axis {
+            Some(_) => [0.0, 0.0, 0.0],
+            None => return Err(Diag::eval(pos, "rotate() needs an angle `a`")),
+        },
+    };
+    Ok(children_union(ev, children, env)?.map(|s| s.rotate(euler)))
+}
+
+fn multmatrix(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    let Some(m) = args.get("m", 0) else {
+        return Err(Diag::eval(pos, "multmatrix() needs a matrix"));
+    };
+    let rows = m
+        .as_list()
+        .ok_or_else(|| Diag::eval(pos, "multmatrix(): the matrix must be a list of rows"))?;
+    let mut mat = [[0.0f64; 4]; 4];
+    if rows.len() != 4 {
+        return Err(Diag::eval(
+            pos,
+            "multmatrix(): only 4x4 matrices are supported (2D and 4x3 are not)",
+        ));
+    }
+    for (i, row) in rows.iter().enumerate() {
+        let r = row
+            .as_list()
+            .ok_or_else(|| Diag::eval(pos, format!("multmatrix(): row {i} is not a list")))?;
+        if r.len() != 4 {
+            return Err(Diag::eval(
+                pos,
+                "multmatrix(): only 4x4 matrices are supported",
+            ));
+        }
+        for (j, c) in r.iter().enumerate() {
+            mat[i][j] = c
+                .as_num()
+                .ok_or_else(|| Diag::eval(pos, "multmatrix(): every entry must be a number"))?;
+        }
+    }
+    let col = |j: usize| [mat[0][j], mat[1][j], mat[2][j]];
+    let t = [mat[0][3], mat[1][3], mat[2][3]];
+    let (c0, c1, c2) = (col(0), col(1), col(2));
+    let (sx, sy, sz) = (shape::norm(c0), shape::norm(c1), shape::norm(c2));
+    if sx == 0.0 || sy == 0.0 || sz == 0.0 {
+        return Err(Diag::eval(pos, "multmatrix(): the matrix is singular"));
+    }
+    let r = [
+        c0[0] / sx,
+        c1[0] / sy,
+        c2[0] / sz,
+        c0[1] / sx,
+        c1[1] / sy,
+        c2[1] / sz,
+        c0[2] / sx,
+        c1[2] / sy,
+        c2[2] / sz,
+    ];
+    if !is_orthonormal(r) {
+        ev.warn(format!(
+            "{pos}: multmatrix() has a shear; it was approximated as rotate·scale"
+        ));
+    }
+    let euler = shape::vcad_euler_from_matrix(r);
+    Ok(
+        children_union(ev, children, env)?
+            .map(|s| s.scale([sx, sy, sz]).rotate(euler).translate(t)),
+    )
+}
+
+fn is_orthonormal(m: [f64; 9]) -> bool {
+    let mut gram = [0.0; 9];
+    for i in 0..3 {
+        for j in 0..3 {
+            gram[i * 3 + j] = (0..3).map(|k| m[k * 3 + i] * m[k * 3 + j]).sum();
+        }
+    }
+    let id = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    gram.iter()
+        .zip(id.iter())
+        .all(|(a, b)| (a - b).abs() < 1e-6)
+}
+
+
+fn difference(
+    ev: &mut Evaluator,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    let shapes = ev.child_shapes(children, env)?;
+    let mut it = shapes.into_iter();
+    let Some(base) = it.next() else {
+        return Err(Diag::eval(pos, "difference() needs at least one child"));
+    };
+    match shape::union_all(it.collect()) {
+        Some(sub) => Ok(Some(base.difference(sub))),
+        None => Ok(Some(base)),
+    }
+}
+
+fn intersection(
+    ev: &mut Evaluator,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    let shapes = ev.child_shapes(children, env)?;
+    shape::intersection_all(shapes)
+        .map(Some)
+        .ok_or_else(|| Diag::eval(pos, "intersection() needs at least one child"))
+}
+
+fn children_union(
+    ev: &mut Evaluator,
+    children: &[Stmt],
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    Ok(shape::union_all(ev.child_shapes(children, env)?))
+}
+
+
+fn vec3(
+    args: &EArgs,
+    name: &str,
+    idx: usize,
+    allow_scalar: bool,
+    pos: Pos,
+    ctx: &str,
+) -> Result<[f64; 3], Diag> {
+    let v = args
+        .get(name, idx)
+        .ok_or_else(|| Diag::eval(pos, format!("{ctx} needs `{name}`")))?;
+    v.as_vec3(allow_scalar)
+        .map_err(|e| Diag::eval(pos, format!("{ctx}: {e}")))
+}
+
+fn fold_numbers(args: &EArgs, min: bool, pos: Pos, name: &str) -> Result<f64, Diag> {
+    let mut nums = Vec::new();
+    if args.positional.len() == 1 {
+        if let Some(items) = args.positional[0].as_list() {
+            for v in items {
+                nums.push(v.as_num().ok_or_else(|| {
+                    Diag::eval(pos, format!("{name}(): the list has a non-number"))
+                })?);
+            }
+        } else {
+            nums.push(
+                args.positional[0]
+                    .as_num()
+                    .ok_or_else(|| Diag::eval(pos, format!("{name}() needs numbers")))?,
+            );
+        }
+    } else {
+        for v in &args.positional {
+            nums.push(
+                v.as_num()
+                    .ok_or_else(|| Diag::eval(pos, format!("{name}() needs numbers")))?,
+            );
+        }
+    }
+    let first = nums
+        .into_iter()
+        .reduce(|a, b| if min { a.min(b) } else { a.max(b) })
+        .ok_or_else(|| Diag::eval(pos, format!("{name}() needs at least one number")))?;
+    Ok(first)
+}
+
+fn unsupported_module(name: &str, pos: Pos) -> Diag {
+    let reason = match name {
+        "linear_extrude" | "rotate_extrude" | "projection" | "polygon" | "square" | "circle"
+        | "text" | "offset" => "2D geometry and extrusion have no Geometry-tree op",
+        "polyhedron" => "a general polyhedron has no Geometry-tree op",
+        "hull" | "minkowski" => {
+            "`hull`/`minkowski` are set operations the Geometry tree does not carry"
+        }
+        "resize" => "`resize` is not a Geometry-tree transform",
+        "surface" | "import" | "import_stl" | "import_dxf" | "import_off" | "import_obj" => {
+            "file imports read external data, which cannot be content-addressed (ADR-0005)"
+        }
+        _ => "it has no Geometry-tree equivalent",
+    };
+    Diag::eval(
+        pos,
+        format!("`{name}()` is not supported by the OpenSCAD importer yet: {reason}"),
+    )
+}

@@ -1,21 +1,3 @@
-(* The Modelling DSL — pure core (ADR-0007).
-
-   Builds an immutable [shape] value; never calls the Kernel. [to_request]
-   flattens it to the flat DAG the Kernel consumes (ADR-0005) by a canonical
-   post-order walk that renumbers nodes and dedupes structurally identical
-   subtrees, so the output is deterministic and hashes are stable across edits.
-
-   Primitives are centred on their bounding-box centre (ADR-0006) and carry
-   analytic bounds, which anchors need and which need no Kernel call (ADR-0008).
-   Placement is a single verb, [attach], with BOSL2 semantics.
-
-   Per-primitive [~segments] (true faceting) is deliberately absent — see
-   ADR-0009. *)
-
-(* ------------------------------------------------------------------ *)
-(* Vectors                                                             *)
-(* ------------------------------------------------------------------ *)
-
 type vec = { x : float; y : float; z : float }
 
 let v x y z = { x; y; z }
@@ -50,9 +32,6 @@ let vx a = a.x
 let vy a = a.y
 let vz a = a.z
 
-(* ------------------------------------------------------------------ *)
-(* Bounds                                                              *)
-(* ------------------------------------------------------------------ *)
 
 type box = { lo : vec; hi : vec }
 
@@ -89,9 +68,6 @@ let box_of_points pts =
           })
         { lo = p0; hi = p0 } rest
 
-(* ------------------------------------------------------------------ *)
-(* Rotations (3x3, row-major)                                          *)
-(* ------------------------------------------------------------------ *)
 
 let mat_id = [| 1.; 0.; 0.; 0.; 1.; 0.; 0.; 0.; 1. |]
 
@@ -108,7 +84,6 @@ let mat_mul a b =
       +. (a.((r * 3) + 1) *. b.((1 * 3) + c))
       +. (a.((r * 3) + 2) *. b.((2 * 3) + c)))
 
-(* vcad's Rotate applies Euler X, then Y, then Z, i.e. R = Rz * Ry * Rx. *)
 let mat_of_euler ~ax ~ay ~az =
   let d = Float.pi /. 180. in
   let cx = cos (ax *. d) and sx = sin (ax *. d) in
@@ -141,14 +116,12 @@ let mat_of_axis_angle axis ang =
     (t *. z *. z) +. c;
   |]
 
-(* Minimal rotation taking +Z to [d] (the "orient" transform). *)
 let mat_from_up d =
   let d = normalize d in
   if d.z >= 1. -. 1e-12 then mat_id
   else if d.z <= -1. +. 1e-12 then mat_of_axis_angle (v 1. 0. 0.) Float.pi
   else mat_of_axis_angle (cross top d) (acos (max (-1.) (min 1. d.z)))
 
-(* Inverse of [mat_of_euler]: recover (ax, ay, az) in degrees. *)
 let euler_of_mat m =
   let r = 180. /. Float.pi in
   let b = asin (max (-1.) (min 1. (-. m.(6)))) in
@@ -156,9 +129,6 @@ let euler_of_mat m =
   let g = atan2 m.(3) m.(0) in
   v (a *. r) (b *. r) (g *. r)
 
-(* ------------------------------------------------------------------ *)
-(* The tree                                                            *)
-(* ------------------------------------------------------------------ *)
 
 type prim =
   | Cube of vec
@@ -181,7 +151,6 @@ and shape = { node : node; bounds : box }
 
 let mk node bounds = { node; bounds }
 
-(* The point of a box named by an anchor vector (components in [-1, 1]). *)
 let anchor_point (b : box) (a : vec) =
   let lerp lo hi t = lo +. (t *. (hi -. lo)) in
   v
@@ -192,9 +161,6 @@ let anchor_point (b : box) (a : vec) =
 let translate_box by b = { lo = vadd b.lo by; hi = vadd b.hi by }
 let rotate_box m b = box_of_points (List.map (mat_apply m) (corners b))
 
-(* Apply a shape's own [~anchor]/[~orient] arguments: anchor→origin, then
-   +Z→orient. Order matches BOSL2 (ADR-0008). Both are no-ops when omitted, so
-   a primitive is already centred and a transform is not silently recentred. *)
 let place ?anchor ?orient (s : shape) : shape =
   let s =
     match anchor with
@@ -210,13 +176,7 @@ let place ?anchor ?orient (s : shape) : shape =
       let m = mat_from_up o in
       if m = mat_id then s else mk (Rotate (euler_of_mat m, s)) (rotate_box m s.bounds)
 
-(* ------------------------------------------------------------------ *)
-(* Primitives (centred; ADR-0006)                                      *)
-(* ------------------------------------------------------------------ *)
 
-(* vcad's Cube/Cylinder/Cone are corner- or z-from-0, so a centred primitive
-   (ADR-0006) is lowered to the raw op plus a translate. Sphere and torus are
-   already centred. *)
 let centred raw offset =
   if offset.x = 0. && offset.y = 0. && offset.z = 0. then raw
   else mk (Translate (offset, raw)) (translate_box offset raw.bounds)
@@ -258,9 +218,6 @@ let torus ?anchor ?orient ~major_radius ~minor_radius () =
   let b = box (v (-.r) (-.r) (-.minor_radius)) (v r r minor_radius) in
   place ?anchor ?orient (mk (Prim (Torus (major_radius, minor_radius))) b)
 
-(* ------------------------------------------------------------------ *)
-(* Booleans                                                            *)
-(* ------------------------------------------------------------------ *)
 
 let union = function
   | [] -> invalid_arg "Openvcad.union: empty list"
@@ -276,7 +233,6 @@ let intersection = function
         (fun a b -> mk (Intersection (a, b)) (box_inter a.bounds b.bounds))
         x xs
 
-(* Bounds of a difference are the base's. *)
 let difference base rest =
   List.fold_left (fun a b -> mk (Difference (a, b)) a.bounds) base rest
 
@@ -284,9 +240,6 @@ let intersect a b = intersection [ a; b ]
 let ( ++ ) a b = union [ a; b ]
 let ( -- ) a b = difference a [ b ]
 
-(* ------------------------------------------------------------------ *)
-(* Transforms                                                          *)
-(* ------------------------------------------------------------------ *)
 
 let translate ?anchor ?orient ~by s =
   place ?anchor ?orient (mk (Translate (by, s)) (translate_box by s.bounds))
@@ -306,17 +259,7 @@ let mirror ?anchor ?orient ~origin ~normal s =
   place ?anchor ?orient
     (mk (Mirror (origin, normal, s)) (box_of_points (List.map refl (corners s.bounds))))
 
-(* ------------------------------------------------------------------ *)
-(* Placement: one verb (ADR-0008)                                      *)
-(* ------------------------------------------------------------------ *)
 
-(* Place [child] so its origin sits at [parent]'s anchor [at], reoriented so
-   the child's +Z points along the anchor's outward direction, with BOSL2's
-   residual spin (its minimal rotation is exactly "front forward / up as up as
-   possible"), overridable with [spin]. Returns the *placed child*; combine with
-   [union] explicitly — attaching several children to one parent and unioning
-   them keeps the boolean tree free of duplicated overlapping parents, which
-   would otherwise force vcad's mesh fallback. *)
 let attach ?(spin = 0.) ~at child parent =
   let p = anchor_point parent.bounds at in
   let d = normalize at in
@@ -329,11 +272,7 @@ let attach ?(spin = 0.) ~at child parent =
   in
   mk (Translate (p, rc)) (translate_box p rc.bounds)
 
-(* ------------------------------------------------------------------ *)
-(* Flattening (ADR-0005/0007)                                          *)
-(* ------------------------------------------------------------------ *)
 
-(* Canonical float rendering: -0. and 0. must not differ in the output. *)
 let num f =
   let f = if f = 0. then 0. else f in
   Printf.sprintf "%.17g" f
@@ -352,8 +291,6 @@ let to_request ?(deg = 15.) (shape : shape) : string =
         entries := (id, key) :: !entries;
         id
   in
-  (* Children are visited before their parent, and left before right, so ids
-     are a deterministic post-order. Identical subtrees intern to one id. *)
   let rec go (s : shape) : int =
     let json =
       match s.node with
@@ -414,8 +351,5 @@ let to_request ?(deg = 15.) (shape : shape) : string =
   Printf.sprintf {|{"tree":{"nodes":{%s},"root":%d},"tessellation":{"deg":%s}}|} nodes_json root
     (num deg)
 
-(* ------------------------------------------------------------------ *)
-(* Observers                                                           *)
-(* ------------------------------------------------------------------ *)
 
 let bounds s = (s.bounds.lo, s.bounds.hi)

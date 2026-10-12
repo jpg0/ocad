@@ -1,5 +1,10 @@
 # The Shell edits one Model file at a time; a Model is an `.ocad` file
 
+> Amended by [ADR-0014](0014-editable-openscad-documents-in-tabs.md): the Shell
+> now holds several documents, one per tab, and edits OpenSCAD (`.scad`) as well
+> as a Model. The `.ocad` extension and the non-`NSDocument` approach below
+> still stand.
+
 The Shell now needs New, Open, Save, Save As and Open Recent. Two decisions
 were open: what a Model *is* on disk, and whether the Shell becomes a
 document-based (`NSDocument`) app to get those for free.

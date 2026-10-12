@@ -1,13 +1,11 @@
 import Foundation
 import OpenVCADKit
 
-// A tiny CLI over the pipeline, for headless debugging:
-//   swift run probe [model-file]
-// Resolves the Engine/Kernel from the repo it lives in.
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).deletingLastPathComponent()
 let engine = root.appendingPathComponent("engine/_build/default/bin/serve.bc")
 let lib = root.appendingPathComponent("engine/_build/default/lib")
 let kernel = root.appendingPathComponent("target/debug/kernel-host")
+let scad = root.appendingPathComponent("target/debug/scad-import")
 
 let model: String
 if CommandLine.arguments.count > 1 {
@@ -16,7 +14,8 @@ if CommandLine.arguments.count > 1 {
     model = "sphere ~radius:3. ()"
 }
 
-let pipeline = try Pipeline(engineBinary: engine, libDirectory: lib, kernelBinary: kernel)
+let pipeline = try Pipeline(
+    engineBinary: engine, libDirectory: lib, kernelBinary: kernel, scadBinary: scad)
 defer { pipeline.close() }
 do {
     let render = try pipeline.render(model: model)

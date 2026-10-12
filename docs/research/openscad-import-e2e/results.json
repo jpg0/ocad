@@ -1,0 +1,1559 @@
+[
+ {
+  "file": "Advanced/animation.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 2024,
+   "volume": 1962.659742834243,
+   "area": 1845.827492637184,
+   "bounds_min": [
+    -72.6292,
+    -3.96578,
+    -6.0
+   ],
+   "bounds_max": [
+    3.96578,
+    62.0,
+    6.0
+   ],
+   "centroid": [
+    -40.71424409488269,
+    16.77092965368693,
+    0.013853462554709742
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 26, column 1: `plate()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 26, column 1: `plate()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent"
+ },
+ {
+  "file": "Advanced/assert.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 384,
+   "volume": 12375.98778949721,
+   "area": 9911.99406807627,
+   "bounds_min": [
+    -44.0,
+    -44.0,
+    -4.0
+   ],
+   "bounds_max": [
+    44.0,
+    44.0,
+    4.0
+   ],
+   "centroid": [
+    7.994149524629747e-06,
+    -4.7093979995743945e-15,
+    -5.741301202341996e-18
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: parse error at line 3, column 71: after `x`: expected `=` or `(`, found `;`",
+  "ml_ok": false,
+  "ml_msg": "scad-import: parse error at line 3, column 71: after `x`: expected `=` or `(`, found `;`"
+ },
+ {
+  "file": "Advanced/children_indexed.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 10828,
+   "volume": 7123.547957189532,
+   "area": 5705.590297893721,
+   "bounds_min": [
+    -116.733,
+    -21.7292,
+    -6.60963
+   ],
+   "bounds_max": [
+    71.6667,
+    66.6667,
+    8.33333
+   ],
+   "centroid": [
+    39.64666980046245,
+    38.9437815930809,
+    1.0356184726672426
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 10, column 9: `align_in_grid_and_add_text()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 10, column 9: `align_in_grid_and_add_text()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent"
+ },
+ {
+  "file": "Advanced/children.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 12536,
+   "volume": 12739.826746609067,
+   "area": 11880.267269244847,
+   "bounds_min": [
+    -55.0,
+    -55.0,
+    -5.0
+   ],
+   "bounds_max": [
+    55.0,
+    55.0,
+    19.7578
+   ],
+   "centroid": [
+    1.3747699627883223e-08,
+    -1.0923209362769095e-14,
+    1.003854473033616
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 8, column 5: `make_ring_of()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 8, column 5: `make_ring_of()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent"
+ },
+ {
+  "file": "Advanced/GEB.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 2736,
+   "volume": 4729.732197224672,
+   "area": 9964.179561661751,
+   "bounds_min": [
+    -20.0,
+    -20.0,
+    -20.0
+   ],
+   "bounds_max": [
+    20.0,
+    20.0,
+    20.0
+   ],
+   "centroid": [
+    -6.084008016405387,
+    6.075051594409254,
+    -6.0326917504629005
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 13, column 5: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 13, column 5: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op"
+ },
+ {
+  "file": "Advanced/module_recursion.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is not a 3D object."
+ },
+ {
+  "file": "Advanced/offset.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 396,
+   "volume": 59881.48518898933,
+   "area": 15118.348334961966,
+   "bounds_min": [
+    -35.0,
+    -35.0,
+    0.0
+   ],
+   "bounds_max": [
+    35.0,
+    35.0,
+    40.0
+   ],
+   "centroid": [
+    3.0186638057969766e-16,
+    -5.56902337337807e-16,
+    9.246778079771047
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 17, column 1: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 17, column 1: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op"
+ },
+ {
+  "file": "Advanced/surface_image.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is empty."
+ },
+ {
+  "file": "Basics/CSG-modules.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 3512,
+   "volume": 3306.2909034036998,
+   "area": 3238.61363869606,
+   "bounds_min": [
+    -27.4572,
+    -7.5,
+    -42.5
+   ],
+   "bounds_max": [
+    32.5,
+    7.5,
+    7.5
+   ],
+   "centroid": [
+    -0.7618707801014327,
+    9.242453860079639e-16,
+    -22.15435286733305
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 13, column 9: `body()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 13, column 9: `body()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent"
+ },
+ {
+  "file": "Basics/CSG.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 2184,
+   "volume": 7743.88222756228,
+   "area": 3488.2598970012505,
+   "bounds_min": [
+    -33.9144,
+    -9.91445,
+    -9.91445
+   ],
+   "bounds_max": [
+    31.5,
+    9.91445,
+    9.91445
+   ],
+   "centroid": [
+    -12.615992439742598,
+    1.0949473486598999e-16,
+    8.900270348045555e-17
+   ]
+  },
+  "tree_ok": true,
+  "tree_msg": "ECHO: [2019, 5, 0]",
+  "tree": {
+   "triangles": 5006,
+   "volume": 8839.139420080073,
+   "area": 3163.5150539208207,
+   "bounds_min": [
+    -34.0,
+    -10.0,
+    -10.0
+   ],
+   "bounds_max": [
+    31.5,
+    10.0,
+    10.0
+   ],
+   "centroid": [
+    -8.380168053718009,
+    -0.00016664789774937489,
+    -8.980135105490405e-05
+   ]
+  },
+  "ml_ok": true,
+  "ml_msg": "ECHO: [2019, 5, 0]",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": true,
+  "dsl_msg": "",
+  "dsl": {
+   "triangles": 5006,
+   "volume": 8839.139420080073,
+   "area": 3163.5150539208207,
+   "bounds_min": [
+    -34.0,
+    -10.0,
+    -10.0
+   ],
+   "bounds_max": [
+    31.5,
+    10.0,
+    10.0
+   ],
+   "centroid": [
+    -8.380168053718009,
+    -0.00016664789774937489,
+    -8.980135105490405e-05
+   ]
+  },
+  "fidelity": {
+   "degradations": [
+    {
+     "kind": "boolean-fallback",
+     "message": "fell back to the mesh boolean: the B-rep result was cracked and the watertight mesh result was taken instead",
+     "node": "node 6",
+     "op": "union",
+     "wrong_geometry": false
+    },
+    {
+     "kind": "boolean-fallback",
+     "message": "fell back to the mesh boolean: the B-rep result was cracked and the watertight mesh result was taken instead",
+     "node": "node 8",
+     "op": "intersection",
+     "wrong_geometry": false
+    }
+   ],
+   "fidelity": "triangle-soup",
+   "ok": true,
+   "stl": "/private/var/folders/08/cxpsw2712h7ch8c0v7lntrz40000gn/T/opencode/scad-eval/out/Basics__CSG.dsl.stl",
+   "triangles": 5006,
+   "vertices": 2588,
+   "why_not_brep": "`union` (node node 6): fell back to the mesh boolean: the B-rep result was cracked and the watertight mesh result was taken instead (1 further degradation followed)"
+  },
+  "tree_vol_rel": 0.12390993517193234,
+  "tree_bbox_delta": 0.08559999999999945,
+  "dsl_vol_rel": 0.0,
+  "dsl_bbox_delta": 0.0,
+  "dsl_ref_vol_rel": 0.12390993517193234
+ },
+ {
+  "file": "Basics/hull.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 344,
+   "volume": 8566.478063859666,
+   "area": 3161.996131461363,
+   "bounds_min": [
+    -10.0,
+    -30.5,
+    -9.0
+   ],
+   "bounds_max": [
+    10.0,
+    30.9914,
+    40.0
+   ],
+   "centroid": [
+    2.662170214815509e-08,
+    -2.698504284569332,
+    -1.0875652246870775
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 4, column 1: `hull()` is not supported by the OpenSCAD importer yet: `hull`/`minkowski` are set operations the Geometry tree does not carry",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 4, column 1: `hull()` is not supported by the OpenSCAD importer yet: `hull`/`minkowski` are set operations the Geometry tree does not carry"
+ },
+ {
+  "file": "Basics/LetterBlock.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 48,
+   "volume": 12100.543454705004,
+   "area": 4402.9361361188185,
+   "bounds_min": [
+    -15.0,
+    -15.0,
+    0.0
+   ],
+   "bounds_max": [
+    15.0,
+    15.0,
+    15.0
+   ],
+   "centroid": [
+    -0.029630828228580482,
+    -0.2365403427417283,
+    7.21086907159718
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 4, column 1: `LetterBlock()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 4, column 1: `LetterBlock()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent"
+ },
+ {
+  "file": "Basics/linear_extrude.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 266,
+   "volume": 12962.777278863918,
+   "area": 6135.144839955409,
+   "bounds_min": [
+    -40.0,
+    -35.0,
+    -20.0
+   ],
+   "bounds_max": [
+    41.1603,
+    39.3002,
+    20.0
+   ],
+   "centroid": [
+    6.324120821908734,
+    -2.4913528563124934,
+    4.995661489316134
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 6, column 9: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 6, column 9: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op"
+ },
+ {
+  "file": "Basics/logo_and_text.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 15132,
+   "volume": 267249.7246018562,
+   "area": 77057.90066183242,
+   "bounds_min": [
+    50.0084,
+    -59.9804,
+    49.7192
+   ],
+   "bounds_max": [
+    534.363,
+    59.9804,
+    169.994
+   ],
+   "centroid": [
+    118.46398070489897,
+    -0.01673100291772415,
+    110.07794406200956
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 14, column 28: `green()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 14, column 28: `green()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent"
+ },
+ {
+  "file": "Basics/logo.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 8120,
+   "volume": 18686.216735631286,
+   "area": 9586.176142467686,
+   "bounds_min": [
+    -21.6505,
+    -21.6505,
+    -21.6428
+   ],
+   "bounds_max": [
+    21.6505,
+    21.6505,
+    21.6428
+   ],
+   "centroid": [
+    -9.563801169474294e-10,
+    -1.3039181278847825e-11,
+    -2.1917589776808662e-15
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 3, column 1: `Logo()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 3, column 1: `Logo()` is not supported by the OpenSCAD importer yet: it has no Geometry-tree equivalent"
+ },
+ {
+  "file": "Basics/projection.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 48,
+   "volume": 7200.0,
+   "area": 8160.0,
+   "bounds_min": [
+    -21.0,
+    -15.0,
+    -21.0
+   ],
+   "bounds_max": [
+    15.0,
+    21.0,
+    21.0
+   ],
+   "centroid": [
+    -5.0,
+    5.0,
+    0.0
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 11, column 9: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 11, column 9: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op"
+ },
+ {
+  "file": "Basics/roof.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is empty."
+ },
+ {
+  "file": "Basics/rotate_extrude.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 14368,
+   "volume": 7863.951901234843,
+   "area": 7151.500746530779,
+   "bounds_min": [
+    -15.0,
+    -15.0,
+    -0.13559
+   ],
+   "bounds_max": [
+    57.5,
+    57.5,
+    20.0
+   ],
+   "centroid": [
+    17.494193534638516,
+    21.230137316324186,
+    5.693350397041837
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 7, column 5: `rotate_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 7, column 5: `rotate_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op"
+ },
+ {
+  "file": "Basics/text_on_cube.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 1372,
+   "volume": 221636.43890421654,
+   "area": 25772.120913079867,
+   "bounds_min": [
+    -32.5,
+    -32.5,
+    -30.0
+   ],
+   "bounds_max": [
+    32.5,
+    32.5,
+    30.0
+   ],
+   "centroid": [
+    -0.04602825027896011,
+    0.10999027959695257,
+    -0.04806885242154373
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 16, column 3: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 16, column 3: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op"
+ },
+ {
+  "file": "Functions/echo.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is empty."
+ },
+ {
+  "file": "Functions/functions.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 23944,
+   "volume": 494.8964707042426,
+   "area": 1491.9148514108456,
+   "bounds_min": [
+    -105.991,
+    -50.9289,
+    -1.0
+   ],
+   "bounds_max": [
+    145.991,
+    133.241,
+    1.0
+   ],
+   "centroid": [
+    6.7442051027840835,
+    2.580311281391434,
+    -3.669728392381097e-14
+   ]
+  },
+  "tree_ok": true,
+  "tree_msg": "ECHO: [2019, 5, 0]",
+  "tree": {
+   "triangles": 22140,
+   "volume": 494.8928603523288,
+   "area": 1491.897822851714,
+   "bounds_min": [
+    -106.0,
+    -50.9375,
+    -1.0
+   ],
+   "bounds_max": [
+    146.0,
+    133.25,
+    1.0
+   ],
+   "centroid": [
+    6.744602613052274,
+    2.580768418683681,
+    2.9613478412540998e-15
+   ]
+  },
+  "ml_ok": true,
+  "ml_msg": "ECHO: [2019, 5, 0]",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": true,
+  "dsl_msg": "",
+  "dsl": {
+   "triangles": 22140,
+   "volume": 494.8928603523288,
+   "area": 1491.897822851714,
+   "bounds_min": [
+    -106.0,
+    -50.9375,
+    -1.0
+   ],
+   "bounds_max": [
+    146.0,
+    133.25,
+    1.0
+   ],
+   "centroid": [
+    6.744602613052274,
+    2.580768418683681,
+    2.9613478412540998e-15
+   ]
+  },
+  "fidelity": {
+   "degradations": [],
+   "fidelity": "analytic",
+   "ok": true,
+   "stl": "/private/var/folders/08/cxpsw2712h7ch8c0v7lntrz40000gn/T/opencode/scad-eval/out/Functions__functions.dsl.stl",
+   "triangles": 22140,
+   "vertices": 11234,
+   "why_not_brep": null
+  },
+  "tree_vol_rel": 7.295166014501305e-06,
+  "tree_bbox_delta": 0.009000000000000341,
+  "dsl_vol_rel": 0.0,
+  "dsl_bbox_delta": 0.0,
+  "dsl_ref_vol_rel": 7.295166014501305e-06
+ },
+ {
+  "file": "Functions/list_comprehensions.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is not a 3D object."
+ },
+ {
+  "file": "Functions/polygon_areas.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is not a 3D object."
+ },
+ {
+  "file": "Functions/recursion.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is not a 3D object."
+ },
+ {
+  "file": "Old/example001.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 1048,
+   "volume": 17977.67680923458,
+   "area": 9397.579242538175,
+   "bounds_min": [
+    -21.6023,
+    -21.6023,
+    -21.4037
+   ],
+   "bounds_max": [
+    21.6023,
+    21.6023,
+    21.4037
+   ],
+   "centroid": [
+    -2.276560092500863e-16,
+    -3.2462060578253047e-16,
+    7.166948439354568e-17
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 3, column 28: cannot divide undef and number",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 3, column 28: cannot divide undef and number"
+ },
+ {
+  "file": "Old/example002.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 320,
+   "volume": 12196.121791216508,
+   "area": 5824.552083122154,
+   "bounds_min": [
+    -15.0,
+    -15.0,
+    -20.0
+   ],
+   "bounds_max": [
+    15.0,
+    15.0,
+    15.0
+   ],
+   "centroid": [
+    6.214370965229935e-17,
+    -1.242874193045987e-17,
+    -4.779269955272489
+   ]
+  },
+  "tree_ok": true,
+  "tree_msg": "ECHO: [2019, 5, 0]",
+  "tree": {
+   "triangles": 1116,
+   "volume": 8174.551146667892,
+   "area": 4926.206729292431,
+   "bounds_min": [
+    -15.0,
+    -15.0,
+    -20.0
+   ],
+   "bounds_max": [
+    15.0,
+    15.0,
+    15.0
+   ],
+   "centroid": [
+    -8.509259075285326e-07,
+    1.0970297897555132e-07,
+    -5.4161520150958795
+   ]
+  },
+  "ml_ok": true,
+  "ml_msg": "ECHO: [2019, 5, 0]",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": true,
+  "dsl_msg": "",
+  "dsl": {
+   "triangles": 1116,
+   "volume": 8174.551146667892,
+   "area": 4926.206729292431,
+   "bounds_min": [
+    -15.0,
+    -15.0,
+    -20.0
+   ],
+   "bounds_max": [
+    15.0,
+    15.0,
+    15.0
+   ],
+   "centroid": [
+    -8.509259075285326e-07,
+    1.0970297897555132e-07,
+    -5.4161520150958795
+   ]
+  },
+  "fidelity": {
+   "degradations": [],
+   "fidelity": "analytic",
+   "ok": true,
+   "stl": "/private/var/folders/08/cxpsw2712h7ch8c0v7lntrz40000gn/T/opencode/scad-eval/out/Old__example002.dsl.stl",
+   "triangles": 1116,
+   "vertices": 696,
+   "why_not_brep": null
+  },
+  "tree_vol_rel": 0.32974175835509456,
+  "tree_bbox_delta": 0.0,
+  "dsl_vol_rel": 0.0,
+  "dsl_bbox_delta": 0.0,
+  "dsl_ref_vol_rel": 0.32974175835509456
+ },
+ {
+  "file": "Old/example003.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 192,
+   "volume": 23749.99999999997,
+   "area": 10200.0,
+   "bounds_min": [
+    -20.0,
+    -20.0,
+    -20.0
+   ],
+   "bounds_max": [
+    20.0,
+    20.0,
+    20.0
+   ],
+   "centroid": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "tree_ok": true,
+  "tree_msg": "ECHO: [2019, 5, 0]",
+  "tree": {
+   "triangles": 336,
+   "volume": 23749.99999999989,
+   "area": 10200.0,
+   "bounds_min": [
+    -20.0,
+    -20.0,
+    -20.0
+   ],
+   "bounds_max": [
+    20.0,
+    20.0,
+    20.0
+   ],
+   "centroid": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "ml_ok": true,
+  "ml_msg": "ECHO: [2019, 5, 0]",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": true,
+  "dsl_msg": "",
+  "dsl": {
+   "triangles": 336,
+   "volume": 23749.99999999989,
+   "area": 10200.0,
+   "bounds_min": [
+    -20.0,
+    -20.0,
+    -20.0
+   ],
+   "bounds_max": [
+    20.0,
+    20.0,
+    20.0
+   ],
+   "centroid": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "fidelity": {
+   "degradations": [],
+   "fidelity": "analytic",
+   "ok": true,
+   "stl": "/private/var/folders/08/cxpsw2712h7ch8c0v7lntrz40000gn/T/opencode/scad-eval/out/Old__example003.dsl.stl",
+   "triangles": 336,
+   "vertices": 160,
+   "why_not_brep": null
+  },
+  "tree_vol_rel": 3.369917210779696e-15,
+  "tree_bbox_delta": 0.0,
+  "dsl_vol_rel": 0.0,
+  "dsl_bbox_delta": 0.0,
+  "dsl_ref_vol_rel": 3.369917210779696e-15
+ },
+ {
+  "file": "Old/example004.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 608,
+   "volume": 2385.508183670395,
+   "area": 3597.7643774119138,
+   "bounds_min": [
+    -15.0,
+    -15.0,
+    -15.0
+   ],
+   "bounds_max": [
+    15.0,
+    15.0,
+    15.0
+   ],
+   "centroid": [
+    -3.971440219036001e-17,
+    -1.4297184788529603e-16,
+    6.473447557028682e-16
+   ]
+  },
+  "tree_ok": true,
+  "tree_msg": "ECHO: [2019, 5, 0]",
+  "tree": {
+   "triangles": 3084,
+   "volume": 2200.065009653305,
+   "area": 3428.864786293372,
+   "bounds_min": [
+    -15.0130033493042,
+    -15.0,
+    -15.0
+   ],
+   "bounds_max": [
+    15.0,
+    15.0,
+    15.0
+   ],
+   "centroid": [
+    -0.001388355079691876,
+    -0.00023972302296669474,
+    -0.013181500271805341
+   ]
+  },
+  "ml_ok": true,
+  "ml_msg": "ECHO: [2019, 5, 0]",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": true,
+  "dsl_msg": "",
+  "dsl": {
+   "triangles": 3084,
+   "volume": 2200.065009653305,
+   "area": 3428.864786293372,
+   "bounds_min": [
+    -15.0130033493042,
+    -15.0,
+    -15.0
+   ],
+   "bounds_max": [
+    15.0,
+    15.0,
+    15.0
+   ],
+   "centroid": [
+    -0.001388355079691876,
+    -0.00023972302296669474,
+    -0.013181500271805341
+   ]
+  },
+  "fidelity": {
+   "degradations": [
+    {
+     "kind": "boolean-fallback",
+     "message": "fell back to the mesh boolean: the B-rep result was cracked and the watertight mesh result was taken instead",
+     "node": "node 6",
+     "op": "difference",
+     "wrong_geometry": false
+    }
+   ],
+   "fidelity": "triangle-soup",
+   "ok": true,
+   "stl": "/private/var/folders/08/cxpsw2712h7ch8c0v7lntrz40000gn/T/opencode/scad-eval/out/Old__example004.dsl.stl",
+   "triangles": 3084,
+   "vertices": 1534,
+   "why_not_brep": "`difference` (node node 6): fell back to the mesh boolean: the B-rep result was cracked and the watertight mesh result was taken instead"
+  },
+  "tree_vol_rel": 0.07773738748268008,
+  "tree_bbox_delta": 0.013003349304199219,
+  "dsl_vol_rel": 0.0,
+  "dsl_bbox_delta": 0.0,
+  "dsl_ref_vol_rel": 0.07773738748268008
+ },
+ {
+  "file": "Old/example005.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 862,
+   "volume": 2223940.6445797593,
+   "area": 264540.607587304,
+   "bounds_min": [
+    -120.0,
+    -120.0,
+    -120.0
+   ],
+   "bounds_max": [
+    120.0,
+    120.0,
+    160.0
+   ],
+   "centroid": [
+    -1.596318324784199,
+    -7.747269547134013e-15,
+    20.340810295184628
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "timeout",
+  "ml_ok": true,
+  "ml_msg": "ECHO: 300, -69.28203230275508, 40.00000000000001",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": false,
+  "dsl_msg": "timeout"
+ },
+ {
+  "file": "Old/example006.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 8060,
+   "volume": 928715.5337660254,
+   "area": 61014.169006639175,
+   "bounds_min": [
+    -49.9144,
+    -49.9144,
+    -49.9144
+   ],
+   "bounds_max": [
+    49.9144,
+    49.9144,
+    49.9144
+   ],
+   "centroid": [
+    0.30007422152995555,
+    -0.5001236060759212,
+    -0.1000244862424599
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: parse error at line 7, column 31: unexpected character `.`",
+  "ml_ok": false,
+  "ml_msg": "scad-import: parse error at line 7, column 31: unexpected character `.`"
+ },
+ {
+  "file": "Old/example007.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is empty."
+ },
+ {
+  "file": "Old/example008.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is empty."
+ },
+ {
+  "file": "Old/example009.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is empty."
+ },
+ {
+  "file": "Old/example010.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is empty."
+ },
+ {
+  "file": "Old/example011.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 6,
+   "volume": 666.6666666666666,
+   "area": 546.4101615137754,
+   "bounds_min": [
+    -10.0,
+    -10.0,
+    0.0
+   ],
+   "bounds_max": [
+    10.0,
+    10.0,
+    10.0
+   ],
+   "centroid": [
+    0.0,
+    0.0,
+    2.5
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 3, column 1: `polyhedron()` is not supported by the OpenSCAD importer yet: a general polyhedron has no Geometry-tree op",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 3, column 1: `polyhedron()` is not supported by the OpenSCAD importer yet: a general polyhedron has no Geometry-tree op"
+ },
+ {
+  "file": "Old/example012.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 572,
+   "volume": 32565.610207431484,
+   "area": 4955.280680201793,
+   "bounds_min": [
+    -19.8289,
+    -19.8289,
+    -19.8289
+   ],
+   "bounds_max": [
+    19.8289,
+    19.8289,
+    19.8289
+   ],
+   "centroid": [
+    -7.633672972842715e-16,
+    -1.2567632333338616e-16,
+    -1.8153246703711334e-16
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: parse error at line 8, column 27: expected an expression, found `+`",
+  "ml_ok": false,
+  "ml_msg": "scad-import: parse error at line 8, column 27: expected an expression, found `+`"
+ },
+ {
+  "file": "Old/example013.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is empty."
+ },
+ {
+  "file": "Old/example014.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 84,
+   "volume": 5936.760448479576,
+   "area": 1781.0279331426113,
+   "bounds_min": [
+    -12.5122,
+    -10.0,
+    -10.0
+   ],
+   "bounds_max": [
+    12.5122,
+    10.0,
+    10.0
+   ],
+   "centroid": [
+    6.383214027707182e-17,
+    2.5532856110828727e-17,
+    -2.5532856110828727e-17
+   ]
+  },
+  "tree_ok": true,
+  "tree_msg": "ECHO: [2019, 5, 0]",
+  "tree": {
+   "triangles": 52,
+   "volume": 5941.899693356049,
+   "area": 1782.5698961795238,
+   "bounds_min": [
+    -10.164124488830566,
+    -10.0,
+    -10.0
+   ],
+   "bounds_max": [
+    10.164124488830566,
+    10.0,
+    10.0
+   ],
+   "centroid": [
+    -5.474225295654477e-09,
+    -4.693571511572682e-09,
+    7.772940584151268e-10
+   ]
+  },
+  "ml_ok": true,
+  "ml_msg": "ECHO: [2019, 5, 0]",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": true,
+  "dsl_msg": "",
+  "dsl": {
+   "triangles": 52,
+   "volume": 5941.899693356049,
+   "area": 1782.5698961795238,
+   "bounds_min": [
+    -10.164124488830566,
+    -10.0,
+    -10.0
+   ],
+   "bounds_max": [
+    10.164124488830566,
+    10.0,
+    10.0
+   ],
+   "centroid": [
+    -5.474225295654477e-09,
+    -4.693571511572682e-09,
+    7.772940584151268e-10
+   ]
+  },
+  "fidelity": {
+   "degradations": [],
+   "fidelity": "analytic",
+   "ok": true,
+   "stl": "/private/var/folders/08/cxpsw2712h7ch8c0v7lntrz40000gn/T/opencode/scad-eval/out/Old__example014.dsl.stl",
+   "triangles": 52,
+   "vertices": 28,
+   "why_not_brep": null
+  },
+  "tree_vol_rel": 0.0008649161281231489,
+  "tree_bbox_delta": 2.3480755111694336,
+  "dsl_vol_rel": 0.0,
+  "dsl_bbox_delta": 0.0,
+  "dsl_ref_vol_rel": 0.0008649161281231489
+ },
+ {
+  "file": "Old/example015.scad",
+  "ref_ok": false,
+  "ref_err": "Current top level object is not a 3D object."
+ },
+ {
+  "file": "Old/example016.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 76,
+   "volume": 10243.999999999995,
+   "area": 6364.0,
+   "bounds_min": [
+    -32.5,
+    -14.0,
+    -14.0
+   ],
+   "bounds_max": [
+    32.5,
+    14.0,
+    14.0
+   ],
+   "centroid": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 17, column 5: `import()` is not supported by the OpenSCAD importer yet: file imports read external data, which cannot be content-addressed (ADR-0005)",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 17, column 5: `import()` is not supported by the OpenSCAD importer yet: file imports read external data, which cannot be content-addressed (ADR-0005)"
+ },
+ {
+  "file": "Old/example017.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 1062,
+   "volume": 167115.4173302365,
+   "area": 69883.4320858803,
+   "bounds_min": [
+    -102.0,
+    -102.0,
+    0.0
+   ],
+   "bounds_max": [
+    102.0,
+    102.0,
+    80.0
+   ],
+   "centroid": [
+    1.866713961475237e-15,
+    -1.2532239864737174e-05,
+    24.13441282640978
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 142, column 49: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 142, column 49: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op"
+ },
+ {
+  "file": "Old/example018.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 3568,
+   "volume": 2566557.515184791,
+   "area": 275862.402019026,
+   "bounds_min": [
+    -185.355,
+    -185.355,
+    -35.3553
+   ],
+   "bounds_max": [
+    185.355,
+    185.355,
+    35.3553
+   ],
+   "centroid": [
+    -8.245594258712689e-05,
+    -8.243872342112704e-05,
+    3.443844271636667e-08
+   ]
+  },
+  "tree_ok": true,
+  "tree_msg": "ECHO: [2019, 5, 0]",
+  "tree": {
+   "triangles": 5384,
+   "volume": 3222813.5860466477,
+   "area": 321413.88647967315,
+   "bounds_min": [
+    -185.3553466796875,
+    -185.3553466796875,
+    -35.35533905029297
+   ],
+   "bounds_max": [
+    220.71067810058594,
+    220.71067810058594,
+    70.71067810058594
+   ],
+   "centroid": [
+    16.53209482909813,
+    16.533770768779547,
+    16.533086445803253
+   ]
+  },
+  "ml_ok": true,
+  "ml_msg": "ECHO: [2019, 5, 0]",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": true,
+  "dsl_msg": "",
+  "dsl": {
+   "triangles": 5384,
+   "volume": 3222813.5860466477,
+   "area": 321413.88647967315,
+   "bounds_min": [
+    -185.3553466796875,
+    -185.3553466796875,
+    -35.35533905029297
+   ],
+   "bounds_max": [
+    220.71067810058594,
+    220.71067810058594,
+    70.71067810058594
+   ],
+   "centroid": [
+    16.53209482909813,
+    16.533770768779547,
+    16.533086445803253
+   ]
+  },
+  "fidelity": {
+   "degradations": [
+    {
+     "kind": "boolean-fallback",
+     "message": "fell back to the mesh boolean: a spherical face needed splitting by intersecting circles",
+     "node": "node 45",
+     "op": "union",
+     "wrong_geometry": false
+    },
+    {
+     "kind": "boolean-fallback",
+     "message": "fell back to the mesh boolean: an operand was already triangle soup from an earlier fallback",
+     "node": "node 54",
+     "op": "union",
+     "wrong_geometry": false
+    }
+   ],
+   "fidelity": "triangle-soup",
+   "ok": true,
+   "stl": "/private/var/folders/08/cxpsw2712h7ch8c0v7lntrz40000gn/T/opencode/scad-eval/out/Old__example018.dsl.stl",
+   "triangles": 5384,
+   "vertices": 2740,
+   "why_not_brep": "`union` (node node 45): fell back to the mesh boolean: a spherical face needed splitting by intersecting circles (1 further degradation followed)"
+  },
+  "tree_vol_rel": 0.20362830593216882,
+  "tree_bbox_delta": 35.35567810058595,
+  "dsl_vol_rel": 0.0,
+  "dsl_bbox_delta": 0.0,
+  "dsl_ref_vol_rel": 0.20362830593216882
+ },
+ {
+  "file": "Old/example019.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 5612,
+   "volume": 90782.5527099546,
+   "area": 31956.162400601326,
+   "bounds_min": [
+    -106.0,
+    -6.0,
+    -30.0
+   ],
+   "bounds_max": [
+    106.0,
+    6.0,
+    45.0
+   ],
+   "centroid": [
+    6.220467596615252,
+    -6.62281958451015e-16,
+    -5.774089525494526
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: parse error at line 6, column 7: expected an expression, found `+`",
+  "ml_ok": false,
+  "ml_msg": "scad-import: parse error at line 6, column 7: expected an expression, found `+`"
+ },
+ {
+  "file": "Old/example020.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 7774,
+   "volume": 915721.4083256222,
+   "area": 207441.6877804393,
+   "bounds_min": [
+    -110.0,
+    -110.0,
+    0.0
+   ],
+   "bounds_max": [
+    110.0,
+    110.0,
+    100.0
+   ],
+   "centroid": [
+    -2.921210693256305,
+    1.0640106644825238,
+    48.89149592735379
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 4, column 3: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 4, column 3: `linear_extrude()` is not supported by the OpenSCAD importer yet: 2D geometry and extrusion have no Geometry-tree op"
+ },
+ {
+  "file": "Old/example021.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 2684,
+   "volume": 4134.41110032665,
+   "area": 17469.075756302154,
+   "bounds_min": [
+    -52.1331,
+    -23.9783,
+    -22.1576
+   ],
+   "bounds_max": [
+    53.9136,
+    22.1331,
+    24.0023
+   ],
+   "centroid": [
+    19.170737996866876,
+    -1.1804456434214343,
+    1.005869562475992
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: parse error at line 23, column 17: expected an expression, found `+`",
+  "ml_ok": false,
+  "ml_msg": "scad-import: parse error at line 23, column 17: expected an expression, found `+`"
+ },
+ {
+  "file": "Old/example022.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 2472,
+   "volume": 45273.61671108169,
+   "area": 9201.801160017982,
+   "bounds_min": [
+    -25.0,
+    -15.0,
+    -20.0
+   ],
+   "bounds_max": [
+    25.0,
+    15.0,
+    20.0
+   ],
+   "centroid": [
+    -0.31077549689768363,
+    3.214215316887848e-16,
+    -2.1428102112585653e-16
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "timeout",
+  "ml_ok": true,
+  "ml_msg": "ECHO: [2019, 5, 0]",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": false,
+  "dsl_msg": "timeout"
+ },
+ {
+  "file": "Old/example023.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 3028,
+   "volume": 4790.0282301425,
+   "area": 9656.021043815377,
+   "bounds_min": [
+    -49.1314,
+    -48.1314,
+    0.0
+   ],
+   "bounds_max": [
+    55.0,
+    63.0,
+    5.0
+   ],
+   "centroid": [
+    -2.1311365692646476,
+    2.707661216093879,
+    2.500000000000002
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 3, column 1: cannot open `MCAD/fonts.scad` (searched /private/var/folders/08/cxpsw2712h7ch8c0v7lntrz40000gn/T/opencode/scad-eval/scad/Old/MCAD/fonts.scad)",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 3, column 1: cannot open `MCAD/fonts.scad` (searched /private/var/folders/08/cxpsw2712h7ch8c0v7lntrz40000gn/T/opencode/scad-eval/scad/Old/MCAD/fonts.scad)"
+ },
+ {
+  "file": "Old/example024.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 12012,
+   "volume": 203221.0251840104,
+   "area": 130468.29973015792,
+   "bounds_min": [
+    -61.2372,
+    -70.7107,
+    0.0
+   ],
+   "bounds_max": [
+    81.6497,
+    70.7107,
+    86.6025
+   ],
+   "centroid": [
+    1.3675171258342233e-05,
+    5.277564087500228e-07,
+    25.706645694743816
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "timeout",
+  "ml_ok": true,
+  "ml_msg": "ECHO: [2019, 5, 0]",
+  "engine_ok": true,
+  "engine_msg": "",
+  "dsl_ok": false,
+  "dsl_msg": "timeout"
+ },
+ {
+  "file": "Parametric/candleStand.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 4970,
+   "volume": 5229.510096475782,
+   "area": 7819.912696640198,
+   "bounds_min": [
+    -26.5242,
+    -28.3732,
+    0.0
+   ],
+   "bounds_max": [
+    29.0,
+    28.3732,
+    53.5
+   ],
+   "centroid": [
+    -0.0008119602758986752,
+    -5.331807613759378e-06,
+    33.747907410078156
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 6, column 17: cannot subtract undef and number",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 6, column 17: cannot subtract undef and number"
+ },
+ {
+  "file": "Parametric/sign.scad",
+  "ref_ok": true,
+  "ref": {
+   "triangles": 6616,
+   "volume": 29190.96000684949,
+   "area": 23546.924146731533,
+   "bounds_min": [
+    -80.0,
+    -40.0,
+    -2.0
+   ],
+   "bounds_max": [
+    80.0,
+    40.0,
+    2.0
+   ],
+   "centroid": [
+    -0.06355350228355428,
+    -0.12978950627319816,
+    -0.4523504416552237
+   ]
+  },
+  "tree_ok": false,
+  "tree_msg": "scad-import: eval error at line 36, column 1: scale(): expected a 3-vector, got 2 elements",
+  "ml_ok": false,
+  "ml_msg": "scad-import: eval error at line 36, column 1: scale(): expected a 3-vector, got 2 elements"
+ }
+]

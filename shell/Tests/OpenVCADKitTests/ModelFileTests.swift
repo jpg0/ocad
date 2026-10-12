@@ -1,7 +1,6 @@
 import XCTest
 @testable import OpenVCADKit
 
-/// Reading and writing a Model's source as a UTF-8 `.ml` file.
 final class ModelFileTests: XCTestCase {
     private var url: URL!
 

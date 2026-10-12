@@ -1,15 +1,8 @@
-//! Diagnostics: a conversion that cannot continue reports *where* and *what*,
-//! with a phase, so the Shell and the CLI can render it uniformly (mirroring the
-//! Engine's `{ok:false, phase, message}` diagnostics).
-
 use crate::ast::Pos;
 
-/// Which stage produced a diagnostic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// Tokenizing or parsing the `.scad` source.
     Parse,
-    /// Evaluating the parsed program (including resolving `include`/`use`).
     Eval,
 }
 
@@ -28,8 +21,6 @@ impl std::fmt::Display for Phase {
     }
 }
 
-/// A single, positional failure. The importer stops at the first one: a
-/// half-converted model would be worse than none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diag {
     pub phase: Phase,

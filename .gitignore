@@ -19,3 +19,9 @@ _build/
 # Swift build products (shell/)
 shell/.build/
 .swiftpm/
+
+# The built macOS app bundle (shell/bundle.sh)
+shell/OpenVCAD.app/
+
+# Python bytecode from the icon generator (shell/tools/)
+__pycache__/

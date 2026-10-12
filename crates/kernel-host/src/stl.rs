@@ -1,12 +1,6 @@
-//! Minimal binary-STL writer. The spike writes STL directly rather than pulling
-//! in `vcad-kernel-export`, both to keep the dependency surface small and to
-//! prove the mesh we get back is well-formed enough to serialize unaided.
-
 use crate::geometry::Mesh;
 use std::io::Write;
 
-/// Encode a mesh as binary STL: 80-byte header, `u32` triangle count, then 50
-/// bytes per triangle (facet normal + three vertices + attribute byte count).
 pub fn binary_stl(mesh: &Mesh) -> Vec<u8> {
     let mut buf = Vec::with_capacity(84 + mesh.triangles.len() * 50);
     let mut header = [b' '; 80];
@@ -31,7 +25,6 @@ pub fn binary_stl(mesh: &Mesh) -> Vec<u8> {
     buf
 }
 
-/// Facet normal from vertex winding (right-hand rule).
 fn normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
     let u = sub(b, a);
     let v = sub(c, a);
