@@ -15,3 +15,7 @@ _build/
 *.cmx
 *.cma
 *.cmxa
+
+# Swift build products (shell/)
+shell/.build/
+.swiftpm/

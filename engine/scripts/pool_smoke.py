@@ -46,7 +46,7 @@ expect(h[0] == "ERR" and '"phase":"parse"' in pay, "malformed source -> ERR pars
 # Type-checks as a shape (so it gets past type-checking) but never returns.
 eval_req(4, "let rec g (u:unit) : shape = g u in g ()", deadline=800)
 h, pay = read_frame()
-expect(h[0] == "ERR" and '"phase":"timeout"' in pay, "runaway Model -> ERR timeout")
+expect(h[0] == "ERR" and '"phase":"timeout"' in pay, "runaway Model -> ERR timeout   [got %s %s]" % (h, pay[:90]))
 
 # The hung worker was killed and replaced, so the pool still answers.
 eval_req(5, "sphere ~radius:3. ()")

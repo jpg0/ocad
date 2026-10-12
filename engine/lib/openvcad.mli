@@ -5,7 +5,7 @@
     {[
       open Openvcad
 
-      translate ~by:(v (-10.) (-10.) 0.) (cube ~size:(v 20. 20. 20.) ())
+      cube ~size:(v 20. 20. 20.) ()
       -- cylinder ~radius:5. ~height:40. ()
     ]}
 

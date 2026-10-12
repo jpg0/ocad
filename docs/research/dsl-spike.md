@@ -25,8 +25,7 @@ engine/examples/*.ml         cube-minus-cylinder.ml, attached.ml
 
 | Model | result |
 |---|---|
-| `cube-minus-cylinder.ml` | 6429.6 mm³ vs analytic 6429.2 (**0.006%**), fidelity `analytic` |
-| `attached.ml` (base + two posts by anchor) | 7483.6 mm³ (~0.1%), fidelity `analytic`, bbox as intended |
+| `cube-minus-cylinder.ml` | 6429.6 mm³ vs analytic 6429.2 (**0.006%**), fidelity `analytic` || `attached.ml` (base + two posts by anchor) | 7483.6 mm³ (~0.1%), fidelity `analytic`, bbox as intended |
 | `dsl_test` | 8 tests pass: golden dedup JSON, `~anchor`, transforms, attach, validation, rotated bounds |
 
 ## Bugs found (all fixed)

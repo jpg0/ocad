@@ -13,6 +13,11 @@ let err_fmt = Format.formatter_of_buffer buf
 
 exception Timeout
 
+(* The toplevel's [execute_phrase] catches exceptions raised by user code and
+   returns false, so a timeout never reaches a [with Timeout] handler. The
+   signal handler sets this flag as well as raising, and [eval_model] checks it. *)
+let timed_out = ref false
+
 let eval_phrase phr = Toploop.execute_phrase false err_fmt phr
 
 (* Evaluate source as phrases, terminating explicitly: this OCaml inserts `;;`
@@ -67,6 +72,7 @@ let init ~libdir =
    edit is rolled back (Btype.backtrack) so it cannot corrupt the warm env. *)
 let eval_model source =
   Buffer.clear buf;
+  timed_out := false;
   let snap = Btype.snapshot () in
   match
     (try
@@ -96,4 +102,6 @@ let eval_model source =
   | `Phase phase ->
       Format.pp_print_flush err_fmt ();
       Btype.backtrack snap;
-      Error (diagnostic ~phase ~message:(Buffer.contents buf))
+      if !timed_out then
+        Error (diagnostic ~phase:"timeout" ~message:"evaluation timed out")
+      else Error (diagnostic ~phase ~message:(Buffer.contents buf))

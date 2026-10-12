@@ -17,13 +17,15 @@
 
 type worker = { pid : int; ic : in_channel; oc : out_channel; mutable evals : int }
 
-let spawn ~bin ~libdir ~cpu ~procs =
+let spawn ~bin ~libdir ~cpu =
   let i_r, i_w = Unix.pipe () in
   let o_r, o_w = Unix.pipe () in
-  (* ulimit gives OS-enforced CPU, process-count and file-size caps; macOS has
-     no settable address-space limit, so memory is unenforced (documented). *)
+  (* ulimit gives OS-enforced CPU and file-size caps. macOS has no settable
+     address-space limit (so memory is unenforced), and RLIMIT_NPROC (-u) is
+     per-user — capping it here makes `fork` fail in a busy session, so it is
+     deliberately not set. *)
   let cmd =
-    Printf.sprintf "ulimit -t %d -u %d -f %d; exec %s %s" cpu procs 200000
+    Printf.sprintf "ulimit -t %d -f %d; exec %s %s" cpu 200000
       (Filename.quote bin) (Filename.quote libdir)
   in
   let pid = Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; cmd |] i_r o_w Unix.stderr in
@@ -60,13 +62,13 @@ let () =
   let pool_size = if Array.length Sys.argv > 2 then int_of_string Sys.argv.(2) else 2 in
   let max_evals = if Array.length Sys.argv > 3 then int_of_string Sys.argv.(3) else 200 in
   let bin = Filename.concat (Filename.dirname Sys.executable_name) "worker.bc" in
-  let cpu = 5 and procs = 64 in
+  let cpu = 5 in
 
-  let workers = Array.init pool_size (fun _ -> spawn ~bin ~libdir ~cpu ~procs) in
+  let workers = Array.init pool_size (fun _ -> spawn ~bin ~libdir ~cpu) in
   let rr = ref 0 in
   let replace i =
     dispose workers.(i);
-    workers.(i) <- spawn ~bin ~libdir ~cpu ~procs
+    workers.(i) <- spawn ~bin ~libdir ~cpu
   in
   let shutdown () =
     Array.iter dispose workers;

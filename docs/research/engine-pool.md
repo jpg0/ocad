@@ -52,8 +52,9 @@ What is enforced today:
 
 - **Process isolation.** Every Model runs in its own process; a crash, a
   `Sys.command`, or an `exit` cannot take down the pool.
-- **OS caps** via `ulimit` at spawn: CPU seconds (`-t`), process count (`-u`,
-  fork-bomb defence), file size (`-f`).
+- **OS caps** via `ulimit` at spawn: CPU seconds (`-t`) and file size (`-f`).
+  Not `-u` (`RLIMIT_NPROC`): that limit is per-user, so capping it makes `fork`
+  fail in an ordinary busy session — a fork-bomb defence that breaks the pool.
 - **Self-timeout.** Each edit arms a one-shot `ITIMER_REAL`; `SIGALRM` raises an
   exception the evaluator catches, so a runaway Model is stopped in the worker.
 - **Wall-clock backstop.** The supervisor `select`s on the worker with a
@@ -79,5 +80,12 @@ What is **not** enforced, and must be said plainly:
 - A Model that *type-checks* but never returns is the case that needs the
   timeout: a type-incorrect one fails fast at `typecheck`, but
   `let rec g (u:unit) : shape = g u in g ()` gets past typing and loops.
+- **The toplevel swallows exceptions from user code.** `execute_phrase` catches
+  them, prints them and returns `false` — so a `Timeout` raised by the signal
+  handler never reaches a `with Timeout` handler, and it first surfaced as phase
+  `eval` leaking `Host.Timeout`. The handler now also sets a flag that
+  `eval_model` checks, which is why the two timeout paths (worker self-timeout,
+  supervisor backstop) agree. Found by running the pool smoke repeatedly; it was
+  ~50% flaky, not deterministic.
 - Recycling after a bounded number of edits (`max-evals`) is cheap insurance:
   `toplevel_value_bindings` grows by one entry per definition, forever.

@@ -1,0 +1,53 @@
+import Foundation
+
+/// What a Model renders to: the Mesh, plus whether the Kernel kept a B-rep and
+/// any degradations it reported (ADR-0005). The Shell shows the fidelity, so a
+/// silently-meshed result is visible.
+public struct Render {
+    public let mesh: Mesh
+    public let fidelity: String
+    public let degradations: [String]
+
+    public var isAnalytic: Bool { fidelity == "analytic" }
+}
+
+public enum OpenVCADError: Error, CustomStringConvertible {
+    case model(phase: String, message: String)
+
+    public var description: String {
+        switch self {
+        case .model(let phase, let message):
+            return "\(phase): \(message)"
+        }
+    }
+}
+
+/// The whole Shell pipeline, minus the Shell: Model source -> Engine (warm) ->
+/// Geometry tree -> Kernel -> Mesh. No AppKit, so it runs in tests headlessly.
+public final class Pipeline {
+    private let engine: EngineClient
+    private let kernel: KernelClient
+
+    public init(engineBinary: URL, libDirectory: URL, kernelBinary: URL) throws {
+        engine = try EngineClient(engineBinary: engineBinary, libDirectory: libDirectory)
+        kernel = KernelClient(binary: kernelBinary)
+    }
+
+    public func render(model: String, deadlineMS: Int = 2000) throws -> Render {
+        switch try engine.evaluate(model: model, deadlineMS: deadlineMS) {
+        case .diagnostic(let diagnostic):
+            throw OpenVCADError.model(phase: diagnostic.phase, message: diagnostic.message)
+        case .request(let requestJSON):
+            let stl = FileManager.default.temporaryDirectory
+                .appendingPathComponent("openvcad-\(UUID().uuidString).stl")
+            defer { try? FileManager.default.removeItem(at: stl) }
+            let result = try kernel.run(requestJSON: requestJSON, stlURL: stl)
+            return Render(
+                mesh: result.mesh,
+                fidelity: result.summary.fidelity,
+                degradations: result.summary.degradations.map(\.message))
+        }
+    }
+
+    public func close() { engine.close() }
+}

@@ -13,7 +13,8 @@ let () =
 
   (* A Model can loop forever; ARM a one-shot timer per edit and turn SIGALRM
      into an exception the evaluator catches. *)
-  Sys.set_signal Sys.sigalrm (Sys.Signal_handle (fun _ -> raise Host.Timeout));
+  Sys.set_signal Sys.sigalrm
+    (Sys.Signal_handle (fun _ -> Host.timed_out := true; raise Host.Timeout));
   let arm ms =
     ignore
       (Unix.setitimer Unix.ITIMER_REAL
