@@ -44,12 +44,13 @@ Expect a JSON summary on stdout (vertex/triangle counts) and `out.stl` on disk.
   Two wrong fixtures in a row — one lost a quarter-cylinder in XY, the next lost
   the bottom half in Z — both from assuming a centred cube. This is the single
   most likely source of silent wrong geometry in the DSL and needs a decision.
-- **Booleans degrade silently.** `realize` uses the infallible
-  `union`/`difference`/`intersection`, which on a kernel error fall back to
-  mesh-CSG (union) or "return the target unchanged" (difference/intersection).
-  The `try_*` variants return `BooleanError`, and `Solid::fidelity()` /
-  `as_brep()` expose whether a result is still B-rep. The protocol must surface
-  fidelity rather than let a model silently become a mesh or lose a cut.
+- **Booleans degrade silently** (addressed in ADR-0005). The infallible
+  `union`/`difference`/`intersection` fall back to mesh-CSG (union) or "return
+  the target unchanged" (difference/intersection) on a kernel error.
+  `crates/kernel-host` now evaluates booleans through `try_boolean_reported`, so
+  a failed boolean is an error and a degraded one is reported: the response
+  carries `fidelity`, `why_not_brep` and a `degradations` list. The fixture
+  reports `analytic` with no degradations.
 - **`to_mesh` takes segments, not an angle.** vcad's facade tessellates by
   segment count; `geometry-tree.md`'s `deg` is converted in `segments_for`. The
   per-request quality knob (preview vs export) is real but indirect.

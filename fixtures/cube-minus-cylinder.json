@@ -1,14 +1,12 @@
 {
   "tree": {
-    "difference": {
-      "base": {
-        "translate": {
-          "by": [-10, -10, 0],
-          "child": { "cube": { "size": [20, 20, 20] } }
-        }
-      },
-      "subtract": [{ "cylinder": { "radius": 5, "height": 40 } }]
-    }
+    "nodes": {
+      "1": { "type": "Cube", "size": [20, 20, 20] },
+      "2": { "type": "Translate", "child": 1, "offset": [-10, -10, 0] },
+      "3": { "type": "Cylinder", "radius": 5, "height": 40, "segments": 0 },
+      "4": { "type": "Difference", "left": 2, "right": 3 }
+    },
+    "root": 4
   },
   "tessellation": { "deg": 15 }
 }

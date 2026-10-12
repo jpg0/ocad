@@ -1,64 +1,151 @@
-//! The Geometry tree — the value a Model evaluates to, and the only thing that
-//! crosses the Engine→Kernel boundary (ADR-0002, `docs/geometry-tree.md`).
+//! The Geometry tree — a **declared subset** of vcad-ir's `CsgOp` vocabulary in
+//! the same flat, `NodeId`-keyed DAG shape (ADR-0005).
 //!
-//! Spike shape. Serialized as JSON so the boundary is data-only and the Kernel
-//! stays stateless: no handles, no lifetimes, nothing to leak.
+//! We do not re-export `vcad_ir::Document`: it also carries materials,
+//! assemblies, ECAD and timelines, which are not "a shape", and adopting it
+//! whole would make every upstream variant our protocol change. Instead the
+//! node vocabulary and semantics are the *same* as `CsgOp`, with the mapping in
+//! [`Op::to_csg_op`] kept mechanical and test-covered.
+//!
+//! Differences from `vcad-ir` are serialization details only: we spell a vector
+//! as `[x, y, z]` rather than `{x, y, z}`.
+//!
+//! Ops that read external data (`StepImport`, `MeshImport`, `PartInstance`) are
+//! excluded by construction: their result is not a pure function of the
+//! serialized tree, so it could not be content-addressed (ADR-0005).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-/// A Geometry tree node. Internally tagged so every payload is a JSON object and
-/// the tagged union round-trips cleanly.
+/// A node identifier. Same type as `vcad_ir::NodeId`.
+pub type NodeId = u64;
+
+/// A Geometry tree: a flat map of nodes plus the id of the root.
+///
+/// A `BTreeMap` (not `HashMap`) so node order is deterministic — the same tree
+/// always serializes the same way, which is what content-addressing needs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Node {
+pub struct Tree {
+    pub nodes: BTreeMap<NodeId, Op>,
+    pub root: NodeId,
+}
+
+/// One operation. `#[serde(tag = "type")]` and PascalCase names mirror
+/// `vcad_ir::CsgOp` exactly, so a tree reads as `{"type": "Cube", ...}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum Op {
+    /// Axis-aligned box with its corner at the origin, extending to `size`.
+    /// (vcad semantics; the Engine lowers a centred `cube` to this plus a
+    /// `Translate`, per ADR-0006.)
     Cube {
-        /// x, y, z extents.
         size: [f64; 3],
     },
+    /// Cylinder along +Z, base on the XY plane at `z = 0`, to `z = height`.
     Cylinder {
         radius: f64,
-        /// Axis is +Z; the solid is centred on the origin.
         height: f64,
+        /// Circular segments; 0 means auto (the Kernel picks).
+        #[serde(default)]
+        segments: u32,
     },
+    /// Sphere centred at the origin.
     Sphere {
         radius: f64,
+        #[serde(default)]
+        segments: u32,
     },
     Union {
-        of: Vec<Node>,
-    },
-    Intersection {
-        of: Vec<Node>,
+        left: NodeId,
+        right: NodeId,
     },
     Difference {
-        base: Box<Node>,
-        subtract: Vec<Node>,
+        left: NodeId,
+        right: NodeId,
+    },
+    Intersection {
+        left: NodeId,
+        right: NodeId,
     },
     Translate {
-        by: [f64; 3],
-        child: Box<Node>,
+        child: NodeId,
+        offset: [f64; 3],
     },
+    /// Euler angles in degrees, applied X then Y then Z.
     Rotate {
-        /// Euler angles in degrees.
-        deg: [f64; 3],
-        child: Box<Node>,
+        child: NodeId,
+        angles: [f64; 3],
     },
     Scale {
-        by: [f64; 3],
-        child: Box<Node>,
+        child: NodeId,
+        factor: [f64; 3],
     },
+}
+
+impl Op {
+    /// Map this op onto the real `vcad_ir::CsgOp`. This is the declared subset
+    /// made concrete: the mapping exists so the vocabulary can't drift, and is
+    /// covered by a test.
+    ///
+    /// `to_csg_op` panics only on a size that the DSL cannot produce; a
+    /// malformed tree is rejected earlier, at the boundary.
+    pub fn to_csg_op(&self) -> vcad_ir::CsgOp {
+        use vcad_ir::{CsgOp, Vec3};
+        match self {
+            Op::Cube { size } => CsgOp::Cube {
+                size: Vec3::new(size[0], size[1], size[2]),
+            },
+            Op::Cylinder {
+                radius,
+                height,
+                segments,
+            } => CsgOp::Cylinder {
+                radius: *radius,
+                height: *height,
+                segments: *segments,
+            },
+            Op::Sphere { radius, segments } => CsgOp::Sphere {
+                radius: *radius,
+                segments: *segments,
+            },
+            Op::Union { left, right } => CsgOp::Union {
+                left: *left,
+                right: *right,
+            },
+            Op::Difference { left, right } => CsgOp::Difference {
+                left: *left,
+                right: *right,
+            },
+            Op::Intersection { left, right } => CsgOp::Intersection {
+                left: *left,
+                right: *right,
+            },
+            Op::Translate { child, offset } => CsgOp::Translate {
+                child: *child,
+                offset: Vec3::new(offset[0], offset[1], offset[2]),
+            },
+            Op::Rotate { child, angles } => CsgOp::Rotate {
+                child: *child,
+                angles: Vec3::new(angles[0], angles[1], angles[2]),
+            },
+            Op::Scale { child, factor } => CsgOp::Scale {
+                child: *child,
+                factor: Vec3::new(factor[0], factor[1], factor[2]),
+            },
+        }
+    }
 }
 
 /// A Kernel request: a whole tree plus per-request tessellation quality, which
 /// is never part of the tree (`CONTEXT.md`, *Tessellation quality*).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {
-    pub tree: Node,
+    pub tree: Tree,
     #[serde(default)]
     pub tessellation: Tessellation,
 }
 
-/// How finely the Kernel approximates curved surfaces. Preview and export ask
-/// for different values.
+/// How finely the Kernel approximates curved surfaces.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Tessellation {
     /// Angular tolerance in degrees.
@@ -67,12 +154,11 @@ pub struct Tessellation {
 
 impl Default for Tessellation {
     fn default() -> Self {
-        // 15° is a sane preview default; export will ask for finer.
         Self { deg: 15.0 }
     }
 }
 
-/// A triangle mesh: the Kernel's answer, ready for preview or export.
+/// A triangle mesh: the geometry half of the Kernel's answer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mesh {
     pub vertices: Vec<[f64; 3]>,

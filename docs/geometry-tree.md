@@ -1,98 +1,103 @@
-# The Geometry tree (spike protocol, v0)
+# The Geometry tree
 
-> Status: **provisional**. This is the throwaway shape for the first end-to-end
-> spike, not the settled protocol. It exists so the Engine↔Kernel boundary can
-> be exercised before ADR-0002's final shape is committed.
->
-> **Superseded by ADR-0005.** vcad already ships the type this doc hand-rolls:
-> `vcad_ir::Document` / `vcad_ir::CsgOp`, a declarative, mesh-free,
-> serde-serializable IR — as a **flat `NodeId`-keyed DAG**, not the nested tree
-> below. It is what vcad's own evaluator consumes, and vcad already does
-> structural, per-root content-addressing over it. ADR-0005 adopts that
-> vocabulary and shape in a declared subset. The nested tree below survives only
-> as the spike's local fixture and is *not* the settled protocol.
+Status: **implemented** (`crates/kernel-host`), per **ADR-0005**. It is a declared
+subset of vcad-ir's `CsgOp` vocabulary in the same flat, `NodeId`-keyed DAG
+shape. The earlier nested-tree spike shape is gone.
 
-Per `CONTEXT.md`, the **Geometry tree** is the immutable, content-hashable
-value a Model evaluates to; it is the single description of a shape that every
-front-end produces and the Kernel consumes.
+Per `CONTEXT.md`, the Geometry tree is the immutable, content-hashable value a
+Model evaluates to; the single description of a shape that every front-end
+produces and the Kernel consumes.
 
-For the spike we serialize it as JSON. Two properties matter and are
-deliberately kept cheap here:
+## Why a subset, not vcad's `Document`
 
-1. **Content-addressability** — the same tree must serialize to the same bytes,
-   so the Kernel can cache subtrees by hash (ADR-0002). Keys are ordered and
-   floats are formatted canonically.
-2. **Front-end neutrality** — nothing here is OCaml- or Shell-specific, so the
-   later OpenSCAD import and the Engine both target this one type.
+`vcad_ir::Document` already is a declarative, mesh-free, serializable CSG DAG —
+but it also carries materials, assemblies, ECAD and timelines, which are not "a
+shape". Shipping it whole would leak non-geometry state across the boundary and
+make every upstream variant our protocol change. Instead the node vocabulary and
+semantics are the *same* as `CsgOp`, and the mapping (`Op::to_csg_op`, covered by
+a test) is mechanical, so the two cannot drift silently.
 
-## Node shape
+Ops that read external data (`StepImport`, `MeshImport`, `PartInstance`) are
+excluded by construction: their result is not a pure function of the serialized
+tree, so it could not be content-addressed.
 
-Every node is a tagged object. A tree is a node.
+## Shape
+
+A tree is a flat map of nodes plus a root id. Flat, not nested, because the same
+node can be referenced more than once (DAG sharing) and because subtree
+hashing needs it. `nodes` is ordered (`BTreeMap`) so serialization is
+deterministic.
 
 ```jsonc
-// Primitives. NOTE: these anchorings mirror vcad's today and are NOT uniform —
-// see "Anchoring" below. The settled DSL must either adopt these or normalize.
-{ "cube":     { "size": [20, 20, 20] } }              // corner at origin: [0,sx]x[0,sy]x[0,sz]
-{ "cylinder": { "radius": 5, "height": 40 } }         // axis = +Z, XY centred on axis, z in [0,height]
-{ "sphere":   { "radius": 8 } }                       // centred at origin
-
-// Booleans (n-ary for union/intersection, base+list for difference)
-{ "union":        { "of": [ <node>, <node>, ... ] } }
-{ "intersection": { "of": [ <node>, <node>, ... ] } }
-{ "difference":   { "base": <node>, "subtract": [ <node>, ... ] } }
-
-// Transforms
-{ "translate": { "by": [10, 0, 0], "child": <node> } }
-{ "rotate":    { "deg": [0, 0, 45], "child": <node> } }
-{ "scale":     { "by": [1, 1, 2], "child": <node> } }
+{
+  "nodes": {
+    "1": { "type": "Cube", "size": [20, 20, 20] },
+    "2": { "type": "Translate", "child": 1, "offset": [-10, -10, 0] },
+    "3": { "type": "Cylinder", "radius": 5, "height": 40, "segments": 0 },
+    "4": { "type": "Difference", "left": 2, "right": 3 }
+  },
+  "root": 4
+}
 ```
+
+Ops (each mirrors the identically named `vcad_ir::CsgOp` variant):
+
+| op | fields |
+|---|---|
+| `Cube` | `size: [x, y, z]` |
+| `Cylinder` | `radius`, `height`, `segments` (0 = auto) |
+| `Sphere` | `radius`, `segments` (0 = auto) |
+| `Union` / `Difference` / `Intersection` | `left`, `right` (node ids) |
+| `Translate` | `child`, `offset: [x, y, z]` |
+| `Rotate` | `child`, `angles: [x, y, z]` (degrees, X→Y→Z) |
+| `Scale` | `child`, `factor: [x, y, z]` |
+
+A vector is spelled `[x, y, z]` where vcad-ir writes `{x, y, z}`; that is a
+serialization detail, not a semantic difference.
+
+## Anchoring (ADR-0006)
+
+vcad's primitives do not share a local frame, and the tree keeps vcad's
+semantics:
+
+- `Cube` is **corner at the origin**, occupying `[0,sx] × [0,sy] × [0,sz]`.
+- `Cylinder` rides **+Z, xy-centred**, spanning `z ∈ [0, height]`.
+- `Sphere` is **centred at the origin**.
+
+This is a footgun — two spike fixtures were silently wrong before it was
+understood. Per ADR-0006 the *Engine* owns the fix: it centres every primitive
+on its own bounding-box centre (lowering a centred `cube` to `Cube` + a
+`Translate`) and expresses placement with BOSL2-style named **anchors** and
+`attach`. None of that reaches the Kernel; by the time a tree arrives here it is
+plain `CsgOp`-shaped.
 
 ## Requests and responses
 
-The Kernel is stateless (ADR-0002): a request carries a whole tree; nothing
-but data crosses the boundary.
+A request is a whole tree plus per-request tessellation quality. Quality is
+**never** stored in the tree (`CONTEXT.md`, *Tessellation quality*).
 
 ```jsonc
 // request
-{ "tree": <node>, "tessellation": { "deg": 15 } }
+{ "tree": <tree>, "tessellation": { "deg": 15 } }
 
-// response (happy path)
-{ "mesh": { "vertices": [[x,y,z], ...], "triangles": [[i,j,k], ...] } }
-
-// response (failure) — a bad tree or a Kernel assertion is per-request, never fatal
-{ "error": { "kind": "kernel", "message": "..." } }
+// response — geometry plus fidelity
+{
+  "ok": true,
+  "vertices": 324, "triangles": 648, "stl": "out.stl",
+  "fidelity": "analytic",            // analytic | triangle-soup | mesh-only | empty
+  "why_not_brep": null,
+  "degradations": []                 // [{ op, node, kind, wrong_geometry, message }]
+}
 ```
 
-`tessellation` is per-request (preview vs export) and is **never** stored in the
-tree — see the *Tessellation quality* entry in `CONTEXT.md`.
-
-## Anchoring (decided — ADR-0006)
-
-The Kernel's primitives do not share a local frame. Measured from
-`vcad-kernel-primitives` and confirmed empirically by the spike:
-
-- `cube` sits **corner at the origin**, occupying `[0,sx] × [0,sy] × [0,sz]`.
-- `cylinder` rides the **+Z axis, XY-centred**, spanning `z ∈ [0, height]`.
-- `sphere` is **centred at the origin**.
-
-This is a footgun: a cube and a cylinder written with "the same" coordinates do
-not overlap the way a user expects, and a boolean silently removes the wrong
-volume (the spike's first two fixtures were each wrong for this reason). Per
-**ADR-0006**, the Engine normalizes every primitive to be centred on its
-bounding-box centre, and placement is expressed with BOSL2-style named anchors
-and `attach` rather than raw coordinates. The nested shape above predates that
-decision and does not yet model anchors.
+Fidelity is the load-bearing part. A boolean can *succeed* yet drop to triangle
+soup, or fail and silently skip the cut; the infallible operators report
+nothing. Booleans here go through `try_boolean_reported`, so a failed boolean is
+an error and a degraded one shows up in `degradations` with the responsible
+node attached.
 
 ## Example (the spike fixture)
 
-Cube minus cylinder — the fixture that proves primitives, a boolean, and
-STL/3MF output in one pass:
-
-```json
-{
-  "difference": {
-    "base": { "cube": { "size": [20, 20, 20] } },
-    "subtract": [ { "cylinder": { "radius": 5, "height": 40 } } ]
-  }
-}
-```
+`fixtures/cube-minus-cylinder.json`: a 20³ cube moved to `x,y ∈ [-10,10]`,
+`z ∈ [0,20]`, bored by a r5/h40 cylinder — signed volume 6429.6 mm³ against an
+analytic 6429.2 mm³.

@@ -13,6 +13,9 @@ path = "src/main.rs"
 # vcad is the B-rep Kernel (ADR-0001), consumed as a pinned submodule behind
 # this helper crate (ADR-0004).
 vcad-kernel = { path = "../../third_party/vcad/crates/vcad-kernel" }
+# The Geometry tree mirrors vcad-ir's CsgOp vocabulary (ADR-0005); the mapping
+# in geometry.rs is checked against the real type by a test.
+vcad-ir = { path = "../../third_party/vcad/crates/vcad-ir" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
