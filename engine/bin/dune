@@ -1,6 +1,10 @@
 ; compiler-libs.toplevel is bytecode-only, so the Engine must be bytecode
 ; (the ADR-0003 constraint, made concrete).
-(executable
- (name engine)
+;
+; engine  - one-shot: flatten one Model
+; worker  - a warm, isolated evaluator (one per pool slot)
+; serve   - the pool supervisor that spawns and babysits workers
+(executables
+ (names engine worker serve)
  (modes byte)
- (libraries compiler-libs.toplevel dynlink))
+ (libraries compiler-libs.toplevel dynlink unix))

@@ -16,10 +16,11 @@ Needs OCaml (with compiler-libs) and dune.
 
 ```sh
 cd engine
-./run.sh                                  # flatten a Model to a request
+./run.sh                                  # flatten a Model to a request (one-shot)
 ./run.sh examples/attached.ml \
   | ../target/debug/kernel-host out.stl   # full slice: Model -> STL
 dune test                                 # DSL golden/property tests
+python3 scripts/pool_smoke.py _build/default/lib   # warm loop + sandbox checks
 ```
 
 ## Layout
@@ -27,11 +28,32 @@ dune test                                 # DSL golden/property tests
 | path | what |
 |---|---|
 | `lib/openvcad.ml{,i}` | the DSL: `shape`, vectors, primitives, booleans, transforms, `attach`, `to_request` |
-| `bin/engine.ml` | the toplevel host: loads the library, evaluates a Model, flattens it |
+| `bin/host.ml` | toplevel init, load the DSL, evaluate a Model → request or diagnostic |
+| `bin/protocol.ml` | length-prefixed framing for the Engine protocols |
+| `bin/engine.ml` | one-shot: flatten one Model |
+| `bin/worker.ml` | a warm, isolated evaluator (one per pool slot) |
+| `bin/serve.ml` | the pool supervisor: spawns, caps, timeouts, recycles workers |
 | `test/dsl_test.ml` | golden request JSON, anchor/placement, validation |
 | `examples/*.ml` | Models |
 
 A Model is an OCaml **expression**; the DSL is in scope (no `open` needed) and
 top-level definitions are `let ... in`. The Engine is bytecode because
-`compiler-libs.toplevel` is (ADR-0003); the settled Engine keeps a warm toplevel
-and runs in a pooled, sandboxed worker, which this one-shot host does not.
+`compiler-libs.toplevel` is (ADR-0003).
+
+## Warm loop and sandbox
+
+`serve <libdir> [pool-size] [max-evals]` speaks the framed protocol on
+stdin/stdout:
+
+```
+EVAL <id> <deadline_ms> <len>\n<model source>   -> OK|ERR <id> <len>\n<json>
+PING                                            -> PONG
+SHUTDOWN
+```
+
+Workers are warm (the DSL loads once) and isolated in their own processes under
+`ulimit` caps (CPU, processes, file size), with a per-edit timer and a
+supervisor wall-clock backstop that kills and replaces a hung worker. Warm edits
+are ~3 ms; a full one-shot run is ~40 ms. Memory and capability limits are
+**not** enforced yet — see `../docs/research/engine-pool.md`.
+
