@@ -1,3 +1,4 @@
 [submodule "third_party/vcad"]
 	path = third_party/vcad
-	url = https://github.com/ecto/vcad.git
+	url = git@github.com:jpg0/vcad.git
+	branch = dev
