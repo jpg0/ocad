@@ -44,6 +44,12 @@ on a background queue → update the SceneKit geometry and the status line.
    documented fixture was producing a quarter-bore (7607 mm³) instead of a
    through-hole (6429 mm³). The Swift test caught it because it asserts the
    *volume*, which the DSL golden tests (structure only) did not.
+3. **SceneKit's default `zFar` of 100 clipped the model.** The fixed camera sat
+   ~105 mm from a 20 mm cube, so the far half was cut off and vanished as you
+   rotated it — a bug that only appears when you *look at it*. Framing is now
+   computed from the mesh's bounding sphere, lives in `OpenVCADKit.CameraFraming`
+   (unit-tested, `showsEntirely` for sizes 0.5 mm to 5 m), and the geometry now
+   carries per-facet normals so the lighting is right.
 
 ## Not verified here
 

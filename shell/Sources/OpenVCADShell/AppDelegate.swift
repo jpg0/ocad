@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     private var sceneView: SCNView!
     private var status: NSTextField!
     private var content = SCNNode()
+    private let cameraNode = SCNNode()
     private var pipeline: Pipeline?
     private var debounce: Timer?
     private let renderQueue = DispatchQueue(label: "openvcad.render")
@@ -125,12 +126,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
 
     private func buildScene() {
         let scene = SCNScene()
-        // Camera, looking at the origin from up-and-back.
-        let camera = SCNNode()
-        camera.camera = SCNCamera()
-        camera.position = SCNVector3(60, -70, 50)
-        camera.look(at: SCNVector3Zero)
-        scene.rootNode.addChildNode(camera)
+        // Camera. Its clipping range is set from the model each render (below);
+        // SceneKit's default zFar of 100 clips anything further away.
+        cameraNode.camera = SCNCamera()
+        cameraNode.camera?.zNear = 0.1
+        cameraNode.camera?.zFar = 100_000
+        scene.rootNode.addChildNode(cameraNode)
         // A key light and a fill, so an unlit-looking default doesn't read flat.
         let key = SCNNode()
         key.light = SCNLight(); key.light?.type = .directional
@@ -143,7 +144,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         scene.rootNode.addChildNode(fill)
         scene.rootNode.addChildNode(content)
         sceneView.scene = scene
-        sceneView.pointOfView = camera
+        sceneView.pointOfView = cameraNode
+    }
+
+    /// Frame the model: put the camera a few radii away along a three-quarter
+    /// direction and set the clipping planes to bracket it, so nothing is cut
+    /// off and any model size works.
+    private func frameCamera(_ mesh: Mesh) {
+        guard let framing = CameraFraming.suggest(for: mesh) else { return }
+        cameraNode.position = SCNVector3(
+            x: CGFloat(framing.position.x), y: CGFloat(framing.position.y), z: CGFloat(framing.position.z))
+        cameraNode.look(at: SCNVector3(
+            x: CGFloat(framing.target.x), y: CGFloat(framing.target.y), z: CGFloat(framing.target.z)))
+        cameraNode.camera?.zNear = Double(framing.zNear)
+        cameraNode.camera?.zFar = Double(framing.zFar)
     }
 
     // MARK: - Pipeline
@@ -189,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
 
     private func present(_ render: Render, ms: Double) {
         content.geometry = SceneGeometry.geometry(from: render.mesh)
-        sceneView.pointOfView?.look(at: SCNVector3Zero)
+        frameCamera(render.mesh)
         let fidelity = render.isAnalytic ? "analytic" : "fidelity \(render.fidelity)"
         var line = String(format: "%.0f ms · %d triangles · %@", ms, render.mesh.triangles.count, fidelity)
         if !render.degradations.isEmpty {
@@ -207,11 +221,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
 
 enum SceneGeometry {
     static func geometry(from mesh: Mesh) -> SCNGeometry {
-        let vertices = mesh.vertices.map { SCNVector3($0.x, $0.y, $0.z) }
+        let vertices = mesh.vertices.map {
+            SCNVector3(x: CGFloat($0.x), y: CGFloat($0.y), z: CGFloat($0.z))
+        }
+
+        // Per-facet normals from the winding. We emit three unshared vertices
+        // per triangle, so a flat normal per facet is exact.
+        var normals: [SCNVector3] = []
+        normals.reserveCapacity(vertices.count)
+        for t in mesh.triangles {
+            let a = mesh.vertices[Int(t.a)]
+            let b = mesh.vertices[Int(t.b)]
+            let c = mesh.vertices[Int(t.c)]
+            let ux = Double(b.x - a.x), uy = Double(b.y - a.y), uz = Double(b.z - a.z)
+            let vx = Double(c.x - a.x), vy = Double(c.y - a.y), vz = Double(c.z - a.z)
+            var nx = uy * vz - uz * vy
+            var ny = uz * vx - ux * vz
+            var nz = ux * vy - uy * vx
+            let length = (nx * nx + ny * ny + nz * nz).squareRoot()
+            if length > 0 { nx /= length; ny /= length; nz /= length }
+            let n = SCNVector3(x: CGFloat(nx), y: CGFloat(ny), z: CGFloat(nz))
+            normals.append(n)
+            normals.append(n)
+            normals.append(n)
+        }
+
         let indices = mesh.triangles.flatMap { [$0.a, $0.b, $0.c] }
-        let source = SCNGeometrySource(vertices: vertices)
-        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-        let geometry = SCNGeometry(sources: [source], elements: [element])
+        let geometry = SCNGeometry(
+            sources: [SCNGeometrySource(vertices: vertices), SCNGeometrySource(normals: normals)],
+            elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
         let material = SCNMaterial()
         material.lightingModel = .physicallyBased
         material.diffuse.contents = NSColor.systemTeal
