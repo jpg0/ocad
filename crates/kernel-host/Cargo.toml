@@ -1,0 +1,18 @@
+[package]
+name = "kernel-host"
+description = "The Kernel side of the OpenVCAD Engine<->Kernel protocol (ADR-0002)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kernel-host"
+path = "src/main.rs"
+
+[dependencies]
+# vcad is the B-rep Kernel (ADR-0001), consumed as a pinned submodule behind
+# this helper crate (ADR-0004).
+vcad-kernel = { path = "../../third_party/vcad/crates/vcad-kernel" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

@@ -1,0 +1,7 @@
+/target
+**/target
+*.stl
+*.3mf
+*.step
+.DS_Store
+.cargo/config.toml

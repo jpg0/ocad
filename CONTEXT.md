@@ -36,6 +36,14 @@ _Avoid_: Render, model output
 The resolution at which the Kernel approximates curved surfaces when producing a Mesh; chosen per request (preview vs export), never stored in the Geometry tree.
 _Avoid_: $fn, resolution, facets
 
+**Anchor**:
+A named point on a Geometry-tree node (BOSL2's `TOP`, `BOTTOM`, `LEFT`, `CENTER` family) that a child is placed against.
+_Avoid_: handle, port, attachment point
+
+**Attach**:
+The operation that places a child at a parent's named Anchor, with spin and orient; it compiles to a transform and never reaches the Kernel.
+_Avoid_: snap, mount
+
 **OpenSCAD import**:
 A possible future front-end that converts `.scad` source into a Geometry tree (or Modelling DSL source). Not part of v1, but the Geometry tree must not preclude it.
 _Avoid_: SCAD compatibility mode

@@ -1,0 +1,14 @@
+{
+  "tree": {
+    "difference": {
+      "base": {
+        "translate": {
+          "by": [-10, -10, 0],
+          "child": { "cube": { "size": [20, 20, 20] } }
+        }
+      },
+      "subtract": [{ "cylinder": { "radius": 5, "height": 40 } }]
+    }
+  },
+  "tessellation": { "deg": 15 }
+}

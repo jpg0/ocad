@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/kernel-host"]
+# vcad is vendored as a pinned submodule and is its own Cargo workspace; keep it
+# out of ours so its workspace-inherited manifests resolve against its own root.
+exclude = ["third_party/vcad"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+
+# Mirror the one committed patch vcad's own workspace relies on (see
+# third_party/vcad/Cargo.toml). Patches only apply from the top-level workspace.
+[patch.crates-io]
+clipper-sys = { path = "third_party/vcad/third_party/clipper-sys" }
