@@ -348,12 +348,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         let numberSize: CGFloat = 2.5
 
         let gap = large + 2
+        let ux = SCNVector3(1, 0, 0), uy = SCNVector3(0, 1, 0), uz = SCNVector3(0, 0, 1)
         for tick in plan.ticks where tick.large {
             let text = String(Int(tick.offset))
             let o = tick.offset
-            axesNode.addChildNode(TextLabel.node(text, at: SCNVector3(o, 0, gap), size: numberSize, color: .white))
-            axesNode.addChildNode(TextLabel.node(text, at: SCNVector3(0, o, gap), size: numberSize, color: .white))
-            axesNode.addChildNode(TextLabel.node(text, at: SCNVector3(gap, 0, o), size: numberSize, color: .white))
+            // Each number runs along its own axis: X and Y lie flat over their
+            // axis (facing up), Z stands upright beside its axis (facing +X).
+            axesNode.addChildNode(TextLabel.node(
+                text, reading: ux, normal: uz, at: SCNVector3(o, 0, gap), size: numberSize, color: .white))
+            axesNode.addChildNode(TextLabel.node(
+                text, reading: uy, normal: uz, at: SCNVector3(0, o, gap), size: numberSize, color: .white))
+            axesNode.addChildNode(TextLabel.node(
+                text, reading: uz, normal: ux, at: SCNVector3(gap, 0, o), size: numberSize, color: .white))
         }
     }
 
@@ -432,10 +438,14 @@ final class PassthroughSCNView: SCNView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// A billboarded 3-D text label that ignores the depth buffer, for axis names
-/// and numbers.
+/// A 3-D text label oriented in the scene (no billboard), so each number lies
+/// along the axis it labels: `reading` is the direction the text runs, `normal`
+/// the way it faces.
 enum TextLabel {
-    static func node(_ string: String, at position: SCNVector3, size: CGFloat, color: NSColor) -> SCNNode {
+    static func node(
+        _ string: String, reading: SCNVector3, normal: SCNVector3,
+        at position: SCNVector3, size: CGFloat, color: NSColor
+    ) -> SCNNode {
         let text = SCNText(string: string, extrusionDepth: 0)
         text.font = NSFont.monospacedDigitSystemFont(ofSize: 1, weight: .regular)
         text.flatness = 0.1
@@ -452,10 +462,27 @@ enum TextLabel {
         let box = text.boundingBox
         node.pivot = SCNMatrix4MakeTranslation(
             (box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, 0)
-        node.scale = SCNVector3(size, size, size)
-        node.position = position
-        node.constraints = [SCNBillboardConstraint()]
+
+        // Build the basis: reading (text +X), up (text +Y), normal (text +Z).
+        let r = normalize(reading)
+        let n = normalize(normal)
+        let u = cross(n, r)
+        var m = SCNMatrix4Identity
+        m.m11 = r.x * size; m.m21 = r.y * size; m.m31 = r.z * size
+        m.m12 = u.x * size; m.m22 = u.y * size; m.m32 = u.z * size
+        m.m13 = n.x * size; m.m23 = n.y * size; m.m33 = n.z * size
+        m.m41 = position.x; m.m42 = position.y; m.m43 = position.z
+        node.transform = m
         return node
+    }
+
+    private static func cross(_ a: SCNVector3, _ b: SCNVector3) -> SCNVector3 {
+        SCNVector3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+    }
+
+    private static func normalize(_ v: SCNVector3) -> SCNVector3 {
+        let length = (v.x * v.x + v.y * v.y + v.z * v.z).squareRoot()
+        return length > 0 ? SCNVector3(v.x / length, v.y / length, v.z / length) : v
     }
 }
 
