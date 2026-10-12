@@ -335,7 +335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
             let s = tick.large ? large : small
             let o = tick.offset
             let marks = [
-                SCNVector3(o, 0, -s), SCNVector3(o, 0, s),  // on X
+                SCNVector3(o, -s, 0), SCNVector3(o, s, 0),  // on X (rotated into the ground plane)
                 SCNVector3(0, o, -s), SCNVector3(0, o, s),  // on Y
                 SCNVector3(-s, 0, o), SCNVector3(s, 0, o),  // on Z
             ]
