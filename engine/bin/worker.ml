@@ -33,11 +33,19 @@ let () =
             Protocol.frame stdout "PONG" "";
             loop ()
         | [ "QUIT" ] -> ()
-        | "EVAL" :: _id :: deadline :: len :: _ ->
-            let src = Protocol.read_exact stdin (int_of_string len) in
+        | "EVAL" :: _id :: deadline :: rest ->
+            (* rest is [deg; len] (Shell) or [len] (older callers, e.g. the
+               pool smoke test); a missing deg means the default preview. *)
+            let deg, len =
+              match rest with
+              | deg :: len :: _ -> (float_of_string deg, int_of_string len)
+              | len :: _ -> (15., int_of_string len)
+              | [] -> (15., 0)
+            in
+            let src = Protocol.read_exact stdin len in
             arm (int_of_string deadline);
             let result =
-              try Host.eval_model src
+              try Host.eval_model ~deg src
               with exn ->
                 Error (Host.diagnostic ~phase:"crash" ~message:(Printexc.to_string exn))
             in

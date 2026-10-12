@@ -26,10 +26,12 @@ The Shell finds the binaries by convention (run it from `shell/`) or via
 
 | path | what |
 |---|---|
-| `Sources/OpenVCADKit/Mesh.swift` | binary-STL decode; bounds; volume |
+| `Sources/OpenVCADKit/Mesh.swift` | binary-STL decode/encode; bounds; volume |
 | `Sources/OpenVCADKit/Engine.swift` | warm Engine pool client (framed protocol) |
 | `Sources/OpenVCADKit/Kernel.swift` | one-shot Kernel client |
 | `Sources/OpenVCADKit/Pipeline.swift` | Model → Engine → Kernel → `Render` |
+| `Sources/OpenVCADKit/ModelFile.swift` | read/write a Model's `.ml` source |
+| `Sources/OpenVCADKit/RecentFiles.swift` | the Open Recent list, persisted in `UserDefaults` |
 | `Sources/OpenVCADShell/` | the AppKit app (editor, SceneKit viewport, status) |
 | `Sources/probe/` | a tiny CLI over the pipeline, for headless debugging |
 | `Tests/OpenVCADKitTests/` | headless end-to-end tests against the real binaries |
@@ -40,6 +42,11 @@ the real warm Engine pool and the real Kernel.
 
 ## Notes
 
+- A Model is an OCaml **`.ml` file**, and the Shell edits **one at a time**
+  (ADR-0012): File ▸ New/Open/Save/Save As, an Open Recent submenu, and the
+  usual ⌘N/O/S/W (⇧⌘S to Save As). Unsaved changes are always asked about
+  before New/Open/Close/Quit. Not an `NSDocument` app — the window's
+  `representedURL` gives the title bar its file name and edited dot.
 - The Engine is a **warm pool** (ADR-0010); one `Pipeline` holds it for the app's
   lifetime, so an edit costs ~3 ms, not a process spawn.
 - **Fidelity is shown, not hidden.** A Model that looks right but degraded to

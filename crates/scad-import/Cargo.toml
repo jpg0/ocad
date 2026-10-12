@@ -1,0 +1,22 @@
+[package]
+name = "scad-import"
+description = "OpenSCAD import: convert .scad source into a Geometry tree, a Modelling DSL Model, or an STL (CONTEXT.md, *OpenSCAD import*)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "scad-import"
+path = "src/main.rs"
+
+[lib]
+name = "scad_import"
+path = "src/lib.rs"
+
+[dependencies]
+# The Geometry tree is the target of every front-end (ADR-0003/0005). We reuse
+# its Rust types and STL writer rather than restate the vocabulary.
+kernel-host = { path = "../kernel-host" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

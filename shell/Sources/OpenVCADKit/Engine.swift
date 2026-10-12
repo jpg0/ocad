@@ -97,11 +97,16 @@ public final class EngineClient {
         debugLog("send: flushed")
     }
 
-    public func evaluate(model: String, deadlineMS: Int = 2000) throws -> EvalResult {
+    /// Evaluate a Model, asking the Engine for a request tessellated at
+    /// `tessellationDeg` (CONTEXT.md, *Tessellation quality*): the caller picks a
+    /// coarse preview or a fine export, and one warm Engine serves both.
+    public func evaluate(
+        model: String, deadlineMS: Int = 2000, tessellationDeg: Double = 15.0
+    ) throws -> EvalResult {
         let id = nextID
         nextID += 1
         let payload = Data(model.utf8)
-        send("EVAL \(id) \(deadlineMS) \(payload.count)", payload: payload)
+        send("EVAL \(id) \(deadlineMS) \(tessellationDeg) \(payload.count)", payload: payload)
 
         guard let header = reader.readLine() else { throw EngineError.closed }
         debugLog("recv: \(header)")

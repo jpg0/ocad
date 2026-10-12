@@ -40,7 +40,8 @@ Model source --(framed)--> serve (pool supervisor)  --(framed)--> worker (warm T
   round-robin, and never trusts a worker.
 - **Framing** (`bin/protocol.ml`): a header line and a byte count, then exactly
   that many bytes. Binary-safe and dependency-free (no JSON parser in OCaml):
-  `EVAL <id> <deadline_ms> <len>\n<source>` → `OK|ERR <id> <len>\n<json>`.
+  `EVAL <id> <deadline_ms> [<deg>] <len>\n<source>` → `OK|ERR <id> <len>\n<json>`
+  (`<deg>` is the per-request tessellation tolerance; omitted = preview default).
 - **Failure is data** (`bin/host.ml`): a failed edit returns a diagnostic
   `{ok:false, phase, message}` — phases `parse`, `typecheck`, `eval`, `flatten`,
   `timeout`. Each edit runs inside `Btype.snapshot`/`backtrack`, so a bad edit is

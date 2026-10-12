@@ -1,5 +1,6 @@
 import AppKit
 import SceneKit
+import UniformTypeIdentifiers
 import OpenVCADKit
 
 /// Where the Engine and Kernel binaries live. Overridable by environment so the
@@ -31,7 +32,9 @@ cube ~size:(v 20. 20. 20.) ()
 -- cylinder ~radius:5. ~height:40. ()
 """
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SCNSceneRendererDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate,
+    SCNSceneRendererDelegate, NSMenuDelegate, NSMenuItemValidation
+{
     private var window: NSWindow!
     private var editor: NSTextView!
     private var sceneView: SCNView!
@@ -43,12 +46,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
     private var axesButton: NSButton!
     private var lastMesh: Mesh?
 
+    // The Model on screen: where it came from, and whether it has changed since
+    // it was loaded or last saved (ADR-0012).
+    private var documentURL: URL?
+    private var isEdited = false
+    private var recentFiles = RecentFiles()
+    private var recentMenu: NSMenu!
+
+    /// What New/Open/Save will offer: a Model is OCaml source, so `.ml` first,
+    /// with plain text as a fallback.
+    private static let modelContentTypes: [UTType] = {
+        var types: [UTType] = []
+        if let ml = UTType(filenameExtension: "ml") { types.append(ml) }
+        types.append(.sourceCode)
+        types.append(.plainText)
+        return types
+    }()
+
     // The corner orientation indicator.
     private let gizmoContent = SCNNode()
     private let gizmoCameraNode = SCNNode()
     private var gizmoView: PassthroughSCNView!
     private var gizmoVisible = true
     private var gizmoButton: NSButton!
+    private var exportButton: NSButton!
     private var pipeline: Pipeline?
     private var debounce: Timer?
     private let renderQueue = DispatchQueue(label: "openvcad.render")
@@ -63,16 +84,163 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// Quitting is a Close by another name: give the same chance to save.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        resolveUnsavedChanges() ? .terminateNow : .terminateCancel
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        pipeline?.close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        resolveUnsavedChanges()
+    }
+
+    /// Open Models handed to us (Finder's Open With, `open -a`), so the Shell
+    /// behaves like a document app even though it is not one (ADR-0012).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard window != nil, let url = urls.first else { return }
+        guard resolveUnsavedChanges() else { return }
+        open(url)
+    }
+
+    /// Reflect state in the View menu, and only offer Export when there is a
+    /// Mesh to export.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(toggleAxesMenu):
+            menuItem.state = axesVisible ? .on : .off
+        case #selector(toggleGizmoMenu):
+            menuItem.state = gizmoVisible ? .on : .off
+        case #selector(exportSTL(_:)):
+            return lastMesh.map { !$0.triangles.isEmpty } ?? false
+        default:
+            break
+        }
+        return true
+    }
+
     // MARK: - UI
 
+    /// The menu bar: the standard macOS menus, so the usual keyboard shortcuts
+    /// (⌘N/O/S/W, ⌘Z/X/C/V/A, ⌘M) work without being built into each view.
     private func buildMenu() {
         let mainMenu = NSMenu()
-        let appItem = NSMenuItem()
-        mainMenu.addItem(appItem)
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Quit OpenVCAD", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appItem.submenu = appMenu
+
+        let appMenuItem = NSMenuItem()
+        appMenuItem.submenu = makeAppMenu()
+        mainMenu.addItem(appMenuItem)
+
+        let fileMenuItem = NSMenuItem()
+        fileMenuItem.submenu = makeFileMenu()
+        mainMenu.addItem(fileMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        editMenuItem.submenu = makeEditMenu()
+        mainMenu.addItem(editMenuItem)
+
+        let viewMenuItem = NSMenuItem()
+        viewMenuItem.submenu = makeViewMenu()
+        mainMenu.addItem(viewMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        windowMenuItem.submenu = makeWindowMenu()
+        mainMenu.addItem(windowMenuItem)
+        NSApp.windowsMenu = windowMenuItem.submenu
+
         NSApp.mainMenu = mainMenu
+    }
+
+    /// A menu item the app delegate handles (File and View).
+    private func commandItem(
+        _ title: String, _ action: Selector, key: String = "",
+        modifiers: NSEvent.ModifierFlags = .command
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
+        item.target = self
+        return item
+    }
+
+    /// A menu item routed through the responder chain (Edit and Window), so the
+    /// focused text view — not the app delegate — ends up handling it.
+    private func responderItem(
+        _ title: String, _ action: String, key: String = "",
+        modifiers: NSEvent.ModifierFlags = .command
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: Selector(action), keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
+        return item
+    }
+
+    private func makeAppMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(responderItem("About OpenVCAD", "orderFrontStandardAboutPanel:"))
+        menu.addItem(.separator())
+        menu.addItem(responderItem("Hide OpenVCAD", "hide:", key: "h"))
+        menu.addItem(responderItem(
+            "Hide Others", "hideOtherApplications:", key: "h", modifiers: [.command, .option]))
+        menu.addItem(responderItem("Show All", "unhideAllApplications:"))
+        menu.addItem(.separator())
+        menu.addItem(responderItem("Quit OpenVCAD", "terminate:", key: "q"))
+        return menu
+    }
+
+    private func makeFileMenu() -> NSMenu {
+        let menu = NSMenu(title: "File")
+        menu.addItem(commandItem("New", #selector(newModel), key: "n"))
+        menu.addItem(commandItem("Open…", #selector(openModel), key: "o"))
+
+        // "Open Recent" is filled in as it opens (menuNeedsUpdate), from the
+        // same store Save and Open write to.
+        recentMenu = NSMenu(title: "Open Recent")
+        recentMenu.delegate = self
+        recentMenu.autoenablesItems = false
+        let recentItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
+        recentItem.submenu = recentMenu
+        menu.addItem(recentItem)
+
+        menu.addItem(.separator())
+        menu.addItem(commandItem("Save", #selector(saveModel), key: "s"))
+        menu.addItem(commandItem("Save As…", #selector(saveModelAs), key: "s", modifiers: [.command, .shift]))
+        menu.addItem(.separator())
+        menu.addItem(commandItem("Export STL…", #selector(exportSTL(_:)), key: "e", modifiers: [.command, .shift]))
+        menu.addItem(.separator())
+        menu.addItem(responderItem("Close", "performClose:", key: "w"))
+        return menu
+    }
+
+    private func makeEditMenu() -> NSMenu {
+        let menu = NSMenu(title: "Edit")
+        menu.addItem(responderItem("Undo", "undo:", key: "z"))
+        menu.addItem(responderItem("Redo", "redo:", key: "z", modifiers: [.command, .shift]))
+        menu.addItem(.separator())
+        menu.addItem(responderItem("Cut", "cut:", key: "x"))
+        menu.addItem(responderItem("Copy", "copy:", key: "c"))
+        menu.addItem(responderItem("Paste", "paste:", key: "v"))
+        menu.addItem(responderItem("Delete", "delete:"))
+        menu.addItem(.separator())
+        menu.addItem(responderItem("Select All", "selectAll:", key: "a"))
+        return menu
+    }
+
+    private func makeViewMenu() -> NSMenu {
+        let menu = NSMenu(title: "View")
+        // Checkmarks come from validateMenuItem, so the menu and the toolbar
+        // never disagree.
+        menu.addItem(commandItem("Show Axes", #selector(toggleAxesMenu)))
+        menu.addItem(commandItem("Show Orientation", #selector(toggleGizmoMenu)))
+        return menu
+    }
+
+    private func makeWindowMenu() -> NSMenu {
+        let menu = NSMenu(title: "Window")
+        menu.addItem(responderItem("Minimize", "performMiniaturize:", key: "m"))
+        menu.addItem(responderItem("Zoom", "performZoom:"))
+        menu.addItem(.separator())
+        menu.addItem(responderItem("Bring All to Front", "arrangeInFront:"))
+        return menu
     }
 
     /// The top toolbar. Extensible: more buttons go in this stack.
@@ -103,6 +271,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         stack.addArrangedSubview(spacer)
+
+        // Right-aligned: export the Mesh the viewport is showing.
+        exportButton = NSButton(title: "Export STL", target: self, action: #selector(exportSTL(_:)))
+        exportButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Export STL")
+        exportButton.imagePosition = .imageLeading
+        exportButton.toolTip = "Save the current Mesh as a binary STL file"
+        exportButton.isEnabled = false
+        stack.addArrangedSubview(exportButton)
         return stack
     }
 
@@ -111,7 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
-        window.title = "OpenVCAD"
+        window.title = "Untitled"
+        window.delegate = self
         // A dark chrome to match the Darcula editor and the dark viewport.
         window.appearance = NSAppearance(named: .darkAqua)
 
@@ -126,7 +303,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         editorScroll.translatesAutoresizingMaskIntoConstraints = false
         editor = NSTextView()
         editor.isRichText = false
+        // Undo is off by default for an NSTextView built in code; ⌘Z needs it
+        // on. The rest are the substitutions that have no place in code.
+        editor.allowsUndo = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isContinuousSpellCheckingEnabled = false
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.string = defaultModel
         editor.delegate = self
@@ -262,6 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
     }
 
     func textDidChange(_ notification: Notification) {
+        if !isEdited { setEdited(true) }
         if let storage = editor.textStorage { SyntaxHighlighting.apply(to: storage) }
         debounce?.invalidate()
         debounce = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
@@ -287,6 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
     private func present(_ render: Render, ms: Double) {
         content.geometry = SceneGeometry.geometry(from: render.mesh)
         lastMesh = render.mesh
+        exportButton?.isEnabled = !render.mesh.triangles.isEmpty
         rebuildAxes(for: render.mesh)
         frameCamera(render.mesh)
         let fidelity = render.isAnalytic ? "analytic" : "fidelity \(render.fidelity)"
@@ -303,12 +488,214 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         status.textColor = .systemRed
     }
 
+    // MARK: - Files
+
+    /// A new, unsaved Model. A fresh Model starts unedited, so closing it
+    /// without changes does not prompt.
+    @objc private func newModel() {
+        guard resolveUnsavedChanges() else { return }
+        load(defaultModel, from: nil)
+    }
+
+    @objc private func openModel() {
+        guard resolveUnsavedChanges() else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Open Model"
+        panel.allowedContentTypes = Self.modelContentTypes
+        panel.allowsOtherFileTypes = true
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.open(url)
+        }
+    }
+
+    @objc private func openRecent(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        guard resolveUnsavedChanges() else { return }
+        open(url)
+    }
+
+    @objc private func clearRecents() {
+        recentFiles.clear()
+        // Keep the system's own recent lists (Dock, Apple ▸ Recent Items, the
+        // Open panel's sidebar) in step.
+        NSDocumentController.shared.clearRecentDocuments(nil)
+    }
+
+    /// Open a Model, reporting a failure (a Recent that has since moved) and
+    /// dropping the dead entry.
+    func open(_ url: URL) {
+        do {
+            load(try ModelFile.read(url), from: url)
+        } catch {
+            recentFiles.remove(url)
+            report(error, while: "open \(url.lastPathComponent)")
+        }
+    }
+
+    /// Put `source` in the editor as the Model at `url` (nil for a new Model),
+    /// without asking about unsaved changes.
+    private func load(_ source: String, from url: URL?) {
+        documentURL = url
+        editor.string = source
+        if let storage = editor.textStorage { SyntaxHighlighting.apply(to: storage) }
+        editor.typingAttributes = SyntaxHighlighting.baseAttributes()
+        editor.undoManager?.removeAllActions()
+        editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        window.representedURL = url
+        window.title = url?.lastPathComponent ?? "Untitled"
+        setEdited(false)
+        if let url { remember(url) }
+        scheduleRender()
+    }
+
+    @objc private func saveModel() {
+        if let url = documentURL { write(to: url) } else { saveModelAs() }
+    }
+
+    @objc private func saveModelAs() {
+        let panel = savePanel()
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.write(to: url)
+        }
+    }
+
+    private func savePanel() -> NSSavePanel {
+        let panel = NSSavePanel()
+        panel.title = "Save Model"
+        panel.nameFieldStringValue = documentURL?.lastPathComponent ?? ModelFile.defaultName
+        panel.allowedContentTypes = Self.modelContentTypes
+        panel.allowsOtherFileTypes = true
+        panel.canCreateDirectories = true
+        return panel
+    }
+
+    /// Write the editor's Model to `url`, returning whether it succeeded, and
+    /// bringing the window, the Recents and the status bar along with it.
+    @discardableResult
+    private func write(to url: URL) -> Bool {
+        do {
+            try ModelFile.write(editor.string, to: url)
+            documentURL = url
+            window.representedURL = url
+            window.title = url.lastPathComponent
+            setEdited(false)
+            remember(url)
+            status.stringValue = "saved \(url.lastPathComponent)"
+            status.textColor = .secondaryLabelColor
+            return true
+        } catch {
+            report(error, while: "save")
+            return false
+        }
+    }
+
+    /// Record a Model as opened/saved: our own Open Recent list, and the
+    /// system's (Dock menu, Apple ▸ Recent Items, the Open panel's sidebar).
+    private func remember(_ url: URL) {
+        recentFiles.add(url)
+        NSDocumentController.shared.noteNewRecentDocumentURL(url)
+    }
+
+    private func setEdited(_ edited: Bool) {
+        isEdited = edited
+        window.isDocumentEdited = edited
+    }
+
+    /// True if it is safe to throw the current Model away: if it has unsaved
+    /// changes, ask, and save first if the user asks.
+    private func resolveUnsavedChanges() -> Bool {
+        guard isEdited else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Do you want to save the changes to “\(window.title)”?"
+        alert.informativeText = "Your changes will be lost if you don’t save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Don’t Save")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if let url = documentURL { return write(to: url) }
+            // No file yet: a modal panel, so the answer is available now.
+            let panel = savePanel()
+            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            return write(to: url)
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Report a failed open/save in an alert as well as the status bar — a
+    /// failure the user cannot see is a failure they cannot fix.
+    private func report(_ error: Error, while doing: String) {
+        status.stringValue = "\(doing) failed: \(error)"
+        status.textColor = .systemRed
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Could not \(doing)"
+        alert.informativeText = "\(error)"
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    // MARK: - Export
+
+    /// Save the Mesh the viewport is showing as a binary STL. The Mesh is the
+    /// one already on screen (the *preview* tessellation); export-quality
+    /// re-tessellation is a later refinement (CONTEXT.md, *Tessellation
+    /// quality*).
+    @objc private func exportSTL(_ sender: Any?) {
+        guard let mesh = lastMesh, !mesh.triangles.isEmpty else {
+            status.stringValue = "nothing to export yet"
+            status.textColor = .systemOrange
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = "Export STL"
+        panel.nameFieldStringValue = "model.stl"
+        panel.allowedContentTypes = [UTType(filenameExtension: "stl") ?? .data]
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.write(mesh: mesh, to: url)
+        }
+    }
+
+    /// Write the Mesh and report the outcome in the status bar, so a failed or
+    /// empty export is never silent.
+    private func write(mesh: Mesh, to url: URL) {
+        do {
+            try mesh.binarySTL().write(to: url, options: .atomic)
+            status.stringValue = "exported \(mesh.triangles.count) triangles to \(url.lastPathComponent)"
+            status.textColor = .secondaryLabelColor
+        } catch {
+            status.stringValue = "export failed: \(error.localizedDescription)"
+            status.textColor = .systemRed
+        }
+    }
+
     // MARK: - Axes
 
     @objc private func toggleAxes(_ sender: NSButton) {
-        axesVisible = sender.state == .on
-        axesNode.isHidden = !axesVisible
-        if axesVisible, let mesh = lastMesh { rebuildAxes(for: mesh) }
+        setAxesVisible(sender.state == .on)
+    }
+
+    @objc private func toggleAxesMenu() {
+        setAxesVisible(!axesVisible)
+    }
+
+    /// One place to change axes visibility, so the toolbar button and the View
+    /// menu cannot drift apart.
+    private func setAxesVisible(_ visible: Bool) {
+        axesVisible = visible
+        axesButton?.state = visible ? .on : .off
+        axesNode.isHidden = !visible
+        if visible, let mesh = lastMesh { rebuildAxes(for: mesh) }
     }
 
     /// (Re)build the coordinate axes: X, Y and Z through the origin, running off
@@ -385,8 +772,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
     // MARK: - Orientation gizmo
 
     @objc private func toggleGizmo(_ sender: NSButton) {
-        gizmoVisible = sender.state == .on
-        gizmoView.isHidden = !gizmoVisible
+        setGizmoVisible(sender.state == .on)
+    }
+
+    @objc private func toggleGizmoMenu() {
+        setGizmoVisible(!gizmoVisible)
+    }
+
+    private func setGizmoVisible(_ visible: Bool) {
+        gizmoVisible = visible
+        gizmoButton?.state = visible ? .on : .off
+        gizmoView?.isHidden = !visible
     }
 
     /// A tiny fixed scene: R/G/B axes with labels, seen by a fixed camera. The
@@ -448,6 +844,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         guard gizmoVisible, let pov = renderer.pointOfView else { return }
         let q = pov.presentation.orientation
         gizmoContent.orientation = SCNQuaternion(x: -q.x, y: -q.y, z: -q.z, w: q.w)
+    }
+
+    // MARK: - Open Recent
+
+    /// Fill in Open Recent as it opens, from the store Open and Save write to.
+    /// A Model that has since moved or been deleted is greyed out rather than
+    /// offered and then failing on click.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === recentMenu else { return }
+        menu.removeAllItems()
+
+        let urls = recentFiles.urls
+        if urls.isEmpty {
+            let empty = NSMenuItem(title: "No Recent Models", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+        }
+        for url in urls {
+            let item = NSMenuItem(title: url.lastPathComponent, action: #selector(openRecent(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = url
+            item.toolTip = url.path
+            item.isEnabled = FileManager.default.fileExists(atPath: url.path)
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+        let clear = NSMenuItem(title: "Clear Menu", action: #selector(clearRecents), keyEquivalent: "")
+        clear.target = self
+        clear.isEnabled = !urls.isEmpty
+        menu.addItem(clear)
     }
 }
 

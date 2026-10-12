@@ -28,13 +28,24 @@ public final class Pipeline {
     private let engine: EngineClient
     private let kernel: KernelClient
 
+    /// Tessellation tolerances in degrees (CONTEXT.md, *Tessellation quality*):
+    /// a coarse preview that keeps edits snappy, and a finer export whose facets
+    /// a slicer can print. Both go to the same Engine; only the number differs.
+    public static let previewTessellationDeg = 15.0
+    public static let exportTessellationDeg = 2.0
+
     public init(engineBinary: URL, libDirectory: URL, kernelBinary: URL) throws {
         engine = try EngineClient(engineBinary: engineBinary, libDirectory: libDirectory)
         kernel = KernelClient(binary: kernelBinary)
     }
 
-    public func render(model: String, deadlineMS: Int = 2000) throws -> Render {
-        switch try engine.evaluate(model: model, deadlineMS: deadlineMS) {
+    public func render(
+        model: String, deadlineMS: Int = 2000,
+        tessellationDeg: Double = Pipeline.previewTessellationDeg
+    ) throws -> Render {
+        switch try engine.evaluate(
+            model: model, deadlineMS: deadlineMS, tessellationDeg: tessellationDeg)
+        {
         case .diagnostic(let diagnostic):
             throw OpenVCADError.model(phase: diagnostic.phase, message: diagnostic.message)
         case .request(let requestJSON):

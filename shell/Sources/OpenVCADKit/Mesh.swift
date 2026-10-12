@@ -82,6 +82,69 @@ public struct Mesh: Equatable {
         }
         return total
     }
+
+    /// Encode as binary STL: an 80-byte header, a `UInt32` triangle count, then
+    /// 50 bytes per triangle — a facet normal, three vertices and a zero
+    /// attribute byte count — all little-endian. The mirror of
+    /// `init(binarySTL:)`, and the same layout the Kernel writes; so a Mesh
+    /// that came in can go back out unchanged.
+    public func binarySTL() -> Data {
+        var data = Data()
+        data.reserveCapacity(84 + triangles.count * 50)
+
+        // Conventionally ASCII, but never parsed for geometry; we tag it so a
+        // hex dump of the file is self-describing.
+        var header = [UInt8](repeating: 0x20, count: 80)
+        for (i, byte) in "OpenVCAD Shell binary STL".utf8.prefix(header.count).enumerated() {
+            header[i] = byte
+        }
+        data.append(contentsOf: header)
+
+        data.appendLittleEndian(UInt32(triangles.count))
+        for t in triangles {
+            let a = vertices[Int(t.a)], b = vertices[Int(t.b)], c = vertices[Int(t.c)]
+            for v in [Mesh.normal(a, b, c), a, b, c] {
+                data.appendLittleEndian(v.x)
+                data.appendLittleEndian(v.y)
+                data.appendLittleEndian(v.z)
+            }
+            data.appendLittleEndian(UInt16(0))
+        }
+        return data
+    }
+
+    /// Facet normal from the winding (right-hand rule), unit length, or zero for
+    /// a degenerate triangle. Computed in `Double` like the Kernel, then stored
+    /// as the `Float` an STL carries.
+    private static func normal(_ a: Vertex, _ b: Vertex, _ c: Vertex) -> Vertex {
+        let ux = Double(b.x - a.x), uy = Double(b.y - a.y), uz = Double(b.z - a.z)
+        let vx = Double(c.x - a.x), vy = Double(c.y - a.y), vz = Double(c.z - a.z)
+        var nx = uy * vz - uz * vy
+        var ny = uz * vx - ux * vz
+        var nz = ux * vy - uy * vx
+        let length = (nx * nx + ny * ny + nz * nz).squareRoot()
+        if length > 0 { nx /= length; ny /= length; nz /= length }
+        return Vertex(x: Float(nx), y: Float(ny), z: Float(nz))
+    }
+}
+
+private extension Data {
+    /// Append a value's little-endian bytes — the byte order STL (and the
+    /// Kernel) uses, independent of the host.
+    mutating func appendLittleEndian(_ value: UInt32) {
+        var littleEndian = value.littleEndian
+        Swift.withUnsafeBytes(of: &littleEndian) { append(contentsOf: $0) }
+    }
+
+    mutating func appendLittleEndian(_ value: UInt16) {
+        var littleEndian = value.littleEndian
+        Swift.withUnsafeBytes(of: &littleEndian) { append(contentsOf: $0) }
+    }
+
+    /// A 32-bit float, as the IEEE-754 bit pattern STL stores.
+    mutating func appendLittleEndian(_ value: Float) {
+        appendLittleEndian(value.bitPattern)
+    }
 }
 
 public enum MeshError: Error, CustomStringConvertible {

@@ -46,10 +46,13 @@ top-level definitions are `let ... in`. The Engine is bytecode because
 stdin/stdout:
 
 ```
-EVAL <id> <deadline_ms> <len>\n<model source>   -> OK|ERR <id> <len>\n<json>
+EVAL <id> <deadline_ms> [<deg>] <len>\n<model source>   -> OK|ERR <id> <len>\n<json>
 PING                                            -> PONG
 SHUTDOWN
 ```
+
+`<deg>` is the per-request tessellation tolerance in degrees; omit it for the
+preview default (15). It is how preview and export share one Engine.
 
 Workers are warm (the DSL loads once) and isolated in their own processes under
 `ulimit` caps (CPU, processes, file size), with a per-edit timer and a

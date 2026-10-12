@@ -9,9 +9,13 @@
 
    Client protocol (stdin/stdout, same framing as Protocol):
 
-     EVAL <id> <deadline_ms> <len>\n<model source>   -> OK|ERR <id> <len>\n<json>
+     EVAL <id> <deadline_ms> [<deg>] <len>\n<model source>  -> OK|ERR <id> <len>\n<json>
      PING                                            -> PONG
      SHUTDOWN
+
+   The optional <deg> is the tessellation tolerance the caller wants (CONTEXT.md,
+   *Tessellation quality*); omitted means the preview default. It is forwarded to
+   the worker unchanged. *)
 
    usage: serve <libdir> [pool-size] [max-evals-per-worker] *)
 
@@ -41,9 +45,10 @@ let dispose w =
 
 (* Send one edit, wait up to [timeout] seconds for the reply header, then read
    the payload. None means the worker did not answer in time (it is hung). *)
-let eval_on w ~timeout src =
+let eval_on w ~timeout ~deg src =
   Protocol.frame w.oc
-    (Printf.sprintf "EVAL 0 %d %d" (int_of_float (timeout *. 1000.)) (String.length src))
+    (Printf.sprintf "EVAL 0 %d %s %d"
+       (int_of_float (timeout *. 1000.)) (string_of_float deg) (String.length src))
     src;
   w.evals <- w.evals + 1;
   let fd = Unix.descr_of_in_channel w.ic in
@@ -84,15 +89,21 @@ let () =
             Protocol.frame stdout "PONG" "";
             loop ()
         | [ "SHUTDOWN" ] -> shutdown ()
-        | "EVAL" :: id :: deadline :: len :: _ -> (
-            match (int_of_string_opt len, int_of_string_opt deadline) with
-            | Some n, Some d when n >= 0 ->
+        | "EVAL" :: id :: deadline :: rest -> (
+            let deg, len =
+              match rest with
+              | deg :: len :: _ -> (float_of_string_opt deg, int_of_string_opt len)
+              | len :: _ -> (Some 15., int_of_string_opt len)
+              | [] -> (Some 15., None)
+            in
+            match (deg, int_of_string_opt deadline, len) with
+            | Some deg, Some d, Some n when n >= 0 ->
                 let src = Protocol.read_exact stdin n in
                 let i = !rr in
                 rr := (!rr + 1) mod pool_size;
                 if workers.(i).evals >= max_evals then replace i;
                 let timeout = (float_of_int d /. 1000.) +. 1.0 in
-                (match eval_on workers.(i) ~timeout src with
+                (match eval_on workers.(i) ~timeout ~deg src with
                 | Some (kind, payload) -> Protocol.reply stdout kind id payload
                 | None ->
                     replace i;

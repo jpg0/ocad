@@ -51,6 +51,20 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(Double(bounds.max.z), 10, accuracy: 1e-3)
     }
 
+    /// The Mesh the Shell previews must export to STL unchanged: the writer is
+    /// what the toolbar button hands to the filesystem, and a slicer reads it
+    /// directly. Round-tripping through the reader proves both halves agree.
+    func testPreviewMeshExportsToSTL() throws {
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        let render = try pipeline.render(model: model)
+        let exported = try Mesh(binarySTL: render.mesh.binarySTL())
+
+        XCTAssertEqual(exported.triangles.count, render.mesh.triangles.count)
+        XCTAssertEqual(exported.volume, render.mesh.volume, accuracy: 1e-6)
+    }
+
     func testWarmEngineReusesAcrossEdits() throws {
         let pipeline = try makePipeline()
         defer { pipeline.close() }

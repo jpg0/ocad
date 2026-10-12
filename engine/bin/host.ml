@@ -69,8 +69,10 @@ let init ~libdir =
   if not (parse_and_eval {|#load "openvcad.cma"|}) then failwith "loading openvcad.cma failed"
 
 (* Evaluate a Model, returning the request JSON or a diagnostic JSON. A failed
-   edit is rolled back (Btype.backtrack) so it cannot corrupt the warm env. *)
-let eval_model source =
+   edit is rolled back (Btype.backtrack) so it cannot corrupt the warm env.
+   [deg] is the per-request tessellation tolerance in degrees (CONTEXT.md,
+   *Tessellation quality*): the caller picks preview (coarse) or export (fine). *)
+let eval_model ?(deg = 15.) source =
   Buffer.clear buf;
   timed_out := false;
   let snap = Btype.snapshot () in
@@ -80,8 +82,12 @@ let eval_model source =
          not
            (parse_and_eval (Printf.sprintf "let __model = let open Openvcad in (%s)" source))
        then `Phase "eval"
-       else if not (parse_and_eval "let __json = Openvcad.to_request __model") then
-         `Phase "flatten"
+       else if
+         not
+           (parse_and_eval
+              (Printf.sprintf "let __json = Openvcad.to_request ~deg:%s __model"
+                 (string_of_float deg)))
+       then `Phase "flatten"
        else `Ok
      with
     | Syntaxerr.Error e ->
