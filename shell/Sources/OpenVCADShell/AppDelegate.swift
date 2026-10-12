@@ -128,6 +128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.string = defaultModel
         editor.delegate = self
+        editor.typingAttributes = SyntaxHighlighting.baseAttributes()
+        if let storage = editor.textStorage { SyntaxHighlighting.apply(to: storage) }
         editorScroll.documentView = editor
         editorScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
 
@@ -252,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
     }
 
     func textDidChange(_ notification: Notification) {
+        if let storage = editor.textStorage { SyntaxHighlighting.apply(to: storage) }
         debounce?.invalidate()
         debounce = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
             self?.scheduleRender()
