@@ -353,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         let gap = large + 2
         // Label orientation per axis, as (reading direction, face normal);
         // TextLabel derives the up vector. Tuned by eye against the view.
-        let xLabel = (reading: SCNVector3(1, 0, 0), normal: SCNVector3(0, -1, 0))
+        let xLabel = (reading: SCNVector3(1, 0, 0), normal: SCNVector3(0, 0, -1))
         let yLabel = (reading: SCNVector3(0, 0, -1), normal: SCNVector3(1, 0, 0))
         let zLabel = (reading: SCNVector3(0, -1, 0), normal: SCNVector3(1, 0, 0))
         for tick in plan.ticks where tick.large {
