@@ -112,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         window.title = "OpenVCAD"
+        // A dark chrome to match the Darcula editor and the dark viewport.
+        window.appearance = NSAppearance(named: .darkAqua)
 
         let split = NSSplitView()
         split.isVertical = true
@@ -128,6 +130,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.string = defaultModel
         editor.delegate = self
+        editor.backgroundColor = Darcula.background
+        editor.drawsBackground = true
+        editor.insertionPointColor = Darcula.caret
+        editor.selectedTextAttributes = [.backgroundColor: Darcula.selection]
+        editorScroll.backgroundColor = Darcula.background
+        editorScroll.drawsBackground = true
         editor.typingAttributes = SyntaxHighlighting.baseAttributes()
         if let storage = editor.textStorage { SyntaxHighlighting.apply(to: storage) }
         editorScroll.documentView = editor

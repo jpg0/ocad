@@ -1,24 +1,49 @@
 import AppKit
 import OpenVCADKit
 
-/// Applies the Kit's lexical tokens to an NSTextStorage as colours. Kept in the
-/// app (not the Kit) so the Kit stays free of AppKit.
+/// A Darcula-style (JetBrains dark) palette.
+enum Darcula {
+    static let background = NSColor(hex: 0x2B2B2B)
+    static let foreground = NSColor(hex: 0xA9B7C6)
+    static let caret = NSColor(hex: 0xBBBBBB)
+    static let selection = NSColor(hex: 0x214283)
+    static let comment = NSColor(hex: 0x808080)
+    static let string = NSColor(hex: 0x6A8759)
+    static let keyword = NSColor(hex: 0xCC7832)
+    static let function = NSColor(hex: 0xFFC66D)
+    static let number = NSColor(hex: 0x6897BB)
+    static let type = NSColor(hex: 0xA9B7C6)
+    static let operation = NSColor(hex: 0xA9B7C6)
+}
+
+extension NSColor {
+    convenience init(hex: UInt32) {
+        self.init(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: 1)
+    }
+}
+
+/// Applies the Kit's lexical tokens to an NSTextStorage as Darcula colours.
+/// Kept in the app (not the Kit) so the Kit stays free of AppKit.
 enum SyntaxHighlighting {
     static let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
 
     static func baseAttributes() -> [NSAttributedString.Key: Any] {
-        [.font: font, .foregroundColor: NSColor.labelColor]
+        [.font: font, .foregroundColor: Darcula.foreground]
     }
 
     private static func color(for kind: OCamlTokenKind) -> NSColor {
         switch kind {
-        case .comment: return .systemGreen
-        case .string: return .systemRed
-        case .keyword: return .systemPurple
-        case .dsl: return .systemBlue
-        case .type: return .systemTeal
-        case .number: return .systemOrange
-        case .operator: return .systemPink
+        case .comment: return Darcula.comment
+        case .string: return Darcula.string
+        case .keyword: return Darcula.keyword
+        case .dsl: return Darcula.function
+        case .type: return Darcula.type
+        case .number: return Darcula.number
+        case .operator: return Darcula.operation
         }
     }
 
