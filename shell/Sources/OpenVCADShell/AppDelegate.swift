@@ -38,9 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     private var status: NSTextField!
     private var content = SCNNode()
     private let cameraNode = SCNNode()
-    private let gridNode = SCNNode()
-    private var gridVisible = true
-    private var gridButton: NSButton!
+    private let axesNode = SCNNode()
+    private var axesVisible = true
+    private var axesButton: NSButton!
     private var lastMesh: Mesh?
     private var pipeline: Pipeline?
     private var debounce: Timer?
@@ -77,13 +77,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         stack.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        gridButton = NSButton(title: "Grid", target: self, action: #selector(toggleGrid(_:)))
-        gridButton.setButtonType(.pushOnPushOff)
-        gridButton.state = gridVisible ? .on : .off
-        gridButton.image = NSImage(systemSymbolName: "square.grid.3x3", accessibilityDescription: "Grid")
-        gridButton.imagePosition = .imageLeading
-        gridButton.toolTip = "Show the ground grid and axes"
-        stack.addArrangedSubview(gridButton)
+        axesButton = NSButton(title: "Axes", target: self, action: #selector(toggleAxes(_:)))
+        axesButton.setButtonType(.pushOnPushOff)
+        axesButton.state = axesVisible ? .on : .off
+        axesButton.image = NSImage(systemSymbolName: "move.3d", accessibilityDescription: "Axes")
+        axesButton.imagePosition = .imageLeading
+        axesButton.toolTip = "Show the X, Y and Z axes, graduated in millimetres"
+        stack.addArrangedSubview(axesButton)
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -175,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         fill.light = SCNLight(); fill.light?.type = .ambient
         fill.light?.intensity = 350
         scene.rootNode.addChildNode(fill)
-        scene.rootNode.addChildNode(gridNode)
+        scene.rootNode.addChildNode(axesNode)
         scene.rootNode.addChildNode(content)
         sceneView.scene = scene
         sceneView.pointOfView = cameraNode
@@ -238,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     private func present(_ render: Render, ms: Double) {
         content.geometry = SceneGeometry.geometry(from: render.mesh)
         lastMesh = render.mesh
-        rebuildGrid(for: render.mesh)
+        rebuildAxes(for: render.mesh)
         frameCamera(render.mesh)
         let fidelity = render.isAnalytic ? "analytic" : "fidelity \(render.fidelity)"
         var line = String(format: "%.0f ms · %d triangles · %@", ms, render.mesh.triangles.count, fidelity)
@@ -254,46 +254,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         status.textColor = .systemRed
     }
 
-    // MARK: - Grid
+    // MARK: - Axes
 
-    @objc private func toggleGrid(_ sender: NSButton) {
-        gridVisible = sender.state == .on
-        gridNode.isHidden = !gridVisible
-        if gridVisible, let mesh = lastMesh { rebuildGrid(for: mesh) }
+    @objc private func toggleAxes(_ sender: NSButton) {
+        axesVisible = sender.state == .on
+        axesNode.isHidden = !axesVisible
+        if axesVisible, let mesh = lastMesh { rebuildAxes(for: mesh) }
     }
 
-    /// (Re)build the ground grid and axes to fit the model, at the model's
-    /// floor so the part sits on it, as in OpenSCAD. Line-based, so the grid
-    /// stays crisp at any zoom.
-    private func rebuildGrid(for mesh: Mesh) {
-        gridNode.isHidden = !gridVisible
-        for child in gridNode.childNodes { child.removeFromParentNode() }
-        guard gridVisible else { return }
+    /// (Re)build the coordinate axes: X, Y and Z through the origin, running off
+    /// past the view so they read as heading to infinity, graduated with a large
+    /// mark every 10 mm and a small mark every 1 mm. Line-based, so it stays
+    /// crisp at any zoom.
+    private func rebuildAxes(for mesh: Mesh) {
+        axesNode.isHidden = !axesVisible
+        for child in axesNode.childNodes { child.removeFromParentNode() }
+        guard axesVisible else { return }
 
-        let recommendation = Grid.recommend(for: mesh)
-        let floor: Float = mesh.bounds?.min.z ?? 0
-        let extent = recommendation.extent
-        let lines = recommendation.linesPerSide
+        let half = mesh.bounds.map { b in
+            max(
+                max(abs(b.min.x), abs(b.max.x)),
+                max(max(abs(b.min.y), abs(b.max.y)), max(abs(b.min.z), abs(b.max.z))))
+        } ?? 50
+        let plan = Axes.plan(halfExtent: half)
 
-        var segments: [SCNVector3] = []
-        segments.reserveCapacity((2 * lines + 1) * 4)
-        for i in -lines...lines {
-            let t = Float(i) * recommendation.step
-            segments.append(SCNVector3(t, -extent, floor))
-            segments.append(SCNVector3(t, extent, floor))
-            segments.append(SCNVector3(-extent, t, floor))
-            segments.append(SCNVector3(extent, t, floor))
+        // The axes themselves, in the usual X = red, Y = green, Z = blue.
+        let length = plan.length
+        axesNode.addChildNode(
+            LineBuilder.node([SCNVector3(-length, 0, 0), SCNVector3(length, 0, 0)], color: .systemRed))
+        axesNode.addChildNode(
+            LineBuilder.node([SCNVector3(0, -length, 0), SCNVector3(0, length, 0)], color: .systemGreen))
+        axesNode.addChildNode(
+            LineBuilder.node([SCNVector3(0, 0, -length), SCNVector3(0, 0, length)], color: .systemBlue))
+
+        // Graduations: a short mark every 1 mm, a long mark every 10 mm. X and Y
+        // ticks stand in Z, Z ticks lie in X, so they read as a ruler.
+        let small: Float = 0.4
+        let large: Float = 1.6
+        var smallSegments: [SCNVector3] = []
+        var largeSegments: [SCNVector3] = []
+        for tick in plan.ticks {
+            let s = tick.large ? large : small
+            let o = tick.offset
+            let marks = [
+                SCNVector3(o, 0, -s), SCNVector3(o, 0, s),  // on X
+                SCNVector3(0, o, -s), SCNVector3(0, o, s),  // on Y
+                SCNVector3(-s, 0, o), SCNVector3(s, 0, o),  // on Z
+            ]
+            if tick.large { largeSegments.append(contentsOf: marks) }
+            else { smallSegments.append(contentsOf: marks) }
         }
-        gridNode.addChildNode(LineBuilder.node(segments, color: NSColor(white: 0.32, alpha: 1)))
-
-        // Axes in OpenSCAD's colours.
-        gridNode.addChildNode(
-            LineBuilder.node([SCNVector3(-extent, 0, floor), SCNVector3(extent, 0, floor)], color: .systemRed))
-        gridNode.addChildNode(
-            LineBuilder.node([SCNVector3(0, -extent, floor), SCNVector3(0, extent, floor)], color: .systemGreen))
-        let top: Float = mesh.bounds.map { max($0.max.z, floor + recommendation.step) } ?? extent
-        gridNode.addChildNode(
-            LineBuilder.node([SCNVector3(0, 0, floor), SCNVector3(0, 0, top)], color: .systemBlue))
+        axesNode.addChildNode(LineBuilder.node(smallSegments, color: NSColor(white: 0.45, alpha: 1)))
+        axesNode.addChildNode(LineBuilder.node(largeSegments, color: NSColor(white: 0.75, alpha: 1)))
     }
 }
 
