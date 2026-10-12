@@ -138,6 +138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         sceneView.autoenablesDefaultLighting = false
         sceneView.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
         buildScene()
+        // Orbit around Z, matching the Z-up world, not SceneKit's Y-up default.
+        sceneView.defaultCameraController.worldUp = SCNVector3(0, 0, 1)
 
         // Corner orientation indicator, over the bottom-left of the viewport.
         // Passthrough so it never steals the orbit gestures behind it.
@@ -221,10 +223,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
     /// off and any model size works.
     private func frameCamera(_ mesh: Mesh) {
         guard let framing = CameraFraming.suggest(for: mesh) else { return }
+        let target = SCNVector3(x: CGFloat(framing.target.x), y: CGFloat(framing.target.y), z: CGFloat(framing.target.z))
         cameraNode.position = SCNVector3(
             x: CGFloat(framing.position.x), y: CGFloat(framing.position.y), z: CGFloat(framing.position.z))
-        cameraNode.look(at: SCNVector3(
-            x: CGFloat(framing.target.x), y: CGFloat(framing.target.y), z: CGFloat(framing.target.z)))
+        // Z-up, matching the world (SceneKit's look(at:) defaults to Y-up).
+        cameraNode.look(at: target, up: SCNVector3(0, 0, 1), localFront: SCNVector3(0, 0, -1))
         cameraNode.camera?.zNear = Double(framing.zNear)
         cameraNode.camera?.zFar = Double(framing.zFar)
     }
