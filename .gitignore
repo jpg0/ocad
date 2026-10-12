@@ -8,6 +8,8 @@
 
 # OCaml build products (engine/)
 engine/engine
+_build/
+*.install
 *.cmi
 *.cmo
 *.cmx

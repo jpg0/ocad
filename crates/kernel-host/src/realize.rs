@@ -87,6 +87,26 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<So
             segments,
         } => Solid::cylinder(*radius, *height, segments_or_default(*segments)),
         Op::Sphere { radius, segments } => Solid::sphere(*radius, segments_or_default(*segments)),
+        Op::Cone {
+            radius_bottom,
+            radius_top,
+            height,
+            segments,
+        } => Solid::cone(
+            *radius_bottom,
+            *radius_top,
+            *height,
+            segments_or_default(*segments),
+        ),
+        Op::Torus {
+            major_radius,
+            minor_radius,
+            segments,
+        } => Solid::torus(
+            *major_radius,
+            *minor_radius,
+            segments_or_default(*segments),
+        ),
         Op::Union { left, right } => boolean(tree, *left, *right, BooleanOp::Union, memo)?,
         Op::Difference { left, right } => {
             boolean(tree, *left, *right, BooleanOp::Difference, memo)?
@@ -103,6 +123,11 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<So
         Op::Scale { child, factor } => {
             eval(tree, *child, memo)?.scale(factor[0], factor[1], factor[2])
         }
+        Op::Mirror {
+            child,
+            plane_origin,
+            plane_normal,
+        } => eval(tree, *child, memo)?.mirror(*plane_origin, *plane_normal),
     };
     // Stamp any loss this node caused with its id, so a warning can name the
     // node rather than just the operation. Inherited losses keep their own node.

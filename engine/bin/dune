@@ -1,0 +1,6 @@
+; compiler-libs.toplevel is bytecode-only, so the Engine must be bytecode
+; (the ADR-0003 constraint, made concrete).
+(executable
+ (name engine)
+ (modes byte)
+ (libraries compiler-libs.toplevel dynlink))

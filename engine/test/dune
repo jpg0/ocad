@@ -1,0 +1,3 @@
+(test
+ (name dsl_test)
+ (libraries openvcad))
