@@ -355,7 +355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
         // TextLabel derives the up vector. Tuned by eye against the view.
         let xLabel = (reading: SCNVector3(1, 0, 0), normal: SCNVector3(0, 0, 1))
         let yLabel = (reading: SCNVector3(0, 1, 0), normal: SCNVector3(0, 0, 1))
-        let zLabel = (reading: SCNVector3(0, -1, 0), normal: SCNVector3(1, 0, 0))
+        let zLabel = (reading: SCNVector3(0, 1, 0), normal: SCNVector3(1, 0, 0))
         for tick in plan.ticks where tick.large {
             let text = String(Int(tick.offset))
             let o = tick.offset
