@@ -359,12 +359,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, SC
             let o = tick.offset
             axesNode.addChildNode(TextLabel.node(
                 text, reading: xAxis, normal: front, at: SCNVector3(o, 0, gap), size: numberSize, color: .white))
-            // Y numbers: rotated -90 deg about Z then -90 deg about X, i.e.
-            // reading +X, up +Y, facing +Z.
+            // Y numbers: spun +90 deg about Y, in place.
             axesNode.addChildNode(TextLabel.node(
-                text, reading: xAxis, normal: zAxis, at: SCNVector3(0, o, gap), size: numberSize, color: .white))
+                text, reading: SCNVector3(0, 0, -1), normal: SCNVector3(1, 0, 0),
+                at: SCNVector3(0, o, gap), size: numberSize, color: .white))
+            // Z numbers: spun +90 deg about Z, in place.
             axesNode.addChildNode(TextLabel.node(
-                text, reading: zAxis, normal: front, at: SCNVector3(-gap, 0, o), size: numberSize, color: .white))
+                text, reading: zAxis, normal: SCNVector3(1, 0, 0),
+                at: SCNVector3(-gap, 0, o), size: numberSize, color: .white))
         }
     }
 
