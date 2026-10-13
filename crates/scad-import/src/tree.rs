@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use kernel_host::geometry::{Op, Request, Tessellation, Tree};
+use kernel_host::geometry::{OffsetJoin, Op, Request, Tessellation, Tree};
 
 use crate::shape::Shape;
 
@@ -188,6 +188,7 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
                 child,
                 delta: clean(*delta),
                 segments: *segments,
+                join: OffsetJoin::Sharp,
             }
         }
         Shape::RotateExtrude {

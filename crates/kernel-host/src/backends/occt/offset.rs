@@ -2,11 +2,13 @@ use anyhow::{bail, Result};
 use opencascade_sys as ffi;
 
 use super::{clone_shape, Shape};
+use crate::geometry::OffsetJoin;
 
 pub(crate) fn offset_2d(
     shape: &ffi::topo_ds::TopoDS_Shape,
     delta: f64,
     _segments: u32,
+    join: OffsetJoin,
 ) -> Result<Shape> {
     if !delta.is_finite() {
         bail!("offset() needs a finite delta");
@@ -14,7 +16,12 @@ pub(crate) fn offset_2d(
     if delta == 0.0 {
         return Ok(clone_shape(shape));
     }
-    let join = ffi::geom_abs::GeomAbs_JoinType::GeomAbs_Intersection;
+    let join = match join {
+        OffsetJoin::Sharp => ffi::geom_abs::GeomAbs_JoinType::GeomAbs_Intersection,
+        OffsetJoin::Round | OffsetJoin::Chamfer => bail!(
+            "the OCCT backend implements only the sharp (mitered) offset join, not {join:?}"
+        ),
+    };
     let mut maker = match first_face(shape) {
         Some(face) => ffi::b_rep_offset_api::BRepOffsetAPI_MakeOffset_face_new(&face, join),
         None => match wires(shape).into_iter().next() {

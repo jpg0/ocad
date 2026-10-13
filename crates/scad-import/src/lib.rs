@@ -7,6 +7,7 @@ pub mod eval;
 mod lexer;
 mod libraries;
 pub mod parser;
+mod polyhedron;
 pub mod shape;
 pub mod tree;
 pub mod value;

@@ -52,9 +52,11 @@ fn offset_delta_is_an_offset_inside_a_linear_extrude() {
                     child: inner,
                     delta,
                     segments,
+                    join,
                 } => {
                     assert_eq!(*delta, 1.0);
                     assert_eq!(*segments, 0, "an unset $fn stays analytic");
+                    assert_eq!(*join, kernel_host::geometry::OffsetJoin::Sharp);
                     assert!(matches!(t.nodes.get(inner), Some(Op::Square { .. })));
                 }
                 other => panic!("expected an Offset, got {other:?}"),

@@ -29,6 +29,7 @@ fn is_builtin_module(name: &str) -> bool {
             | "difference"
             | "intersection"
             | "linear_extrude"
+            | "polyhedron"
             | "color"
             | "render"
             | "group"
@@ -109,6 +110,7 @@ pub(crate) fn call_module(
         "rotate_extrude" => rotate_extrude(ev, args, children, pos, env),
         "projection" => projection(ev, args, children, pos, env),
         "resize" => resize(ev, args, children, pos, env),
+        "polyhedron" => crate::polyhedron::polyhedron(args, pos),
 
         "color" => Ok(children_union(ev, children, env)?),
         "render" => Ok(children_union(ev, children, env)?),
@@ -982,7 +984,6 @@ fn fold_numbers(args: &EArgs, min: bool, pos: Pos, name: &str) -> Result<f64, Di
 pub(crate) fn unsupported_module(name: &str, pos: Pos) -> Diag {
     let reason = match name {
         "text" => "it has no Geometry-tree op yet",
-        "polyhedron" => "a general polyhedron has no Geometry-tree op",
         "minkowski" => "`minkowski` is a set operation the Geometry tree does not carry",
         "surface" | "import" | "import_stl" | "import_dxf" | "import_off" | "import_obj" => {
             "file imports read external data, which cannot be content-addressed (ADR-0005)"

@@ -1,7 +1,7 @@
 #![cfg(feature = "occt")]
 
 use kernel_host::backends::Backend;
-use kernel_host::geometry::{Mesh, Op, Tessellation, Tree};
+use kernel_host::geometry::{Mesh, OffsetJoin, Op, Tessellation, Tree};
 use std::collections::BTreeMap;
 
 fn realize(tree: &Tree) -> kernel_host::kernel::Evaluation {
@@ -48,6 +48,7 @@ fn offset_square(delta: f64) -> Tree {
                 child: 1,
                 delta,
                 segments: 0,
+                join: OffsetJoin::Sharp,
             },
         ),
     ]);

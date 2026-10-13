@@ -96,6 +96,8 @@ pub enum Op {
         child: NodeId,
         delta: f64,
         segments: u32,
+        #[serde(default)]
+        join: OffsetJoin,
     },
     Resize {
         child: NodeId,
@@ -118,6 +120,24 @@ pub enum Op {
         child: NodeId,
         matrix: [f64; 12],
     },
+    Sweep {
+        profile: Vec<[f64; 2]>,
+        spine: Vec<[f64; 3]>,
+        closed: bool,
+        caps: bool,
+    },
+    Polyhedron {
+        points: Vec<[f64; 3]>,
+        faces: Vec<Vec<u32>>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OffsetJoin {
+    Round,
+    #[default]
+    Sharp,
+    Chamfer,
 }
 
 #[cfg(feature = "vcad")]
@@ -204,7 +224,9 @@ impl Op {
             | Op::Projection { .. }
             | Op::Hull { .. }
             | Op::EdgeBlend { .. }
-            | Op::Affine { .. } => return None,
+            | Op::Affine { .. }
+            | Op::Sweep { .. }
+            | Op::Polyhedron { .. } => return None,
         };
         Some(op)
     }

@@ -1,5 +1,8 @@
 mod attachments;
+mod offset_sweep;
 mod partitions;
+mod path_sweep;
+mod rounding_masks;
 mod shapes2d;
 mod shapes3d;
 mod transforms;
@@ -43,6 +46,12 @@ pub(crate) fn is_bosl2(name: &str) -> bool {
             | "bottom_half"
             | "grid_copies"
             | "yflip_copy"
+            | "path_sweep"
+            | "offset_sweep"
+            | "offset_stroke"
+            | "diff"
+            | "edge_mask"
+            | "rounding_edge_mask"
     )
 }
 
@@ -67,6 +76,11 @@ pub(crate) fn call_module(
         "top_half" | "bottom_half" | "grid_copies" | "yflip_copy" => {
             partitions::call(ev, name, args, children, pos, env)
         }
+        "path_sweep" => path_sweep::call(ev, name, args, children, pos, env),
+        "offset_sweep" | "offset_stroke" => offset_sweep::call(ev, name, args, children, pos, env),
+        "diff" | "edge_mask" | "rounding_edge_mask" => {
+            rounding_masks::call(ev, name, args, children, pos, env)
+        }
         _ => Err(crate::builtins::unsupported_module(name, pos)),
     }
 }
@@ -87,6 +101,7 @@ pub(crate) fn is_bosl2_function(name: &str) -> bool {
             | "back"
             | "zmove"
             | "sphere"
+            | "os_circle"
     )
 }
 
@@ -104,6 +119,7 @@ pub(crate) fn call_function(
         "left" | "right" | "up" | "down" | "fwd" | "back" | "zmove" => {
             transforms::call_function(name, args, pos)
         }
+        "os_circle" => offset_sweep::call_function(ev, name, args, pos, env),
         "sphere" => Err(Diag::eval(
             pos,
             "`sphere()` as a BOSL2 function returns a VNF, a 3D mesh value (a point list plus \

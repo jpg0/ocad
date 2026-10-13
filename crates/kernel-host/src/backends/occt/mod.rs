@@ -10,10 +10,12 @@ mod edge_blend;
 mod extrude;
 mod hull;
 mod offset;
+mod polyhedron;
 mod projection;
 mod resize;
 mod revolve;
 mod sketch;
+mod sweep;
 
 pub(crate) type Shape = cxx::UniquePtr<ffi::topo_ds::TopoDS_Shape>;
 
@@ -110,9 +112,10 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             child,
             delta,
             segments,
+            join,
         } => {
             let inner = eval(tree, *child, memo)?;
-            offset::offset_2d(&inner, *delta, *segments)?
+            offset::offset_2d(&inner, *delta, *segments, *join)?
         }
         Op::Resize { child, size, auto } => {
             let inner = eval(tree, *child, memo)?;
@@ -138,6 +141,13 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             let inner = eval(tree, *child, memo)?;
             affine::affine(&inner, *matrix)?
         }
+        Op::Sweep {
+            profile,
+            spine,
+            closed,
+            caps,
+        } => sweep::sweep(profile, spine, *closed, *caps)?,
+        Op::Polyhedron { points, faces } => polyhedron::polyhedron(points, faces)?,
     };
     memo.insert(id, clone_shape(&shape));
     Ok(shape)
