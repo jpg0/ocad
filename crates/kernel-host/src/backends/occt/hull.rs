@@ -275,12 +275,10 @@ fn build_solid(points: &[[f64; 3]], triangles: &[[usize; 3]]) -> Result<Shape> {
     let mut shell = ffi::topo_ds::TopoDS_Shell_new();
     topods.MakeShell(shell.pin_mut());
     let mut shell_shape = ffi::topo_ds::TopoDS_Shell_as_shape(shell);
+    let mut edges: HashMap<(usize, usize), cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>> =
+        HashMap::new();
     for triangle in triangles {
-        let face = triangle_face(
-            points[triangle[0]],
-            points[triangle[1]],
-            points[triangle[2]],
-        )?;
+        let face = triangle_face(points, *triangle, &mut edges)?;
         topods.Add(shell_shape.pin_mut(), &face);
     }
     let mut solid = ffi::b_rep_builder_api::BRepBuilderAPI_MakeSolid_new(
@@ -292,16 +290,15 @@ fn build_solid(points: &[[f64; 3]], triangles: &[[usize; 3]]) -> Result<Shape> {
     Ok(clone_shape(solid.pin_mut().Shape()))
 }
 
-fn triangle_face(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Result<Shape> {
+fn triangle_face(
+    points: &[[f64; 3]],
+    triangle: [usize; 3],
+    edges: &mut HashMap<(usize, usize), cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>>,
+) -> Result<Shape> {
     let mut wire = ffi::b_rep_builder_api::BRepBuilderAPI_MakeWire_new();
-    for (from, to) in [(a, b), (b, c), (c, a)] {
-        let start = ffi::gp::new_point(from[0], from[1], from[2]);
-        let end = ffi::gp::new_point(to[0], to[1], to[2]);
-        let mut edge = ffi::b_rep_builder_api::BRepBuilderAPI_MakeEdge_gp_Pnt_gp_Pnt(&start, &end);
-        if !edge.IsDone() {
-            bail!("OCCT could not build a hull triangle edge");
-        }
-        wire.pin_mut().add_edge(edge.pin_mut().Edge());
+    for (from, to) in triangle_edges(triangle) {
+        wire.pin_mut()
+            .add_edge(shared_edge(points, from, to, edges)?);
     }
     if !wire.IsDone() {
         bail!("OCCT could not build a hull triangle wire");
@@ -314,8 +311,33 @@ fn triangle_face(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Result<Shape> {
     Ok(clone_shape(face.pin_mut().Shape()))
 }
 
+fn shared_edge<'a>(
+    points: &[[f64; 3]],
+    from: usize,
+    to: usize,
+    edges: &'a mut HashMap<(usize, usize), cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>>,
+) -> Result<&'a ffi::topo_ds::TopoDS_Edge> {
+    let key = (from.min(to), from.max(to));
+    if let std::collections::hash_map::Entry::Vacant(slot) = edges.entry(key) {
+        let start = point(points[key.0]);
+        let end = point(points[key.1]);
+        let mut edge = ffi::b_rep_builder_api::BRepBuilderAPI_MakeEdge_gp_Pnt_gp_Pnt(&start, &end);
+        if !edge.IsDone() {
+            bail!("OCCT could not build a hull triangle edge");
+        }
+        slot.insert(ffi::topo_ds::TopoDS_Edge_to_owned(edge.pin_mut().Edge()));
+    }
+    Ok(&edges[&key])
+}
+
+fn point(at: [f64; 3]) -> cxx::UniquePtr<ffi::gp::gp_Pnt> {
+    ffi::gp::new_point(at[0], at[1], at[2])
+}
+
 fn triangle_edges(face: [usize; 3]) -> [(usize, usize); 3] {
-    [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])]
+    let edges = [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])];
+    let start = edges.iter().position(|(from, to)| from < to).unwrap_or(0);
+    [edges[start], edges[(start + 1) % 3], edges[(start + 2) % 3]]
 }
 
 fn triangle_normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {

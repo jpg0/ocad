@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use crate::geometry::{Mesh, NodeId, Op, Tessellation, Tree};
 use crate::kernel::{Evaluation, Fidelity, Kernel};
 
-mod extrude;
 mod affine;
 mod edge_blend;
+mod extrude;
 mod hull;
 mod offset;
 mod projection;
@@ -150,6 +150,16 @@ enum Bool {
     Intersection,
 }
 
+impl Bool {
+    fn name(self) -> &'static str {
+        match self {
+            Bool::Union => "union",
+            Bool::Difference => "difference",
+            Bool::Intersection => "intersection",
+        }
+    }
+}
+
 fn boolean(
     tree: &Tree,
     left: NodeId,
@@ -159,30 +169,45 @@ fn boolean(
 ) -> Result<Shape> {
     let a = eval(tree, left, memo)?;
     let b = eval(tree, right, memo)?;
+    let name = op.name();
     let shape = match op {
         Bool::Union => {
             let mut fused = ffi::b_rep_algo_api::BRepAlgoAPI_Fuse_new(&a, &b);
             if !fused.IsDone() {
-                bail!("OCCT union failed");
+                bail!("OCCT {name} of nodes {left} and {right} failed");
             }
             clone_shape(fused.pin_mut().Shape())
         }
         Bool::Difference => {
             let mut cut = ffi::b_rep_algo_api::BRepAlgoAPI_Cut_new(&a, &b);
             if !cut.IsDone() {
-                bail!("OCCT difference failed");
+                bail!("OCCT {name} of nodes {left} and {right} failed");
             }
             clone_shape(cut.pin_mut().Shape())
         }
         Bool::Intersection => {
             let mut common = ffi::b_rep_algo_api::BRepAlgoAPI_Common_new(&a, &b);
             if !common.IsDone() {
-                bail!("OCCT intersection failed");
+                bail!("OCCT {name} of nodes {left} and {right} failed");
             }
             clone_shape(common.pin_mut().Shape())
         }
     };
+    if face_count(&shape) == 0 {
+        bail!("OCCT {name} of nodes {left} and {right} produced an empty shape with no faces");
+    }
     Ok(shape)
+}
+
+fn face_count(shape: &ffi::topo_ds::TopoDS_Shape) -> usize {
+    let mut explorer =
+        ffi::top_exp::TopExp_Explorer_new(shape, ffi::top_abs::TopAbs_ShapeEnum::TopAbs_FACE);
+    let mut faces = 0;
+    while explorer.More() {
+        faces += 1;
+        explorer.pin_mut().Next();
+    }
+    faces
 }
 
 fn cube(size: [f64; 3]) -> Shape {
@@ -326,10 +351,7 @@ pub(crate) fn bounding_box(shape: &ffi::topo_ds::TopoDS_Shape) -> Option<([f64; 
     }
     let min = ffi::bnd::Bnd_Box_CornerMin(&bbox);
     let max = ffi::bnd::Bnd_Box_CornerMax(&bbox);
-    Some((
-        [min.X(), min.Y(), min.Z()],
-        [max.X(), max.Y(), max.Z()],
-    ))
+    Some(([min.X(), min.Y(), min.Z()], [max.X(), max.Y(), max.Z()]))
 }
 
 pub(crate) fn sample_points(shape: &ffi::topo_ds::TopoDS_Shape) -> Result<Vec<[f64; 3]>> {
