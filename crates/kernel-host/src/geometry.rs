@@ -109,6 +109,11 @@ pub enum Op {
     Hull {
         child: NodeId,
     },
+    EdgeBlend {
+        child: NodeId,
+        radius: f64,
+        chamfer: bool,
+    },
 }
 
 #[cfg(feature = "vcad")]
@@ -193,7 +198,8 @@ impl Op {
             | Op::Offset { .. }
             | Op::Resize { .. }
             | Op::Projection { .. }
-            | Op::Hull { .. } => return None,
+            | Op::Hull { .. }
+            | Op::EdgeBlend { .. } => return None,
         };
         Some(op)
     }

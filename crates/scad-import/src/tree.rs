@@ -16,6 +16,10 @@ fn clean3(v: [f64; 3]) -> [f64; 3] {
     [clean(v[0]), clean(v[1]), clean(v[2])]
 }
 
+fn clean2(v: [f64; 2]) -> [f64; 2] {
+    [clean(v[0]), clean(v[1])]
+}
+
 struct Builder {
     ids: HashMap<String, u64>,
     nodes: BTreeMap<u64, Op>,
@@ -127,6 +131,35 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
                 child,
                 plane_origin: clean3(*origin),
                 plane_normal: clean3(*normal),
+            }
+        }
+        Shape::Square { size, center } => Op::Square {
+            size: clean2(*size),
+            center: *center,
+        },
+        Shape::Circle { radius, segments } => Op::Circle {
+            radius: clean(*radius),
+            segments: *segments,
+        },
+        Shape::Polygon(points) => Op::Polygon {
+            points: points.iter().map(|p| clean2(*p)).collect(),
+        },
+        Shape::LinearExtrude {
+            child,
+            height,
+            center,
+            twist,
+            scale,
+            slices,
+        } => {
+            let child = go(b, child);
+            Op::LinearExtrude {
+                child,
+                height: clean(*height),
+                center: *center,
+                twist: clean(*twist),
+                scale: clean(*scale),
+                slices: *slices,
             }
         }
     };

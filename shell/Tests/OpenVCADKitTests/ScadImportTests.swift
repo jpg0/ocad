@@ -87,12 +87,30 @@ final class ScadImportTests: XCTestCase {
 
     func testUnsupportedConstructSurfacesAnAlert() throws {
         let importer = try makeImporter()
-        let file = try write("linear_extrude(1) square(5);", named: "unsupported.scad")
+        let file = try write("text(\"hi\");", named: "unsupported.scad")
         defer { try? FileManager.default.removeItem(at: file) }
 
         XCTAssertThrowsError(try importer.toModel(scadFile: file)) { error in
-            XCTAssertTrue("\(error)".contains("linear_extrude"), "got: \(error)")
+            XCTAssertTrue("\(error)".contains("text"), "got: \(error)")
         }
+    }
+
+    func testRendersTwoDimensionalScadWithOpenCascade() throws {
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        let available = try XCTUnwrap(pipeline.kernelBackends())
+        try XCTSkipUnless(
+            available.backends.contains("occt"),
+            "kernel-host is not built with the occt backend")
+
+        pipeline.kernelBackend = "occt"
+        let render = try pipeline.render(
+            source: "linear_extrude(height = 5) square([10, 10]);", language: .openscad,
+            tessellationDeg: 5)
+        XCTAssertEqual(render.backend, "occt")
+        XCTAssertFalse(render.mesh.triangles.isEmpty)
+        XCTAssertEqual(render.mesh.volume, 500.0, accuracy: 2.0)
     }
 
     func testDirectRenderSurfacesAnImportDiagnostic() throws {
@@ -100,12 +118,12 @@ final class ScadImportTests: XCTestCase {
         defer { pipeline.close() }
 
         XCTAssertThrowsError(
-            try pipeline.render(source: "linear_extrude(1) square(5);", language: .openscad)
+            try pipeline.render(source: "text(\"hi\");", language: .openscad)
         ) { error in
             guard case OpenVCADError.openSCAD(let message) = error else {
                 return XCTFail("expected an OpenSCAD diagnostic, got \(error)")
             }
-            XCTAssertTrue(message.contains("linear_extrude"), "got: \(message)")
+            XCTAssertTrue(message.contains("text"), "got: \(message)")
         }
     }
 

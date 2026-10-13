@@ -4,7 +4,7 @@ use opencascade_sys as ffi;
 use super::{clone_shape, Shape};
 
 pub(crate) fn square(size: [f64; 2], center: bool) -> Result<Shape> {
-    if !(size[0] > 0.0) || !(size[1] > 0.0) {
+    if !size[0].is_finite() || !size[1].is_finite() || size[0] <= 0.0 || size[1] <= 0.0 {
         bail!("square() needs positive sizes");
     }
     let (w, d) = (size[0], size[1]);
@@ -22,7 +22,7 @@ pub(crate) fn square(size: [f64; 2], center: bool) -> Result<Shape> {
 }
 
 pub(crate) fn circle(radius: f64, segments: u32) -> Result<Shape> {
-    if !(radius > 0.0) {
+    if !radius.is_finite() || radius <= 0.0 {
         bail!("circle() needs a positive radius");
     }
     if segments >= 3 {

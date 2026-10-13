@@ -161,8 +161,8 @@ fn subset_mirrors_vcad_ir_vocabulary() {
         size: [1.0, 1.0],
         center: false,
     };
-    assert!(matches!(square.to_csg_op(), None));
-    assert!(matches!(Op::Hull { child: 1 }.to_csg_op(), None));
+    assert!(square.to_csg_op().is_none());
+    assert!(Op::Hull { child: 1 }.to_csg_op().is_none());
 }
 
 fn max_radius_at(mesh: &Mesh, z: f64) -> f64 {

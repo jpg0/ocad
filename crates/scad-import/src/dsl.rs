@@ -113,6 +113,14 @@ fn emit(s: &Shape, out: &mut String) {
             emit(child, out);
             out.push(')');
         }
+        Shape::Square { .. }
+        | Shape::Circle { .. }
+        | Shape::Polygon(_)
+        | Shape::LinearExtrude { .. } => {
+            out.push_str(
+                "(failwith \"the Modelling DSL cannot express 2D shapes or extrusion; export this document as a Geometry tree instead\")",
+            );
+        }
     }
 }
 

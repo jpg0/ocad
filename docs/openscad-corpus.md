@@ -121,3 +121,48 @@ are `use`/`include` targets, which block a Model regardless of its own construct
 | `bend.scad` | 1 |  |
 | `nurbs.scad` | 1 | BOSL2 NURBS — needs spline construction |
 | `gopro_mounts_mooncactus.scad` | 1 |  |
+
+## Implementation plan
+
+Each feature is one OpenCascade backend module under
+`crates/kernel-host/src/backends/occt/`, with its own integration test, so the
+work is file-disjoint and runs concurrently. The 2D representation
+(`Square`, `Circle`, `Polygon`) and `LinearExtrude` are landed first, because
+every other 2D feature consumes or produces a planar face.
+
+| feature | where | status |
+|---|---|---|
+| `square` / `circle` / `polygon` | `occt/sketch.rs` | done |
+| `linear_extrude` | `occt/extrude.rs` | done |
+| `rotate_extrude` | `occt/revolve.rs` | in progress |
+| `offset` (2D) | `occt/offset.rs` | in progress |
+| `hull` | `occt/hull.rs` | in progress |
+| `resize` | `occt/resize.rs` | in progress |
+| `projection(cut=true)` | `occt/projection.rs` | in progress |
+| importer: `square`/`circle`/`polygon`/`linear_extrude` | `crates/scad-import` | in progress |
+
+Out of reach with the current FFI bindings, and left as loud refusals: `text`
+(no `Font_BRepFont` bridge), `surface` (no surface-fitting builder),
+`minkowski` (no OCCT equivalent, and not an offset), `projection(cut=false)`
+(silhouette needs hidden-line removal), and every Model that pulls in BOSL2 or
+Round-Anything.
+
+### `offset` join semantics (follow-up)
+
+`Op::Offset` currently carries only `delta`, which is OpenSCAD's **sharp
+(mitered)** offset. But the corpus mostly writes the positional form
+`offset(1)` / `offset(-1)` / `offset(THICKNESS)`, which OpenSCAD reads as
+`offset(r = …)` — the **round** form. Counts across the corpus:
+
+| form | calls | join |
+|---|---|---|
+| `offset(1)`, `offset(-1)`, `offset(THICKNESS)`, `offset($THICKNESS)` … | ~45 | `r` → round |
+| `offset(delta = …)` | 11 | `delta` → sharp (mitered) |
+| `offset(chamfer = …)` | 0 | chamfer |
+
+So the tree needs a join kind (`Round` / `Sharp` / `Chamfer`) on `Op::Offset`,
+and the backend must pick `GeomAbs_Arc` for round and `GeomAbs_Intersection` for
+sharp. The backend module already takes a join internally; only the `Op` field
+and the importer mapping are missing. The current tests pin the sharp case
+(area 196 on a 10×10 square grown by 2); the round case is
+196 − (4 − π)·2² = 192.53.

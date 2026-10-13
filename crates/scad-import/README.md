@@ -46,15 +46,18 @@ primitive is therefore emitted with an explicit `~anchor`
 (`~anchor:(dir [bottom; left; front])` for a cube, `~anchor:bottom` for a
 cylinder/cone) so the DSL evaluates to the same solid.
 
-`$fn`/`$fa`/`$fs` are ignored: ADR-0009 defers true faceting, so lowering them to
-`segments` would change the mesh but not the solid — a round hole pretending to
-be a hexagon.
+`$fa`/`$fs` are ignored. `$fn` on a `circle()` lowers to the tree's `segments`
+(the Kernel then builds a true polygon rather than the analytic circle); unset
+stays `0`, the analytic circle. `$fn` elsewhere is still ignored, because ADR-0009
+defers true faceting for the curved 3D primitives.
 
 ## Supported subset
 
 | area | supported |
 |---|---|
 | primitives | `cube`, `sphere`, `cylinder` (incl. `r1`/`r2` cones), `center=`, `r`/`d`/`r1`/`r2`/`d1`/`d2` |
+| 2D | `square` (scalar or `[w, d]`, `center=`), `circle` (`r`/`d`, `$fn` → `segments`), `polygon` (a single `points` outline, in order) |
+| extrusion | `linear_extrude` (`height=`, `center=`, `twist=`, `scale=`, `slices=`) over a 2D child |
 | transforms | `translate`, `rotate` (Euler and axis-angle), `scale`, `mirror`, shear-free `multmatrix` |
 | booleans | `union`, `difference`, `intersection`, `intersection_for` |
 | modifiers | `*` (disable), `%` (background), `#` (highlight), `!` (root) |
@@ -62,12 +65,15 @@ be a hexagon.
 | functions | `abs sign floor ceil round sqrt exp ln log sin cos tan asin acos atan atan2 pow min max norm cross len concat str chr ord`, `is_*`, `version` |
 | pass-through | `color`, `render`, `group` (geometry kept, attributes dropped), `echo`, `assert` |
 
-Everything else — 2D (`square`, `circle`, `polygon`, `text`), extrusion
-(`linear_extrude`, `rotate_extrude`, `projection`, `offset`), `hull`,
-`minkowski`, `polyhedron`, `resize`, `surface`, `import*` — is **refused by
-name** with a source position, because none has a Geometry-tree op (ADR-0005).
-That is deliberate: a silent drop is the bug ADR-0005's fidelity reporting
-exists to catch.
+Everything else — `text`, `polygon(paths=…)`, `rotate_extrude`, `projection`,
+`offset`, `hull`, `minkowski`, `polyhedron`, `resize`, `surface`, `import*` — is
+**refused by name** with a source position, because none has a Geometry-tree op
+(ADR-0005). That is deliberate: a silent drop is the bug ADR-0005's fidelity
+reporting exists to catch.
+
+The Modelling DSL has no 2D or extrusion vocabulary, so a model that contains 2D
+geometry is not printable as a Model; `--to ml` emits a `failwith` for that
+subtree rather than an approximation. The Geometry tree is the faithful output.
 
 ## Divergences from OpenSCAD worth knowing
 

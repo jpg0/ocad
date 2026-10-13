@@ -18,6 +18,9 @@ pub(crate) fn call_module(
         "cube" => prim_cube(args, pos),
         "sphere" => prim_sphere(args, pos),
         "cylinder" => prim_cylinder(args, pos),
+        "square" => prim_square(args, pos),
+        "circle" => prim_circle(args, pos, env),
+        "polygon" => prim_polygon(args, pos),
 
         "translate" => {
             let by = vec3(args, "v", 0, false, pos, "translate()")?;
@@ -40,6 +43,8 @@ pub(crate) fn call_module(
         "union" => Ok(children_union(ev, children, env)?),
         "difference" => difference(ev, children, pos, env),
         "intersection" => intersection(ev, children, pos, env),
+
+        "linear_extrude" => linear_extrude(ev, args, children, pos, env),
 
         "color" => Ok(children_union(ev, children, env)?),
         "render" => Ok(children_union(ev, children, env)?),
@@ -304,6 +309,120 @@ fn prim_cylinder(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
 }
 
 
+fn prim_square(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+    let size = args
+        .named("size")
+        .or_else(|| args.pos(0))
+        .ok_or_else(|| Diag::eval(pos, "square() needs a size"))?
+        .as_vec2(true)
+        .map_err(|e| Diag::eval(pos, format!("square(): {e}")))?;
+    let center = args
+        .named("center")
+        .map(Value::truthy)
+        .unwrap_or_else(|| args.pos(1).map(Value::truthy).unwrap_or(false));
+    Ok(Some(Shape::Square { size, center }))
+}
+
+fn prim_circle(args: &EArgs, pos: Pos, env: &crate::value::Env) -> Result<Option<Shape>, Diag> {
+    let radius = args
+        .named("r")
+        .and_then(Value::as_num)
+        .or_else(|| args.named("d").and_then(Value::as_num).map(|d| d / 2.0))
+        .or_else(|| args.pos(0).and_then(Value::as_num))
+        .ok_or_else(|| Diag::eval(pos, "circle() needs `r` or `d`"))?;
+    if radius <= 0.0 {
+        return Err(Diag::eval(pos, "circle() needs a positive radius"));
+    }
+    Ok(Some(Shape::Circle {
+        radius,
+        segments: circle_segments(args, env),
+    }))
+}
+
+fn circle_segments(args: &EArgs, env: &crate::value::Env) -> u32 {
+    let raw = args
+        .named("$fn")
+        .and_then(Value::as_num)
+        .or_else(|| env.get("$fn").and_then(|v| v.as_num()))
+        .unwrap_or(0.0);
+    if raw.is_finite() && raw >= 3.0 {
+        raw.round() as u32
+    } else {
+        0
+    }
+}
+
+fn prim_polygon(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+    if args.named("paths").is_some() {
+        return Err(Diag::eval(
+            pos,
+            "polygon() `paths=` (several outlines or holes) is not supported; \
+the OpenSCAD importer lowers a single outline, given by `points` in order",
+        ));
+    }
+    let points = args
+        .named("points")
+        .or_else(|| args.pos(0))
+        .ok_or_else(|| Diag::eval(pos, "polygon() needs `points`"))?
+        .as_list()
+        .ok_or_else(|| Diag::eval(pos, "polygon(): `points` must be a list of [x, y] pairs"))?;
+    let mut out = Vec::with_capacity(points.len());
+    for (i, point) in points.iter().enumerate() {
+        out.push(
+            point
+                .as_vec2(false)
+                .map_err(|e| Diag::eval(pos, format!("polygon(): point {i}: {e}")))?,
+        );
+    }
+    Ok(Some(Shape::Polygon(out)))
+}
+
+fn linear_extrude(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    let height = args
+        .num("height", 0)
+        .ok_or_else(|| Diag::eval(pos, "linear_extrude() needs a height"))?;
+    let center = args
+        .named("center")
+        .map(Value::truthy)
+        .unwrap_or_else(|| args.pos(1).map(Value::truthy).unwrap_or(false));
+    let twist = match args.get("twist", 3) {
+        None => 0.0,
+        Some(v) => v.as_num().ok_or_else(|| {
+            Diag::eval(pos, "linear_extrude(): `twist` must be a number of degrees")
+        })?,
+    };
+    let scale = match args.get("scale", 5) {
+        None => 1.0,
+        Some(v) => v.as_num().ok_or_else(|| {
+            Diag::eval(
+                pos,
+                "linear_extrude(): `scale` must be a number (a 2-vector is not supported)",
+            )
+        })?,
+    };
+    let slices = args
+        .num("slices", 4)
+        .unwrap_or(0.0)
+        .clamp(0.0, u32::MAX as f64) as u32;
+    let child = children_union(ev, children, env)?
+        .ok_or_else(|| Diag::eval(pos, "linear_extrude() needs a 2D child"))?;
+    Ok(Some(Shape::LinearExtrude {
+        child: Box::new(child),
+        height,
+        center,
+        twist,
+        scale,
+        slices,
+    }))
+}
+
+
 fn rotate(
     ev: &mut Evaluator,
     args: &EArgs,
@@ -512,8 +631,7 @@ fn fold_numbers(args: &EArgs, min: bool, pos: Pos, name: &str) -> Result<f64, Di
 
 fn unsupported_module(name: &str, pos: Pos) -> Diag {
     let reason = match name {
-        "linear_extrude" | "rotate_extrude" | "projection" | "polygon" | "square" | "circle"
-        | "text" | "offset" => "2D geometry and extrusion have no Geometry-tree op",
+        "rotate_extrude" | "projection" | "text" | "offset" => "it has no Geometry-tree op yet",
         "polyhedron" => "a general polyhedron has no Geometry-tree op",
         "hull" | "minkowski" => {
             "`hull`/`minkowski` are set operations the Geometry tree does not carry"

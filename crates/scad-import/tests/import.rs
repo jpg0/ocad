@@ -1,9 +1,18 @@
+use kernel_host::geometry::Op;
 use scad_import::{dsl, import, tree, Diag, Phase};
 
 fn shape(src: &str) -> scad_import::Shape {
     import(src, ".")
         .unwrap_or_else(|e| panic!("import {src:?} failed: {e}"))
         .shape
+}
+
+fn root_op(src: &str) -> Op {
+    let t = tree::to_tree(&shape(src));
+    t.nodes
+        .get(&t.root)
+        .cloned()
+        .unwrap_or_else(|| panic!("{src:?} produced no root op"))
 }
 
 fn json(src: &str) -> String {
@@ -153,6 +162,137 @@ fn intersection_and_union() {
 }
 
 #[test]
+fn square_maps_to_the_square_op() {
+    match root_op("square([10,20]);") {
+        Op::Square { size, center } => {
+            assert_eq!(size, [10.0, 20.0]);
+            assert!(!center);
+        }
+        other => panic!("expected a Square, got {other:?}"),
+    }
+    match root_op("square(5);") {
+        Op::Square { size, center } => {
+            assert_eq!(size, [5.0, 5.0]);
+            assert!(!center);
+        }
+        other => panic!("expected a Square, got {other:?}"),
+    }
+}
+
+#[test]
+fn square_center_fills_the_op_field() {
+    match root_op("square(5, center=true);") {
+        Op::Square { size, center } => {
+            assert_eq!(size, [5.0, 5.0]);
+            assert!(center);
+        }
+        other => panic!("expected a Square, got {other:?}"),
+    }
+    assert_eq!(
+        json("square([1,2], true);"),
+        json("square([1,2], center=true);")
+    );
+}
+
+#[test]
+fn circle_radius_and_fn_segments() {
+    match root_op("circle(r=5);") {
+        Op::Circle { radius, segments } => {
+            assert_eq!(radius, 5.0);
+            assert_eq!(segments, 0, "an unset $fn stays analytic");
+        }
+        other => panic!("expected a Circle, got {other:?}"),
+    }
+    match root_op("circle(r=5, $fn=8);") {
+        Op::Circle { radius, segments } => {
+            assert_eq!(radius, 5.0);
+            assert_eq!(segments, 8);
+        }
+        other => panic!("expected a Circle, got {other:?}"),
+    }
+    match root_op("circle(d=10);") {
+        Op::Circle { radius, .. } => assert_eq!(radius, 5.0),
+        other => panic!("expected a Circle, got {other:?}"),
+    }
+    match root_op("$fn = 6; circle(r=1);") {
+        Op::Circle { segments, .. } => assert_eq!(segments, 6),
+        other => panic!("expected a Circle, got {other:?}"),
+    }
+}
+
+#[test]
+fn polygon_keeps_points_in_order() {
+    match root_op("polygon(points=[[0,0],[10,0],[10,10]]);") {
+        Op::Polygon { points } => {
+            assert_eq!(points, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]);
+        }
+        other => panic!("expected a Polygon, got {other:?}"),
+    }
+    assert_eq!(
+        json("polygon([[0,0],[1,0],[0,1]]);"),
+        json("polygon(points=[[0,0],[1,0],[0,1]]);")
+    );
+}
+
+#[test]
+fn polygon_paths_is_refused_not_ignored() {
+    let d = diag("polygon(points=[[0,0],[1,0],[1,1]], paths=[[0,1,2]]);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("paths"), "{}", d.message);
+}
+
+#[test]
+fn linear_extrude_wraps_a_2d_child() {
+    let t = tree::to_tree(&shape("linear_extrude(height=5) square([10,10]);"));
+    let root = t.nodes.get(&t.root).cloned().expect("a root op");
+    match root {
+        Op::LinearExtrude {
+            child,
+            height,
+            center,
+            twist,
+            scale,
+            slices,
+        } => {
+            assert_eq!(height, 5.0);
+            assert!(!center);
+            assert_eq!(twist, 0.0);
+            assert_eq!(scale, 1.0);
+            assert_eq!(slices, 0);
+            match t.nodes.get(&child).expect("the child op") {
+                Op::Square { size, .. } => assert_eq!(*size, [10.0, 10.0]),
+                other => panic!("expected a Square child, got {other:?}"),
+            }
+        }
+        other => panic!("expected a LinearExtrude, got {other:?}"),
+    }
+}
+
+#[test]
+fn linear_extrude_passes_twist_scale_slices_through() {
+    let j =
+        json("linear_extrude(height=3, center=true, twist=90, scale=0.5, slices=12) circle(r=2);");
+    assert!(j.contains(r#""type":"LinearExtrude""#), "{j}");
+    assert!(j.contains(r#""height":3.0"#), "{j}");
+    assert!(j.contains(r#""center":true"#), "{j}");
+    assert!(j.contains(r#""twist":90.0"#), "{j}");
+    assert!(j.contains(r#""scale":0.5"#), "{j}");
+    assert!(j.contains(r#""slices":12"#), "{j}");
+}
+
+#[test]
+fn transforms_carry_2d_geometry() {
+    let t = tree::to_tree(&shape("translate([1,2,0]) square(2);"));
+    match t.nodes.get(&t.root).cloned().expect("a root op") {
+        Op::Translate { child, offset } => {
+            assert_eq!(offset, [1.0, 2.0, 0.0]);
+            assert!(matches!(t.nodes.get(&child), Some(Op::Square { .. })));
+        }
+        other => panic!("expected a Translate, got {other:?}"),
+    }
+}
+
+#[test]
 fn variables_arithmetic_and_ternary() {
     let j = json("x = 3; y = x * 2; cube([x, y, x > 2 ? 1 : 5]);");
     assert!(j.contains(r#""size":[3.0,6.0,1.0]"#));
@@ -264,10 +404,17 @@ fn indexing_with_negative_and_slice() {
 
 #[test]
 fn unsupported_construct_is_named() {
-    let d = diag("linear_extrude(1) square(1);");
+    let d = diag("text(\"x\");");
     assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("linear_extrude"), "{}", d.message);
+    assert!(d.message.contains("text"), "{}", d.message);
     assert_eq!(d.pos.line, 1);
+}
+
+#[test]
+fn minkowski_is_still_refused() {
+    let d = diag("minkowski() { cube(1); cube(1); }");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("minkowski"), "{}", d.message);
 }
 
 #[test]

@@ -6,6 +6,7 @@ use crate::geometry::{Mesh, NodeId, Op, Tessellation, Tree};
 use crate::kernel::{Evaluation, Fidelity, Kernel};
 
 mod extrude;
+mod edge_blend;
 mod hull;
 mod offset;
 mod projection;
@@ -123,6 +124,14 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
         Op::Hull { child } => {
             let inner = eval(tree, *child, memo)?;
             hull::hull(&inner)?
+        }
+        Op::EdgeBlend {
+            child,
+            radius,
+            chamfer,
+        } => {
+            let inner = eval(tree, *child, memo)?;
+            edge_blend::edge_blend(&inner, *radius, *chamfer)?
         }
     };
     memo.insert(id, clone_shape(&shape));
@@ -316,6 +325,11 @@ pub(crate) fn bounding_box(shape: &ffi::topo_ds::TopoDS_Shape) -> Option<([f64; 
         [min.X(), min.Y(), min.Z()],
         [max.X(), max.Y(), max.Z()],
     ))
+}
+
+pub(crate) fn sample_points(shape: &ffi::topo_ds::TopoDS_Shape) -> Result<Vec<[f64; 3]>> {
+    let mesh = mesh_shape(shape, 5.0)?;
+    Ok(mesh.vertices)
 }
 
 fn mesh_shape(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> Result<Mesh> {

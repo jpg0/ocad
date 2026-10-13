@@ -26,6 +26,23 @@ pub enum Shape {
         normal: [f64; 3],
         child: Box<Shape>,
     },
+    Square {
+        size: [f64; 2],
+        center: bool,
+    },
+    Circle {
+        radius: f64,
+        segments: u32,
+    },
+    Polygon(Vec<[f64; 2]>),
+    LinearExtrude {
+        child: Box<Shape>,
+        height: f64,
+        center: bool,
+        twist: f64,
+        scale: f64,
+        slices: u32,
+    },
 }
 
 impl Shape {

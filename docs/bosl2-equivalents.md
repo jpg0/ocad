@@ -1,0 +1,96 @@
+# BOSL2 equivalents
+
+Status: analysis of the BOSL2 surface the corpus actually uses, and the plan for
+native equivalents. `docs/openscad-corpus.md` covers the Kernel ops; this covers
+the library.
+
+## How BOSL2 is used here
+
+37 Models `include <BOSL2/std.scad>`, but they call only **66 distinct BOSL2
+symbols** out of the library's 1428. And the usage is not evenly spread: two
+features dominate.
+
+| what | calls | note |
+|---|---|---|
+| `anchor=` | 124 | BOSL2's anchoring on shapes and transforms |
+| `rounding=` | 81 | rounded `cuboid` |
+| directional transforms (`up`/`down`/`left`/`right`/`fwd`/`back`/`xrot`/…) | ~170 | trivial to lower |
+| `cuboid` | 97 | the main 3D constructor |
+| `cyl`, `tube`, `rect`, `ring`, `wedge`, `pie_slice`, `ellipse` | ~100 | BOSL2 shape constructors |
+| `attach`/`align`/`position` | ~28 | attachment |
+| `path_sweep`/`offset_sweep`/`offset_stroke` | 19 | sweeps |
+| `edge_mask`/`rounding_edge_mask`/`diff` | 20 | rounding masks |
+
+Crucially, many of the 66 are **overrides of OpenSCAD built-ins** —
+`translate`, `rotate`, `union`, `difference`, `intersection`, `cube`, `circle`,
+`square`, `cylinder`, `sphere`, `hull`, `offset`, `scale`, `multmatrix`. BOSL2
+redefines them to accept `anchor=`/`spin=`/`orient=`/`rounding=`/`edges=` and to
+return an "attachable". Our importer already handles those names with plain
+OpenSCAD semantics, so a BOSL2 call with `anchor=` would currently be **silently
+ignored** — exactly the failure ADR-0006 exists to prevent. Any compatibility
+layer must therefore either honour those arguments or refuse them by name.
+
+## What is worth implementing
+
+Grouped so each becomes one module with one owner.
+
+### 1. Directional transforms — trivial, high volume
+
+`up`, `down`, `left`, `right`, `fwd`, `back` (each a one-axis `translate`),
+`xrot`, `yrot`, `zrot` (one-axis `rotate`), `rot` (Euler / `from`–`to`),
+`zmove`, `zscale`, `skew` (`gp_GTrsf`, already available), `multmatrix` (exists).
+All lower to existing tree ops. ~170 call sites.
+
+### 2. BOSL2 2D shapes — importer only
+
+`rect` (`square` + anchors), `ring` (annulus), `ellipse`, `arc`,
+`round_corners` (path rounding — pure 2D maths), `os_circle` (a rounding helper).
+All build on `Op::Polygon`/`Op::Circle` and the 2D ops already landed.
+
+### 3. BOSL2 3D shapes — mostly importer only
+
+- `tube(h, od=, id=)` = `difference(cylinder(od/2), cylinder(id/2))` — no new op.
+- `wedge` = a triangular prism = `polygon` + `linear_extrude` — no new op.
+- `pie_slice` = a 2D pie + extrude — no new op.
+- `cyl(r=, h=, chamfer=, rounding=)` = cylinder ± chamfer/fillet.
+- `cuboid([x,y,z], rounding=, chamfer=, edges=)` = box with filleted or
+  chamfered edges. **Needs one new tree op** (an edge blend with a radius),
+  implemented with `BRepFilletAPI` which is already bridged.
+
+### 4. Attachments — the highest-value item
+
+`anchor=`, `spin=`, `orient=` on shapes and transforms, plus `attach`, `align`,
+`position`. The Modelling DSL already models exactly this (ADR-0006/0008: anchors
+compile to transforms and never reach the Kernel). The importer needs the same
+treatment: track a shape's axis-aligned bounds and lower an anchor to a
+`translate` plus, for `orient`, a `rotate`. This is also what stops the silent
+argument-dropping described above, since a BOSL2-only named argument then has to
+be either honoured or refused.
+
+### 5. Partitions and distributors — importer only
+
+`top_half`/`bottom_half` (intersect with a half-space box), `grid_copies`
+(replicate a child at grid positions), `yflip_copy` (mirror a copy).
+
+### 6. Sweeps — needs one new tree op
+
+`path_sweep(spine, profile)` = sweep a profile along a polyline/arc spine;
+`offset_sweep`/`offset_stroke` build on 2D offset. `BRepOffsetAPI_MakePipeShell`
+is bridged, so `path_sweep` is feasible as one op; the offset variants are a
+follow-on.
+
+## Out of reach with these bindings
+
+`vnf_polyhedron`/`vnf_bend` (mesh algebra), `metaballs`/`mb_sphere` (implicit
+surfaces), `trapezoidal_threaded_rod` and the rest of `threading.scad`
+(helical thread sweeps), `text3d` (no font bridge), `beziers`/`nurbs`
+constructions, and `isosurface`. These should refuse loudly by name, never be
+approximated.
+
+## Plan
+
+The work is mostly in `crates/scad-import`, so it gets the same treatment as the
+Kernel ops: a `bosl2` module with one file per group, dispatched from the
+importer's module table, each group owned by one agent with its own tests. Only
+groups 3 (`cuboid` rounding) and 6 (`path_sweep`) need Kernel work, and each is a
+single new `Op` plus its OCCT implementation.

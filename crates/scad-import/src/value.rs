@@ -117,6 +117,27 @@ impl Value {
         }
     }
 
+    pub fn as_vec2(&self, allow_scalar: bool) -> Result<[f64; 2], String> {
+        match self {
+            Value::List(items) if items.len() == 2 => {
+                let mut out = [0.0; 2];
+                for (i, it) in items.iter().enumerate() {
+                    out[i] = it
+                        .as_num()
+                        .ok_or_else(|| format!("vector component {i} is not a number"))?;
+                }
+                Ok(out)
+            }
+            Value::Num(n) if allow_scalar => Ok([*n, *n]),
+            Value::Bool(_) if allow_scalar => {
+                let n = self.as_num().unwrap();
+                Ok([n, n])
+            }
+            Value::List(items) => Err(format!("expected a 2-vector, got {} elements", items.len())),
+            other => Err(format!("expected a 2-vector, got {}", other.type_name())),
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Value::Undef => "undef",
