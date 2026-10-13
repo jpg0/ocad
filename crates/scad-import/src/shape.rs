@@ -43,6 +43,11 @@ pub enum Shape {
         scale: f64,
         slices: u32,
     },
+    EdgeBlend {
+        child: Box<Shape>,
+        radius: f64,
+        chamfer: bool,
+    },
 }
 
 impl Shape {

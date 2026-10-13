@@ -1,4 +1,5 @@
 pub mod ast;
+mod bosl2;
 mod builtins;
 pub mod diag;
 pub mod dsl;

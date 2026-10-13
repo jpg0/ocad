@@ -1,0 +1,1105 @@
+use std::f64::consts::PI;
+
+use crate::ast::{Pos, Stmt};
+use crate::diag::Diag;
+use crate::eval::{EArgs, Evaluator};
+use crate::shape::{self, Shape};
+use crate::value::{Env, Value};
+
+const EPSILON: f64 = 1e-9;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Method {
+    Circle,
+    Chamfer,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Measure {
+    Radius,
+    Cut,
+    Joint,
+    Width,
+}
+
+#[derive(Clone, Copy)]
+struct Rounding {
+    method: Method,
+    measure: Measure,
+    name: &'static str,
+}
+
+struct Segs {
+    sides: f64,
+    fa: f64,
+    fs: f64,
+}
+
+impl Segs {
+    fn of(&self, r: f64) -> f64 {
+        if self.sides > 0.0 {
+            if self.sides > 3.0 {
+                self.sides
+            } else {
+                3.0
+            }
+        } else {
+            let radius = if r.is_finite() { r.abs() } else { 0.0 };
+            (360.0 / self.fa)
+                .min(radius * 2.0 * PI / self.fs)
+                .max(5.0)
+                .ceil()
+        }
+    }
+}
+
+pub(crate) fn call(
+    ev: &mut Evaluator,
+    name: &str,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
+    match name {
+        "rect" => rect(ev, args, children, pos, env),
+        "ring" => ring(ev, args, children, pos, env),
+        "ellipse" => ellipse(ev, args, children, pos, env),
+        "round_corners" => round_corners(ev, args, children, pos, env),
+        "arc" => Err(Diag::eval(
+            pos,
+            "`arc()` produces a path of points for sweep spines and strokes, not a filled 2D shape, \
+so the Geometry tree has no op for it; give its points to `polygon()` explicitly",
+        )),
+        "os_circle" => Err(Diag::eval(
+            pos,
+            "`os_circle()` only describes an offset-sweep profile inside BOSL2's rounding constructs, \
+so it has no meaning as a standalone 2D shape",
+        )),
+        other => Err(Diag::eval(
+            pos,
+            format!("`{other}()` is a BOSL2 construct the importer does not implement yet"),
+        )),
+    }
+}
+
+fn rect(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
+    known_args(
+        args,
+        pos,
+        "rect()",
+        &[
+            "size",
+            "center",
+            "anchor",
+            "spin",
+            "rounding",
+            "chamfer",
+            "atype",
+            "corner_flip",
+        ],
+    )?;
+    if args.positional.len() > 7 {
+        return Err(Diag::eval(
+            pos,
+            "rect() takes at most 7 positional arguments, in BOSL2's order \
+`size, rounding, atype, chamfer, anchor, spin, corner_flip`",
+        ));
+    }
+    let size = match pick(args, "size", 0) {
+        Some(v) => v
+            .as_vec2(true)
+            .map_err(|e| Diag::eval(pos, format!("rect(): `size` {e}")))?,
+        None => [1.0, 1.0],
+    };
+    if size[0] <= 0.0 || size[1] <= 0.0 {
+        return Err(Diag::eval(
+            pos,
+            "rect(): `size` must be positive in both directions; BOSL2's empty rectangle \
+has no Geometry-tree op",
+        ));
+    }
+    refuse_rounding(pick(args, "rounding", 1), pos, "rounding")?;
+    refuse_rounding(pick(args, "chamfer", 3), pos, "chamfer")?;
+    if flag(args, "corner_flip", 6) {
+        return Err(Diag::eval(
+            pos,
+            "rect(): `corner_flip` only redirects rounding and chamfer spikes, which the importer \
+does not build",
+        ));
+    }
+    if let Some(v) = pick(args, "atype", 2) {
+        match v.as_str() {
+            Some("box") | Some("perim") => {}
+            other => {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
+                        "rect(): `atype` must be \"box\" or \"perim\", got {}",
+                        other.unwrap_or(v.type_name())
+                    ),
+                ))
+            }
+        }
+    }
+    let center = args.named("center").map(Value::truthy).unwrap_or(true);
+    let anchor = anchor2(pick(args, "anchor", 4), pos, "rect()")?;
+    if !center && anchor != [0.0, 0.0] {
+        return Err(Diag::eval(
+            pos,
+            "rect(): `center=false` already places the rectangle between the origin and `size`, \
+so it cannot also be anchored",
+        ));
+    }
+    let spin = spin(args, pos, "rect()", 5)?;
+    let mut s = Shape::Square { size, center };
+    if let Some(c) = children_union(ev, children, env)? {
+        s = s.union(c);
+    }
+    if center {
+        s = s.translate([-anchor[0] * size[0] / 2.0, -anchor[1] * size[1] / 2.0, 0.0]);
+    }
+    Ok(Some(s.rotate([0.0, 0.0, spin])))
+}
+
+fn ring(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
+    known_args(
+        args,
+        pos,
+        "ring()",
+        &[
+            "n",
+            "ring_width",
+            "r",
+            "r1",
+            "r2",
+            "angle",
+            "d",
+            "d1",
+            "d2",
+            "cp",
+            "points",
+            "corner",
+            "width",
+            "thickness",
+            "start",
+            "long",
+            "full",
+            "cw",
+            "ccw",
+            "anchor",
+            "spin",
+            "id",
+            "od",
+        ],
+    )?;
+    if args.positional.len() > 9 {
+        return Err(Diag::eval(
+            pos,
+            "ring() takes `n`, `ring_width`, `r`, `r1`, `r2`, `angle`, `d`, `d1` and `d2` \
+positionally, and nothing beyond them",
+        ));
+    }
+    refuse_named(
+        args,
+        pos,
+        &[
+            (
+                "angle",
+                "ring(): `angle` makes a partial ring, which is an open path rather than a filled shape",
+            ),
+            (
+                "cp",
+                "ring(): `cp` offsets the ring, which needs an explicit `translate()` in the Geometry tree",
+            ),
+            (
+                "points",
+                "ring(): `points` sizes the ring through given points, which the importer cannot resolve",
+            ),
+            (
+                "corner",
+                "ring(): `corner` fits the ring into a corner, which the importer cannot resolve",
+            ),
+            (
+                "width",
+                "ring(): `width` and `thickness` describe the ring from an arc, which the importer does not build",
+            ),
+            (
+                "thickness",
+                "ring(): `width` and `thickness` describe the ring from an arc, which the importer does not build",
+            ),
+            (
+                "start",
+                "ring(): `start` needs `angle`, which the importer does not build",
+            ),
+        ],
+    )?;
+    for name in ["long", "cw", "ccw"] {
+        if args.named(name).map(Value::truthy).unwrap_or(false) {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "ring(): `{name}` picks the direction a partial ring sweeps; the importer builds \
+only a full ring"
+                ),
+            ));
+        }
+    }
+    if let Some(v) = args.named("full") {
+        if !v.truthy() {
+            return Err(Diag::eval(
+                pos,
+                "ring(): `full=false` makes a partial ring, an open path rather than a filled shape",
+            ));
+        }
+    }
+    let n = match pick(args, "n", 0) {
+        Some(v) => Some(number(v, pos, "ring()", "n")?),
+        None => None,
+    };
+    let ring_width = match pick(args, "ring_width", 1) {
+        Some(v) => Some(number(v, pos, "ring()", "ring_width")?),
+        None => None,
+    };
+    let r = radius_arg(
+        args,
+        pos,
+        "ring()",
+        &RadiusSpec {
+            radius: "r",
+            radius_idx: 2,
+            diameter: "d",
+            diameter_idx: 6,
+            alias: None,
+        },
+    )?;
+    let r1 = radius_arg(
+        args,
+        pos,
+        "ring()",
+        &RadiusSpec {
+            radius: "r1",
+            radius_idx: 3,
+            diameter: "d1",
+            diameter_idx: 7,
+            alias: Some("id"),
+        },
+    )?;
+    let r2 = radius_arg(
+        args,
+        pos,
+        "ring()",
+        &RadiusSpec {
+            radius: "r2",
+            radius_idx: 4,
+            diameter: "d2",
+            diameter_idx: 8,
+            alias: Some("od"),
+        },
+    )?;
+    let (inner, outer) = match (r1, r2) {
+        (None, None) => {
+            let Some(r) = r else {
+                return Err(Diag::eval(
+                    pos,
+                    "ring() needs either both `r1`/`d1` and `r2`/`d2`, or `r`/`d` with `ring_width`",
+                ));
+            };
+            let Some(width) = ring_width else {
+                return Err(Diag::eval(
+                    pos,
+                    "ring(): `r`/`d` defines only one edge of the ring; give `ring_width` too",
+                ));
+            };
+            (r.min(r + width), r.max(r + width))
+        }
+        (Some(a), Some(b)) => {
+            if r.is_some() || ring_width.is_some() {
+                return Err(Diag::eval(
+                    pos,
+                    "ring(): `r1`/`r2` already fix both edges of the ring, so `r`, `d` and \
+`ring_width` cannot be given with them",
+                ));
+            }
+            (a.min(b), a.max(b))
+        }
+        _ => {
+            return Err(Diag::eval(
+                pos,
+                "ring(): `r1`/`d1` and `r2`/`d2` come as a pair",
+            ))
+        }
+    };
+    if inner <= 0.0 {
+        return Err(Diag::eval(pos, "ring(): the inner radius must be positive"));
+    }
+    if inner >= outer {
+        return Err(Diag::eval(
+            pos,
+            "ring(): the inner and outer radii are equal, so the ring has no width",
+        ));
+    }
+    let anchor = anchor2(args.named("anchor"), pos, "ring()")?;
+    if anchor != [0.0, 0.0] {
+        return Err(Diag::eval(
+            pos,
+            "ring(): a full ring is built around the origin, so `anchor` can only be [0,0] \
+(the BOSL2 default); wrap the ring in `translate()` otherwise",
+        ));
+    }
+    let spin = spin(args, pos, "ring()", 20)?;
+    let segments = circle_segments(args, env, n);
+    let mut s = Shape::Circle {
+        radius: outer,
+        segments,
+    }
+    .difference(Shape::Circle {
+        radius: inner,
+        segments,
+    });
+    if let Some(c) = children_union(ev, children, env)? {
+        s = s.union(c);
+    }
+    Ok(Some(s.rotate([0.0, 0.0, spin])))
+}
+
+fn ellipse(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
+    known_args(
+        args,
+        pos,
+        "ellipse()",
+        &[
+            "r", "d", "rx", "ry", "realign", "circum", "uniform", "anchor", "spin",
+        ],
+    )?;
+    if args.positional.len() > 7 {
+        return Err(Diag::eval(
+            pos,
+            "ellipse() takes at most 7 positional arguments, in BOSL2's order \
+`r, d, realign, circum, uniform, anchor, spin`",
+        ));
+    }
+    let r = pick(args, "r", 0);
+    let d = pick(args, "d", 1);
+    if r.is_some() && d.is_some() {
+        return Err(Diag::eval(pos, "ellipse(): give `r` or `d`, not both"));
+    }
+    let aliased = args.named("rx").is_some() || args.named("ry").is_some();
+    if aliased && (r.is_some() || d.is_some()) {
+        return Err(Diag::eval(
+            pos,
+            "ellipse(): give `r`/`d` or `rx`/`ry`, not both",
+        ));
+    }
+    let radii = if let Some(v) = r {
+        vector2(v, pos, "ellipse()", "r")?
+    } else if let Some(v) = d {
+        let half = vector2(v, pos, "ellipse()", "d")?;
+        [half[0] / 2.0, half[1] / 2.0]
+    } else {
+        match (args.named("rx"), args.named("ry")) {
+            (Some(x), Some(y)) => [
+                number(x, pos, "ellipse()", "rx")?,
+                number(y, pos, "ellipse()", "ry")?,
+            ],
+            (None, None) => [1.0, 1.0],
+            _ => {
+                return Err(Diag::eval(
+                    pos,
+                    "ellipse(): give both `rx` and `ry`, or one `r` (a number or [rx,ry])",
+                ))
+            }
+        }
+    };
+    if radii[0] <= 0.0 || radii[1] <= 0.0 {
+        return Err(Diag::eval(pos, "ellipse(): both radii must be positive"));
+    }
+    if flag(args, "uniform", 4) {
+        return Err(Diag::eval(
+            pos,
+            "ellipse(): `uniform` re-spaces the sampled points until every side is the same length, \
+which the importer does not do",
+        ));
+    }
+    let sides = segs_of(args, env).of(radii[0].max(radii[1]));
+    let sc = if flag(args, "circum", 3) {
+        1.0 / (180.0 / sides).to_radians().cos()
+    } else {
+        1.0
+    };
+    let rx = radii[0] * sc;
+    let ry = radii[1] * sc;
+    let offset = if flag(args, "realign", 2) {
+        180.0 / sides
+    } else {
+        0.0
+    };
+    let points: Vec<[f64; 2]> = (0..sides as u32)
+        .map(|i| {
+            let a = (360.0 - offset - f64::from(i) * 360.0 / sides).to_radians();
+            [rx * a.cos(), ry * a.sin()]
+        })
+        .collect();
+    let anchor = anchor2(pick(args, "anchor", 5), pos, "ellipse()")?;
+    let spin = spin(args, pos, "ellipse()", 6)?;
+    let mut s = Shape::Polygon(points);
+    if let Some(c) = children_union(ev, children, env)? {
+        s = s.union(c);
+    }
+    s = s.translate([-anchor[0] * rx, -anchor[1] * ry, 0.0]);
+    Ok(Some(s.rotate([0.0, 0.0, spin])))
+}
+
+fn round_corners(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
+    known_args(
+        args,
+        pos,
+        "round_corners()",
+        &[
+            "points", "path", "method", "radius", "r", "cut", "joint", "width", "k", "closed",
+            "verbose",
+        ],
+    )?;
+    if args.positional.len() > 10 {
+        return Err(Diag::eval(
+            pos,
+            "round_corners() takes at most 10 positional arguments, in BOSL2's order \
+`path, method, radius, r, cut, joint, width, k, closed, verbose`",
+        ));
+    }
+    let path = args
+        .named("points")
+        .or_else(|| args.named("path"))
+        .or_else(|| args.pos(0))
+        .ok_or_else(|| Diag::eval(pos, "round_corners() needs `points`, a path of [x,y] pairs"))?;
+    let points = path2(path, pos, "round_corners()")?;
+    let method = match pick(args, "method", 1) {
+        None => Method::Circle,
+        Some(v) => match v.as_str() {
+            Some("circle") => Method::Circle,
+            Some("chamfer") => Method::Chamfer,
+            Some("smooth") => {
+                return Err(Diag::eval(
+                    pos,
+                    "round_corners(): `method=\"smooth\"` builds Bézier corners, which the importer \
+does not implement",
+                ))
+            }
+            other => {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
+                        "round_corners(): `method` must be \"circle\", \"chamfer\" or \"smooth\", got {}",
+                        other.unwrap_or(v.type_name())
+                    ),
+                ))
+            }
+        },
+    };
+    if args.named("k").is_some() {
+        return Err(Diag::eval(
+            pos,
+            "round_corners(): `k` only tunes `method=\"smooth\"`, which the importer does not implement",
+        ));
+    }
+    let mut chosen: Option<(Rounding, &Value)> = None;
+    for (name, idx, measure) in [
+        ("radius", 2, Measure::Radius),
+        ("r", 3, Measure::Radius),
+        ("cut", 4, Measure::Cut),
+        ("joint", 5, Measure::Joint),
+        ("width", 6, Measure::Width),
+    ] {
+        if let Some(v) = pick(args, name, idx) {
+            if chosen.is_some() {
+                return Err(Diag::eval(
+                    pos,
+                    "round_corners(): give exactly one of `radius`, `cut`, `joint` and `width`",
+                ));
+            }
+            chosen = Some((
+                Rounding {
+                    method,
+                    measure,
+                    name,
+                },
+                v,
+            ));
+        }
+    }
+    let Some((rounding, size)) = chosen else {
+        return Err(Diag::eval(
+            pos,
+            "round_corners(): give one of `radius`, `cut`, `joint` or `width` to size the corners",
+        ));
+    };
+    if rounding.measure == Measure::Radius && method == Method::Chamfer {
+        return Err(Diag::eval(
+            pos,
+            "round_corners(): `radius` only sizes `method=\"circle\"` corners; use `cut`, `joint` or \
+`width` for a chamfer",
+        ));
+    }
+    if rounding.measure == Measure::Width && method == Method::Circle {
+        return Err(Diag::eval(
+            pos,
+            "round_corners(): `width` only sizes `method=\"chamfer\"` corners; use `radius`, `cut` or \
+`joint` for a circular rounding",
+        ));
+    }
+    let closed = pick(args, "closed", 8).map(Value::truthy).unwrap_or(true);
+    let verbose = flag(args, "verbose", 9);
+    let (rounded, factors) =
+        rounded_path(&points, rounding, size, closed, &segs_of(args, env), pos)?;
+    if verbose {
+        ev.warn(format!(
+            "{pos}: round_corners(): roundover scale factors {factors:?}"
+        ));
+    }
+    let mut s = Shape::Polygon(rounded);
+    if let Some(c) = children_union(ev, children, env)? {
+        s = s.union(c);
+    }
+    Ok(Some(s))
+}
+
+fn rounded_path(
+    points: &[[f64; 2]],
+    rounding: Rounding,
+    size: &Value,
+    closed: bool,
+    segs: &Segs,
+    pos: Pos,
+) -> Result<(Vec<[f64; 2]>, Vec<f64>), Diag> {
+    let l = points.len();
+    if l < 3 {
+        return Err(Diag::eval(
+            pos,
+            format!("round_corners(): a path with {l} points has no corners to round"),
+        ));
+    }
+    let parm = round_sizes(size, l, closed, pos)?;
+    let mut dk = vec![(0.0, 0.0); l];
+    for i in 0..l {
+        if (!closed && (i == 0 || i == l - 1)) || parm[i] == 0.0 {
+            continue;
+        }
+        let prev = points[wrap(i as isize - 1, l)];
+        let corner = points[i];
+        let next = points[wrap(i as isize + 1, l)];
+        if approx2(prev, corner) || approx2(corner, next) {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "round_corners(): the point at index {i} is repeated, so a nonzero rounding there \
+has no direction"
+                ),
+            ));
+        }
+        let half = angle_at(prev, corner, next) / 2.0;
+        if half < EPSILON {
+            return Err(Diag::eval(
+                pos,
+                format!("round_corners(): the path turns back on itself at index {i}"),
+            ));
+        }
+        dk[i] = corner_dk(parm[i], half, rounding, pos)?;
+    }
+    let lengths: Vec<f64> = (0..=l)
+        .map(|i| {
+            norm2(sub2(
+                points[wrap(i as isize, l)],
+                points[wrap(i as isize - 1, l)],
+            ))
+        })
+        .collect();
+    let mut factors = Vec::new();
+    for i in 0..l {
+        if !closed && (i == 0 || i == l - 1) {
+            continue;
+        }
+        let before = dk[wrap(i as isize - 1, l)].0 + dk[i].0;
+        let after = dk[i].0 + dk[wrap(i as isize + 1, l)].0;
+        factors.push(ratio(lengths[i], before).min(ratio(lengths[i + 1], after)));
+    }
+    if let Some(bad) = factors.iter().find(|f| **f < 1.0) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "round_corners(): the roundovers are too big for the path; one corner would need a \
+scale factor of {bad}"
+            ),
+        ));
+    }
+    let mut out = Vec::new();
+    for (i, point) in points.iter().enumerate() {
+        if dk[i].0 == 0.0 {
+            out.push(*point);
+            continue;
+        }
+        let corner = corner_points(
+            points[wrap(i as isize - 1, l)],
+            *point,
+            points[wrap(i as isize + 1, l)],
+            dk[i],
+            rounding,
+            segs,
+            pos,
+        )?;
+        out.extend(corner);
+    }
+    let out = dedup(out);
+    if out.len() < 3 {
+        return Err(Diag::eval(
+            pos,
+            "round_corners(): the rounded path has fewer than 3 points",
+        ));
+    }
+    Ok((out, factors))
+}
+
+fn round_sizes(size: &Value, l: usize, closed: bool, pos: Pos) -> Result<Vec<f64>, Diag> {
+    let items = match size {
+        Value::List(items) => (**items).clone(),
+        other => {
+            let n = number(other, pos, "round_corners()", "radius")?;
+            return checked_sizes(vec![n; l], pos);
+        }
+    };
+    let mut out = Vec::with_capacity(l);
+    for item in &items {
+        out.push(number(item, pos, "round_corners()", "radius")?);
+    }
+    if out.len() == l {
+        return checked_sizes(out, pos);
+    }
+    if !closed && out.len() + 2 == l {
+        out.insert(0, 0.0);
+        out.push(0.0);
+        return checked_sizes(out, pos);
+    }
+    Err(Diag::eval(
+        pos,
+        format!(
+            "round_corners(): the rounding size has {} entries, but the path has {l} points",
+            out.len()
+        ),
+    ))
+}
+
+fn checked_sizes(sizes: Vec<f64>, pos: Pos) -> Result<Vec<f64>, Diag> {
+    if let Some(bad) = sizes.iter().find(|s| **s < 0.0) {
+        return Err(Diag::eval(
+            pos,
+            format!("round_corners(): the rounding size {bad} is negative"),
+        ));
+    }
+    Ok(sizes)
+}
+
+fn corner_dk(parm: f64, half: f64, rounding: Rounding, pos: Pos) -> Result<(f64, f64), Diag> {
+    let deg = half.to_radians();
+    let (d, r) = match (rounding.method, rounding.measure) {
+        (Method::Circle, Measure::Radius) => (parm / deg.tan(), parm),
+        (Method::Circle, Measure::Cut) => {
+            let radius = parm / (1.0 / deg.sin() - 1.0);
+            (radius / deg.tan(), radius)
+        }
+        (Method::Circle, Measure::Joint) => (parm, parm * deg.tan()),
+        (Method::Chamfer, Measure::Cut) => (parm / deg.cos(), 0.0),
+        (Method::Chamfer, Measure::Joint) => (parm, 0.0),
+        (Method::Chamfer, Measure::Width) => (parm / deg.sin() / 2.0, 0.0),
+        _ => {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "round_corners(): `{}` cannot size a {:?} corner",
+                    rounding.name, rounding.method
+                ),
+            ))
+        }
+    };
+    if !d.is_finite() || !r.is_finite() || d < 0.0 || r < 0.0 {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "round_corners(): `{}={parm}` does not fit a corner that turns {} degrees",
+                rounding.name,
+                2.0 * half
+            ),
+        ));
+    }
+    Ok((d, r))
+}
+
+fn corner_points(
+    prev: [f64; 2],
+    corner: [f64; 2],
+    next: [f64; 2],
+    dk: (f64, f64),
+    rounding: Rounding,
+    segs: &Segs,
+    pos: Pos,
+) -> Result<Vec<[f64; 2]>, Diag> {
+    let (d, r) = dk;
+    let prev_dir = unit2(sub2(prev, corner));
+    let next_dir = unit2(sub2(next, corner));
+    let start = add2(corner, scale2(prev_dir, d));
+    let end = add2(corner, scale2(next_dir, d));
+    if rounding.method == Method::Chamfer {
+        return Ok(vec![start, end]);
+    }
+    let half = angle_at(prev, corner, next) / 2.0;
+    if (half - 90.0).abs() < EPSILON {
+        return Ok(vec![start, end]);
+    }
+    let center = add2(
+        corner,
+        scale2(unit2(add2(prev_dir, next_dir)), r / half.to_radians().sin()),
+    );
+    let n = ((90.0 - half) / 180.0 * segs.of(r)).ceil().max(3.0) as usize;
+    arc_points(center, start, end, n, pos)
+}
+
+fn arc_points(
+    center: [f64; 2],
+    start: [f64; 2],
+    end: [f64; 2],
+    n: usize,
+    pos: Pos,
+) -> Result<Vec<[f64; 2]>, Diag> {
+    let v1 = sub2(start, center);
+    let v2 = sub2(end, center);
+    let r = norm2(v1);
+    let det = v1[0] * v2[1] - v1[1] * v2[0];
+    if r < EPSILON {
+        return Err(Diag::eval(
+            pos,
+            "round_corners(): a corner arc has no radius",
+        ));
+    }
+    if det.abs() < EPSILON {
+        return Err(Diag::eval(
+            pos,
+            "round_corners(): a corner arc has collinear endpoints",
+        ));
+    }
+    let between = angle_between(v1, v2);
+    let sweep = if det > 0.0 { between } else { -between };
+    let sa = v1[1].atan2(v1[0]).to_degrees();
+    let last = (n - 1) as f64;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let theta = (sa + sweep * i as f64 / last).to_radians();
+        out.push([center[0] + r * theta.cos(), center[1] + r * theta.sin()]);
+    }
+    Ok(out)
+}
+
+fn children_union(ev: &mut Evaluator, children: &[Stmt], env: &Env) -> Result<Option<Shape>, Diag> {
+    Ok(shape::union_all(ev.child_shapes(children, env)?))
+}
+
+fn known_args(args: &EArgs, pos: Pos, ctx: &str, allowed: &[&str]) -> Result<(), Diag> {
+    for name in args.named.keys() {
+        if name.starts_with('$') || allowed.contains(&name.as_str()) {
+            continue;
+        }
+        return Err(Diag::eval(
+            pos,
+            format!("{ctx}: `{name}` is not an argument of {ctx}, and the importer refuses arguments it cannot honour"),
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_named(args: &EArgs, pos: Pos, refusals: &[(&str, &str)]) -> Result<(), Diag> {
+    for (name, why) in refusals {
+        if args.named(name).is_some() {
+            return Err(Diag::eval(pos, *why));
+        }
+    }
+    Ok(())
+}
+
+fn refuse_rounding(v: Option<&Value>, pos: Pos, name: &str) -> Result<(), Diag> {
+    let Some(v) = v else {
+        return Ok(());
+    };
+    let zero = match v {
+        Value::List(items) => items
+            .iter()
+            .all(|item| item.as_num().is_some_and(|n| n.abs() < EPSILON)),
+        other => other.as_num().is_some_and(|n| n.abs() < EPSILON),
+    };
+    if zero {
+        Ok(())
+    } else {
+        Err(Diag::eval(
+            pos,
+            format!(
+                "rect(): `{name}` rounds or chamfers the corners, which the importer does not build"
+            ),
+        ))
+    }
+}
+
+fn radius_arg(args: &EArgs, pos: Pos, ctx: &str, spec: &RadiusSpec) -> Result<Option<f64>, Diag> {
+    let radius = pick(args, spec.radius, spec.radius_idx);
+    let diameter = pick(args, spec.diameter, spec.diameter_idx);
+    let alias = spec.alias.and_then(|name| args.named(name));
+    if [radius.is_some(), diameter.is_some(), alias.is_some()]
+        .iter()
+        .filter(|given| **given)
+        .count()
+        > 1
+    {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{ctx}: give only one of `{}`, `{}` and `{}`",
+                spec.radius,
+                spec.diameter,
+                spec.alias.unwrap_or(spec.diameter)
+            ),
+        ));
+    }
+    if let Some(v) = radius {
+        return Ok(Some(number(v, pos, ctx, spec.radius)?));
+    }
+    if let Some(v) = diameter {
+        return Ok(Some(number(v, pos, ctx, spec.diameter)? / 2.0));
+    }
+    if let Some(v) = alias {
+        return Ok(Some(number(v, pos, ctx, spec.alias.unwrap_or("d"))? / 2.0));
+    }
+    Ok(None)
+}
+
+struct RadiusSpec {
+    radius: &'static str,
+    radius_idx: usize,
+    diameter: &'static str,
+    diameter_idx: usize,
+    alias: Option<&'static str>,
+}
+
+fn anchor2(v: Option<&Value>, pos: Pos, ctx: &str) -> Result<[f64; 2], Diag> {
+    let Some(v) = v else {
+        return Ok([0.0, 0.0]);
+    };
+    let items = match v {
+        Value::Undef => {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "{ctx}: `anchor` is undef; BOSL2's anchor names (CENTER, BOTTOM, …) are not defined \
+in this importer, so give a vector such as [0,-1] for BOTTOM"
+                ),
+            ))
+        }
+        Value::List(items) => items,
+        other => {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "{ctx}: `anchor` must be a 2D vector of -1, 0 and 1 components, got {}",
+                    other.type_name()
+                ),
+            ))
+        }
+    };
+    if items.len() < 2 || items.len() > 3 {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{ctx}: `anchor` must be a 2D vector, got {} components",
+                items.len()
+            ),
+        ));
+    }
+    let mut out = [0.0; 2];
+    for (i, item) in items.iter().take(2).enumerate() {
+        let n = number(item, pos, ctx, "anchor")?;
+        if n.abs() >= EPSILON && (n - 1.0).abs() >= EPSILON && (n + 1.0).abs() >= EPSILON {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "{ctx}: `anchor` component {} is {n}; only -1, 0 and 1 are recognised",
+                    i + 1
+                ),
+            ));
+        }
+        out[i] = if n.abs() < EPSILON { 0.0 } else { n.signum() };
+    }
+    if let Some(z) = items.get(2) {
+        let z = number(z, pos, ctx, "anchor")?;
+        if z.abs() >= EPSILON {
+            return Err(Diag::eval(
+                pos,
+                format!("{ctx}: `anchor` is a 2D anchor, but its Z component is {z}"),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn spin(args: &EArgs, pos: Pos, ctx: &str, idx: usize) -> Result<f64, Diag> {
+    match pick(args, "spin", idx) {
+        None => Ok(0.0),
+        Some(v) => number(v, pos, ctx, "spin"),
+    }
+}
+
+fn pick<'a>(args: &'a EArgs, name: &str, idx: usize) -> Option<&'a Value> {
+    args.named(name).or_else(|| args.pos(idx))
+}
+
+fn flag(args: &EArgs, name: &str, idx: usize) -> bool {
+    pick(args, name, idx).map(Value::truthy).unwrap_or(false)
+}
+
+fn number(v: &Value, pos: Pos, ctx: &str, name: &str) -> Result<f64, Diag> {
+    v.as_num().ok_or_else(|| {
+        Diag::eval(
+            pos,
+            format!("{ctx}: `{name}` must be a number, got {}", v.type_name()),
+        )
+    })
+}
+
+fn vector2(v: &Value, pos: Pos, ctx: &str, name: &str) -> Result<[f64; 2], Diag> {
+    v.as_vec2(true)
+        .map_err(|e| Diag::eval(pos, format!("{ctx}: `{name}` {e}")))
+}
+
+fn path2(v: &Value, pos: Pos, ctx: &str) -> Result<Vec<[f64; 2]>, Diag> {
+    let items = v.as_list().ok_or_else(|| {
+        Diag::eval(
+            pos,
+            format!(
+                "{ctx}: the path must be a list of [x,y] pairs, got {}",
+                v.type_name()
+            ),
+        )
+    })?;
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        out.push(
+            item.as_vec2(false)
+                .map_err(|e| Diag::eval(pos, format!("{ctx}: point {i}: {e}")))?,
+        );
+    }
+    Ok(out)
+}
+
+fn segs_of(args: &EArgs, env: &Env) -> Segs {
+    Segs {
+        sides: special(args, env, "$fn", 0.0),
+        fa: special(args, env, "$fa", 12.0),
+        fs: special(args, env, "$fs", 2.0),
+    }
+}
+
+fn special(args: &EArgs, env: &Env, name: &str, dflt: f64) -> f64 {
+    args.named(name)
+        .and_then(Value::as_num)
+        .or_else(|| env.get(name).and_then(|v| v.as_num()))
+        .unwrap_or(dflt)
+}
+
+fn circle_segments(args: &EArgs, env: &Env, n: Option<f64>) -> u32 {
+    let raw = n.unwrap_or_else(|| special(args, env, "$fn", 0.0));
+    if !raw.is_finite() || raw <= 0.0 {
+        return 0;
+    }
+    if raw > 3.0 {
+        raw.round() as u32
+    } else {
+        3
+    }
+}
+
+fn wrap(i: isize, l: usize) -> usize {
+    (((i % l as isize) + l as isize) % l as isize) as usize
+}
+
+fn ratio(length: f64, joints: f64) -> f64 {
+    if joints > 0.0 {
+        length / joints
+    } else {
+        f64::INFINITY
+    }
+}
+
+fn dedup(points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    for point in points {
+        if out.last().is_none_or(|last| !approx2(*last, point)) {
+            out.push(point);
+        }
+    }
+    out
+}
+
+fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn add2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+fn scale2(a: [f64; 2], k: f64) -> [f64; 2] {
+    [a[0] * k, a[1] * k]
+}
+
+fn norm2(a: [f64; 2]) -> f64 {
+    (a[0] * a[0] + a[1] * a[1]).sqrt()
+}
+
+fn unit2(a: [f64; 2]) -> [f64; 2] {
+    let n = norm2(a);
+    if n < EPSILON {
+        a
+    } else {
+        scale2(a, 1.0 / n)
+    }
+}
+
+fn approx2(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() < EPSILON && (a[1] - b[1]).abs() < EPSILON
+}
+
+fn angle_between(u: [f64; 2], v: [f64; 2]) -> f64 {
+    let cosine = (u[0] * v[0] + u[1] * v[1]) / (norm2(u) * norm2(v));
+    cosine.clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+fn angle_at(prev: [f64; 2], corner: [f64; 2], next: [f64; 2]) -> f64 {
+    angle_between(unit2(sub2(prev, corner)), unit2(sub2(next, corner)))
+}

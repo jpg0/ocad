@@ -94,3 +94,38 @@ Kernel ops: a `bosl2` module with one file per group, dispatched from the
 importer's module table, each group owned by one agent with its own tests. Only
 groups 3 (`cuboid` rounding) and 6 (`path_sweep`) need Kernel work, and each is a
 single new `Op` plus its OCCT implementation.
+
+## Status
+
+Implemented (each with its own test suite; `cargo test -p scad-import` is 108
+tests, `cargo test -p kernel-host --features occt-builtin` is 33):
+
+| group | tests | notes |
+|---|---|---|
+| directional/axis transforms | 13 | exact BOSL2 sign conventions; `rot(from,to)`; `cp=` centring |
+| 2D shapes | 14 | `rect`, `ring`, `ellipse`, `round_corners` — point-for-point identical to BOSL2's echoed output |
+| 3D shapes | 24 | `cuboid` (anchored, rounded, chamfered), `cyl`, `tube`, `wedge`, `pie_slice` |
+| partitions/distributors | 14 | `top_half`, `bottom_half`, `grid_copies`, `yflip_copy` |
+| `edge_blend` (Kernel) | 4 | the fillet/chamfer the `cuboid` rounding lowers to |
+| attachments | 9 | see below |
+
+### The silent-argument trap is closed
+
+BOSL2 overrides OpenSCAD built-ins, so before this work a call like
+`cylinder(5, 25, 25, anchor=TOP)` imported **silently mis-positioned**. Built-in
+modules now reject BOSL2-only arguments by name (`anchor`, `spin`, `orient`,
+`atype`, `cp`, `rounding`, `chamfer`, `edges`, `except`, `realign`, `teardrop`,
+`trim`), while genuine OpenSCAD arguments are untouched.
+
+### Refused by design
+
+`attach`, `position` and `align` are refused: every corpus use positions a child
+against an enclosing parent, which BOSL2 resolves from `$parent` state the
+importer does not track, and inventing a parent would be worse than failing.
+Also refused, rather than approximated: `cuboid(edges=…)` and the other
+edge-subset selectors, the chamfer/rounding variants on `cyl`/`tube`, `arc` and
+`os_circle` (paths, which the tree cannot carry), `polygon(paths=)`,
+`grid_copies(stagger=…/inside=…)`, and `skew` (no shear op).
+
+Still to do: `path_sweep`/`offset_sweep` (one more Kernel op), the edge-subset
+selectors, and everything in "Out of reach" above.

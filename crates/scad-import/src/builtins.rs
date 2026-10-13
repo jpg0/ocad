@@ -6,6 +6,62 @@ use crate::eval::{EArgs, Evaluator};
 use crate::shape::{self, matrix_from_axis_angle, Shape};
 use crate::value::Value;
 
+const BOSL2_ONLY_ARGS: &[&str] = &[
+    "anchor", "spin", "orient", "atype", "cp", "rounding", "chamfer", "edges", "except", "realign",
+    "teardrop", "trim",
+];
+
+fn is_builtin_module(name: &str) -> bool {
+    matches!(
+        name,
+        "cube"
+            | "sphere"
+            | "cylinder"
+            | "square"
+            | "circle"
+            | "polygon"
+            | "translate"
+            | "rotate"
+            | "scale"
+            | "mirror"
+            | "multmatrix"
+            | "union"
+            | "difference"
+            | "intersection"
+            | "linear_extrude"
+            | "color"
+            | "render"
+            | "group"
+            | "children"
+    )
+}
+
+fn reject_bosl2_args(name: &str, args: &EArgs, pos: Pos) -> Result<(), Diag> {
+    let mut found: Vec<&str> = args
+        .named
+        .keys()
+        .map(String::as_str)
+        .filter(|arg| BOSL2_ONLY_ARGS.contains(arg))
+        .collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    found.sort_unstable();
+    let list = found
+        .iter()
+        .map(|arg| format!("`{arg}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(Diag::eval(
+        pos,
+        format!(
+            "`{name}()` was given the BOSL2-only named argument(s) {list}; the OpenSCAD importer \
+             does not implement BOSL2's anchored built-ins, so it refuses them instead of silently \
+             ignoring them"
+        ),
+    ))
+}
+
 pub(crate) fn call_module(
     ev: &mut Evaluator,
     name: &str,
@@ -14,6 +70,9 @@ pub(crate) fn call_module(
     pos: Pos,
     env: &crate::value::Env,
 ) -> Result<Option<Shape>, Diag> {
+    if is_builtin_module(name) {
+        reject_bosl2_args(name, args, pos)?;
+    }
     match name {
         "cube" => prim_cube(args, pos),
         "sphere" => prim_sphere(args, pos),
@@ -75,6 +134,9 @@ pub(crate) fn call_module(
             Ok(children_union(ev, children, env)?)
         }
 
+        _ if crate::bosl2::is_bosl2(name) => {
+            crate::bosl2::call_module(ev, name, args, children, pos, env)
+        }
         other => Err(unsupported_module(other, pos)),
     }
 }
@@ -211,7 +273,6 @@ pub(crate) fn call_function(
     })
 }
 
-
 fn prim_cube(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     let size_v = args
         .named("size")
@@ -226,9 +287,10 @@ fn prim_cube(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
             "cube(): non-positive sizes are not supported",
         ));
     }
-    let center = args.named("center").map(Value::truthy).unwrap_or_else(|| {
-        args.pos(1).map(Value::truthy).unwrap_or(false)
-    });
+    let center = args
+        .named("center")
+        .map(Value::truthy)
+        .unwrap_or_else(|| args.pos(1).map(Value::truthy).unwrap_or(false));
     let mut s = Shape::Cube(size);
     if center {
         s = s.translate([-size[0] / 2.0, -size[1] / 2.0, -size[2] / 2.0]);
@@ -307,7 +369,6 @@ fn prim_cylinder(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     }
     Ok(Some(s))
 }
-
 
 fn prim_square(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     let size = args
@@ -421,7 +482,6 @@ fn linear_extrude(
         slices,
     }))
 }
-
 
 fn rotate(
     ev: &mut Evaluator,
@@ -544,7 +604,6 @@ fn is_orthonormal(m: [f64; 9]) -> bool {
         .all(|(a, b)| (a - b).abs() < 1e-6)
 }
 
-
 fn difference(
     ev: &mut Evaluator,
     children: &[Stmt],
@@ -581,7 +640,6 @@ fn children_union(
 ) -> Result<Option<Shape>, Diag> {
     Ok(shape::union_all(ev.child_shapes(children, env)?))
 }
-
 
 fn vec3(
     args: &EArgs,
@@ -629,7 +687,7 @@ fn fold_numbers(args: &EArgs, min: bool, pos: Pos, name: &str) -> Result<f64, Di
     Ok(first)
 }
 
-fn unsupported_module(name: &str, pos: Pos) -> Diag {
+pub(crate) fn unsupported_module(name: &str, pos: Pos) -> Diag {
     let reason = match name {
         "rotate_extrude" | "projection" | "text" | "offset" => "it has no Geometry-tree op yet",
         "polyhedron" => "a general polyhedron has no Geometry-tree op",

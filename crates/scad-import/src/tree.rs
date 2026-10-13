@@ -162,6 +162,18 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
                 slices: *slices,
             }
         }
+        Shape::EdgeBlend {
+            child,
+            radius,
+            chamfer,
+        } => {
+            let child = go(b, child);
+            Op::EdgeBlend {
+                child,
+                radius: clean(*radius),
+                chamfer: *chamfer,
+            }
+        }
     };
     b.intern(op)
 }

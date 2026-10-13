@@ -121,6 +121,11 @@ fn emit(s: &Shape, out: &mut String) {
                 "(failwith \"the Modelling DSL cannot express 2D shapes or extrusion; export this document as a Geometry tree instead\")",
             );
         }
+        Shape::EdgeBlend { .. } => {
+            out.push_str(
+                "(failwith \"the Modelling DSL cannot express edge blends; export this document as a Geometry tree instead\")",
+            );
+        }
     }
 }
 
