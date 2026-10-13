@@ -68,12 +68,54 @@ pub enum Op {
         plane_origin: [f64; 3],
         plane_normal: [f64; 3],
     },
+    Square {
+        size: [f64; 2],
+        center: bool,
+    },
+    Circle {
+        radius: f64,
+        segments: u32,
+    },
+    Polygon {
+        points: Vec<[f64; 2]>,
+    },
+    LinearExtrude {
+        child: NodeId,
+        height: f64,
+        center: bool,
+        twist: f64,
+        scale: f64,
+        slices: u32,
+    },
+    RotateExtrude {
+        child: NodeId,
+        angle: f64,
+        segments: u32,
+    },
+    Offset {
+        child: NodeId,
+        delta: f64,
+        segments: u32,
+    },
+    Resize {
+        child: NodeId,
+        size: [f64; 3],
+        auto: [bool; 3],
+    },
+    Projection {
+        child: NodeId,
+        cut: bool,
+    },
+    Hull {
+        child: NodeId,
+    },
 }
 
+#[cfg(feature = "vcad")]
 impl Op {
-    pub fn to_csg_op(&self) -> vcad_ir::CsgOp {
+    pub fn to_csg_op(&self) -> Option<vcad_ir::CsgOp> {
         use vcad_ir::{CsgOp, Vec3};
-        match self {
+        let op = match self {
             Op::Cube { size } => CsgOp::Cube {
                 size: Vec3::new(size[0], size[1], size[2]),
             },
@@ -143,7 +185,17 @@ impl Op {
                 plane_origin: Vec3::new(plane_origin[0], plane_origin[1], plane_origin[2]),
                 plane_normal: Vec3::new(plane_normal[0], plane_normal[1], plane_normal[2]),
             },
-        }
+            Op::Square { .. }
+            | Op::Circle { .. }
+            | Op::Polygon { .. }
+            | Op::LinearExtrude { .. }
+            | Op::RotateExtrude { .. }
+            | Op::Offset { .. }
+            | Op::Resize { .. }
+            | Op::Projection { .. }
+            | Op::Hull { .. } => return None,
+        };
+        Some(op)
     }
 }
 

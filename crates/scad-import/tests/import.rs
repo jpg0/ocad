@@ -19,12 +19,9 @@ fn diag(src: &str) -> Diag {
 
 fn volume(src: &str) -> f64 {
     let tree = tree::to_tree(&shape(src));
-    let evaluation = kernel_host::realize::realize(&tree).expect("the kernel accepts the tree");
-    let mesh = kernel_host::realize::to_mesh(
-        &evaluation
-            .solid
-            .to_mesh(kernel_host::realize::segments_for(15.0)),
-    );
+    let evaluation = kernel_host::realize(&tree, kernel_host::geometry::Tessellation { deg: 15.0 })
+        .expect("the kernel accepts the tree");
+    let mesh = evaluation.mesh;
     let mut v = 0.0;
     for t in &mesh.triangles {
         let a = mesh.vertices[t[0] as usize];

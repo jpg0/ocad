@@ -1,8 +1,11 @@
-use kernel_host::geometry::{Mesh, Op, Tree};
-use kernel_host::realize::{realize, segments_for, to_mesh};
+use kernel_host::geometry::{Mesh, Op, Tessellation, Tree};
+use kernel_host::kernel::Evaluation;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
-use vcad_ir::CsgOp;
+
+fn realize(tree: &Tree) -> Evaluation {
+    kernel_host::realize(tree, Tessellation { deg: 15.0 }).expect("realize")
+}
 
 fn cube_minus_cylinder() -> Tree {
     let nodes = BTreeMap::from([
@@ -27,13 +30,7 @@ fn cube_minus_cylinder() -> Tree {
                 segments: 0,
             },
         ),
-        (
-            4,
-            Op::Difference {
-                left: 2,
-                right: 3,
-            },
-        ),
+        (4, Op::Difference { left: 2, right: 3 }),
     ]);
     Tree { nodes, root: 4 }
 }
@@ -65,13 +62,13 @@ fn is_closed(mesh: &Mesh) -> bool {
 
 #[test]
 fn cube_minus_cylinder_bore_is_correct_closed_and_analytic() {
-    let evaluation = realize(&cube_minus_cylinder()).expect("realize");
-    let mesh = to_mesh(&evaluation.solid.to_mesh(segments_for(15.0)));
+    let evaluation = realize(&cube_minus_cylinder());
+    let mesh = &evaluation.mesh;
 
     assert!(!mesh.triangles.is_empty(), "kernel produced an empty mesh");
 
     let expected = 8000.0 - PI * 25.0 * 20.0;
-    let got = signed_volume(&mesh);
+    let got = signed_volume(mesh);
     let error = (got - expected).abs() / expected;
     assert!(
         error < 0.01,
@@ -79,10 +76,10 @@ fn cube_minus_cylinder_bore_is_correct_closed_and_analytic() {
         error * 100.0
     );
 
-    assert!(is_closed(&mesh), "mesh surface is not closed");
+    assert!(is_closed(mesh), "mesh surface is not closed");
 
     assert_eq!(
-        evaluation.fidelity(),
+        evaluation.fidelity.as_str(),
         "analytic",
         "boolean silently degraded: {:?}",
         evaluation.degradations
@@ -93,27 +90,44 @@ fn cube_minus_cylinder_bore_is_correct_closed_and_analytic() {
 #[test]
 fn failed_boolean_is_an_error_not_a_dropped_cut() {
     let nodes = BTreeMap::from([
-        (1, Op::Cube { size: [1.0, 1.0, 1.0] }),
+        (
+            1,
+            Op::Cube {
+                size: [1.0, 1.0, 1.0],
+            },
+        ),
         (2, Op::Difference { left: 1, right: 99 }),
     ]);
     let tree = Tree { nodes, root: 2 };
-    assert!(realize(&tree).is_err(), "a dangling operand must error");
+    assert!(
+        kernel_host::realize(&tree, Tessellation { deg: 15.0 }).is_err(),
+        "a dangling operand must error"
+    );
 }
 
+#[cfg(feature = "vcad")]
 #[test]
 fn subset_mirrors_vcad_ir_vocabulary() {
-    assert!(matches!(
-        Op::Cube { size: [1.0, 2.0, 3.0] }.to_csg_op(),
-        CsgOp::Cube { .. }
-    ));
-    assert!(matches!(
-        Op::Cylinder { radius: 1.0, height: 2.0, segments: 0 }.to_csg_op(),
-        CsgOp::Cylinder { .. }
-    ));
-    assert!(matches!(
-        Op::Sphere { radius: 1.0, segments: 0 }.to_csg_op(),
-        CsgOp::Sphere { .. }
-    ));
+    use vcad_ir::CsgOp;
+
+    let cube = Op::Cube {
+        size: [1.0, 2.0, 3.0],
+    };
+    assert!(matches!(cube.to_csg_op(), Some(CsgOp::Cube { .. })));
+
+    let cylinder = Op::Cylinder {
+        radius: 1.0,
+        height: 2.0,
+        segments: 0,
+    };
+    assert!(matches!(cylinder.to_csg_op(), Some(CsgOp::Cylinder { .. })));
+
+    let sphere = Op::Sphere {
+        radius: 1.0,
+        segments: 0,
+    };
+    assert!(matches!(sphere.to_csg_op(), Some(CsgOp::Sphere { .. })));
+
     for op in [
         Op::Union { left: 1, right: 2 },
         Op::Difference { left: 1, right: 2 },
@@ -121,21 +135,34 @@ fn subset_mirrors_vcad_ir_vocabulary() {
     ] {
         assert!(matches!(
             op.to_csg_op(),
-            CsgOp::Union { .. } | CsgOp::Difference { .. } | CsgOp::Intersection { .. }
+            Some(CsgOp::Union { .. } | CsgOp::Difference { .. } | CsgOp::Intersection { .. })
         ));
     }
-    assert!(matches!(
-        Op::Translate { child: 1, offset: [1.0, 2.0, 3.0] }.to_csg_op(),
-        CsgOp::Translate { .. }
-    ));
-    assert!(matches!(
-        Op::Rotate { child: 1, angles: [0.0, 0.0, 45.0] }.to_csg_op(),
-        CsgOp::Rotate { .. }
-    ));
-    assert!(matches!(
-        Op::Scale { child: 1, factor: [1.0, 1.0, 2.0] }.to_csg_op(),
-        CsgOp::Scale { .. }
-    ));
+
+    let translate = Op::Translate {
+        child: 1,
+        offset: [1.0, 2.0, 3.0],
+    };
+    assert!(matches!(translate.to_csg_op(), Some(CsgOp::Translate { .. })));
+
+    let rotate = Op::Rotate {
+        child: 1,
+        angles: [0.0, 0.0, 45.0],
+    };
+    assert!(matches!(rotate.to_csg_op(), Some(CsgOp::Rotate { .. })));
+
+    let scale = Op::Scale {
+        child: 1,
+        factor: [1.0, 1.0, 2.0],
+    };
+    assert!(matches!(scale.to_csg_op(), Some(CsgOp::Scale { .. })));
+
+    let square = Op::Square {
+        size: [1.0, 1.0],
+        center: false,
+    };
+    assert!(matches!(square.to_csg_op(), None));
+    assert!(matches!(Op::Hull { child: 1 }.to_csg_op(), None));
 }
 
 fn max_radius_at(mesh: &Mesh, z: f64) -> f64 {
@@ -160,11 +187,14 @@ fn widening_cone_keeps_its_bottom_and_top_radii() {
         )]),
         root: 1,
     };
-    let evaluation = realize(&tree).expect("realize");
-    let mesh = to_mesh(&evaluation.solid.to_mesh(segments_for(15.0)));
-    let bottom = max_radius_at(&mesh, 0.0);
-    let top = max_radius_at(&mesh, 10.0);
-    assert!((bottom - 2.0).abs() < 0.5, "bottom radius is {bottom}, want 2");
+    let evaluation = realize(&tree);
+    let mesh = &evaluation.mesh;
+    let bottom = max_radius_at(mesh, 0.0);
+    let top = max_radius_at(mesh, 10.0);
+    assert!(
+        (bottom - 2.0).abs() < 0.5,
+        "bottom radius is {bottom}, want 2"
+    );
     assert!((top - 10.0).abs() < 0.5, "top radius is {top}, want 10");
 }
 
@@ -182,14 +212,14 @@ fn zero_bottom_radius_cone_is_correct_and_closed() {
         )]),
         root: 1,
     };
-    let evaluation = realize(&tree).expect("realize");
-    let mesh = to_mesh(&evaluation.solid.to_mesh(segments_for(15.0)));
+    let evaluation = realize(&tree);
+    let mesh = &evaluation.mesh;
     let expected = PI * 25.0 * 10.0 / 3.0;
-    let got = signed_volume(&mesh);
+    let got = signed_volume(mesh);
     assert!(
         (got - expected).abs() / expected < 0.02,
         "volume {got:.3} differs from analytic {expected:.3}"
     );
-    assert!(is_closed(&mesh), "cone mesh is not closed");
-    assert!((max_radius_at(&mesh, 10.0) - 5.0).abs() < 0.5);
+    assert!(is_closed(mesh), "cone mesh is not closed");
+    assert!((max_radius_at(mesh, 10.0) - 5.0).abs() < 0.5);
 }

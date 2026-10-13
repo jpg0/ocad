@@ -1,53 +1,39 @@
 use anyhow::{anyhow, Context, Result};
-use serde::Serialize;
 use std::collections::HashMap;
 use vcad_kernel::vcad_kernel_tessellate::TriangleMesh;
 use vcad_kernel::{BooleanOp, Solid};
 
-use crate::geometry::{Mesh, NodeId, Op, Tree};
+use crate::geometry::{Mesh, NodeId, Op, Tessellation, Tree};
+use crate::kernel::{Degradation, Evaluation, Fidelity, Kernel};
 
-pub struct Evaluation {
-    pub solid: Solid,
-    pub degradations: Vec<Degradation>,
-}
+pub struct Vcad;
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Degradation {
-    pub op: String,
-    pub node: Option<String>,
-    pub kind: String,
-    pub wrong_geometry: bool,
-    pub message: String,
-}
+impl Kernel for Vcad {
+    fn realize(&self, tree: &Tree, tessellation: Tessellation) -> Result<Evaluation> {
+        let mut memo: HashMap<NodeId, Solid> = HashMap::new();
+        let solid = eval(tree, tree.root, &mut memo)?;
 
-impl Evaluation {
-    pub fn fidelity(&self) -> &'static str {
-        self.solid.fidelity().as_str()
-    }
+        let degradations = solid
+            .degradations()
+            .iter()
+            .map(|e| Degradation {
+                op: e.op.clone(),
+                node: e.node.clone(),
+                kind: e.kind.as_str().to_string(),
+                wrong_geometry: e.kind.is_wrong_geometry(),
+                message: e.kind.to_string(),
+            })
+            .collect();
 
-    pub fn why_not_brep(&self) -> Option<String> {
-        self.solid.why_not_brep()
-    }
-}
+        let mesh = to_mesh(&solid.to_mesh(segments_for(tessellation.deg)));
 
-pub fn realize(tree: &Tree) -> Result<Evaluation> {
-    let mut memo: HashMap<NodeId, Solid> = HashMap::new();
-    let solid = eval(tree, tree.root, &mut memo)?;
-    let degradations = solid
-        .degradations()
-        .iter()
-        .map(|e| Degradation {
-            op: e.op.clone(),
-            node: e.node.clone(),
-            kind: e.kind.as_str().to_string(),
-            wrong_geometry: e.kind.is_wrong_geometry(),
-            message: e.kind.to_string(),
+        Ok(Evaluation {
+            mesh,
+            fidelity: Fidelity::from_protocol_str(solid.fidelity().as_str()),
+            why_not_brep: solid.why_not_brep(),
+            degradations,
         })
-        .collect();
-    Ok(Evaluation {
-        solid,
-        degradations,
-    })
+    }
 }
 
 fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<Solid> {
@@ -86,11 +72,7 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<So
             major_radius,
             minor_radius,
             segments,
-        } => Solid::torus(
-            *major_radius,
-            *minor_radius,
-            segments_or_default(*segments),
-        ),
+        } => Solid::torus(*major_radius, *minor_radius, segments_or_default(*segments)),
         Op::Union { left, right } => boolean(tree, *left, *right, BooleanOp::Union, memo)?,
         Op::Difference { left, right } => {
             boolean(tree, *left, *right, BooleanOp::Difference, memo)?
@@ -112,6 +94,19 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<So
             plane_origin,
             plane_normal,
         } => eval(tree, *child, memo)?.mirror(*plane_origin, *plane_normal),
+        Op::Square { .. }
+        | Op::Circle { .. }
+        | Op::Polygon { .. }
+        | Op::LinearExtrude { .. }
+        | Op::RotateExtrude { .. }
+        | Op::Offset { .. }
+        | Op::Resize { .. }
+        | Op::Projection { .. }
+        | Op::Hull { .. } => {
+            return Err(anyhow!(
+                "the vcad backend has no implementation for 2D geometry, extrusion, offset, resize, projection or hull; run kernel-host with --backend occt"
+            ));
+        }
     };
     solid.attribute_to(format!("node {id}"));
     memo.insert(id, solid.clone());
@@ -149,7 +144,7 @@ fn segments_or_default(segments: u32) -> u32 {
     }
 }
 
-pub fn to_mesh(tm: &TriangleMesh) -> Mesh {
+fn to_mesh(tm: &TriangleMesh) -> Mesh {
     let vertices = tm
         .vertices
         .chunks_exact(3)
@@ -166,7 +161,7 @@ pub fn to_mesh(tm: &TriangleMesh) -> Mesh {
     }
 }
 
-pub fn segments_for(deg: f64) -> u32 {
+fn segments_for(deg: f64) -> u32 {
     if deg <= 0.0 {
         64
     } else {

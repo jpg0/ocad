@@ -1,0 +1,443 @@
+use anyhow::{anyhow, bail, Context, Result};
+use opencascade_sys as ffi;
+use std::collections::HashMap;
+
+use crate::geometry::{Mesh, NodeId, Op, Tessellation, Tree};
+use crate::kernel::{Evaluation, Fidelity, Kernel};
+
+mod extrude;
+mod hull;
+mod offset;
+mod projection;
+mod resize;
+mod revolve;
+mod sketch;
+
+pub(crate) type Shape = cxx::UniquePtr<ffi::topo_ds::TopoDS_Shape>;
+
+pub struct Occt;
+
+impl Kernel for Occt {
+    fn realize(&self, tree: &Tree, tessellation: Tessellation) -> Result<Evaluation> {
+        let mut memo: HashMap<NodeId, Shape> = HashMap::new();
+        let shape = eval(tree, tree.root, &mut memo)?;
+        let mesh = mesh_shape(&shape, tessellation.deg)?;
+        Ok(Evaluation {
+            mesh,
+            fidelity: Fidelity::Analytic,
+            why_not_brep: None,
+            degradations: Vec::new(),
+        })
+    }
+}
+
+pub(crate) fn clone_shape(shape: &ffi::topo_ds::TopoDS_Shape) -> Shape {
+    ffi::topo_ds::TopoDS_Shape_to_owned(shape)
+}
+
+fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Shape> {
+    if let Some(shape) = memo.get(&id) {
+        return Ok(clone_shape(shape));
+    }
+    let op = tree
+        .nodes
+        .get(&id)
+        .with_context(|| format!("node {id} is referenced but not defined"))?;
+
+    let shape = match op {
+        Op::Cube { size } => cube(*size),
+        Op::Cylinder { radius, height, .. } => cylinder(*radius, *height),
+        Op::Sphere { radius, .. } => sphere(*radius),
+        Op::Cone {
+            radius_bottom,
+            radius_top,
+            height,
+            ..
+        } => cone(*radius_bottom, *radius_top, *height),
+        Op::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } => torus(*major_radius, *minor_radius),
+        Op::Union { left, right } => boolean(tree, *left, *right, Bool::Union, memo)?,
+        Op::Difference { left, right } => boolean(tree, *left, *right, Bool::Difference, memo)?,
+        Op::Intersection { left, right } => boolean(tree, *left, *right, Bool::Intersection, memo)?,
+        Op::Translate { child, offset } => {
+            let inner = eval(tree, *child, memo)?;
+            translated(&inner, *offset)
+        }
+        Op::Rotate { child, angles } => {
+            let inner = eval(tree, *child, memo)?;
+            rotated(&inner, *angles)
+        }
+        Op::Scale { child, factor } => {
+            let inner = eval(tree, *child, memo)?;
+            scaled(&inner, *factor)
+        }
+        Op::Mirror {
+            child,
+            plane_origin,
+            plane_normal,
+        } => {
+            let inner = eval(tree, *child, memo)?;
+            mirrored(&inner, *plane_origin, *plane_normal)?
+        }
+        Op::Square { size, center } => sketch::square(*size, *center)?,
+        Op::Circle { radius, segments } => sketch::circle(*radius, *segments)?,
+        Op::Polygon { points } => sketch::polygon(points)?,
+        Op::LinearExtrude {
+            child,
+            height,
+            center,
+            twist,
+            scale,
+            slices,
+        } => {
+            let inner = eval(tree, *child, memo)?;
+            extrude::linear_extrude(&inner, *height, *center, *twist, *scale, *slices)?
+        }
+        Op::RotateExtrude {
+            child,
+            angle,
+            segments,
+        } => {
+            let inner = eval(tree, *child, memo)?;
+            revolve::rotate_extrude(&inner, *angle, *segments)?
+        }
+        Op::Offset {
+            child,
+            delta,
+            segments,
+        } => {
+            let inner = eval(tree, *child, memo)?;
+            offset::offset_2d(&inner, *delta, *segments)?
+        }
+        Op::Resize { child, size, auto } => {
+            let inner = eval(tree, *child, memo)?;
+            resize::resize(&inner, *size, *auto)?
+        }
+        Op::Projection { child, cut } => {
+            let inner = eval(tree, *child, memo)?;
+            projection::projection(&inner, *cut)?
+        }
+        Op::Hull { child } => {
+            let inner = eval(tree, *child, memo)?;
+            hull::hull(&inner)?
+        }
+    };
+    memo.insert(id, clone_shape(&shape));
+    Ok(shape)
+}
+
+#[derive(Clone, Copy)]
+enum Bool {
+    Union,
+    Difference,
+    Intersection,
+}
+
+fn boolean(
+    tree: &Tree,
+    left: NodeId,
+    right: NodeId,
+    op: Bool,
+    memo: &mut HashMap<NodeId, Shape>,
+) -> Result<Shape> {
+    let a = eval(tree, left, memo)?;
+    let b = eval(tree, right, memo)?;
+    let shape = match op {
+        Bool::Union => {
+            let mut fused = ffi::b_rep_algo_api::BRepAlgoAPI_Fuse_new(&a, &b);
+            if !fused.IsDone() {
+                bail!("OCCT union failed");
+            }
+            clone_shape(fused.pin_mut().Shape())
+        }
+        Bool::Difference => {
+            let mut cut = ffi::b_rep_algo_api::BRepAlgoAPI_Cut_new(&a, &b);
+            if !cut.IsDone() {
+                bail!("OCCT difference failed");
+            }
+            clone_shape(cut.pin_mut().Shape())
+        }
+        Bool::Intersection => {
+            let mut common = ffi::b_rep_algo_api::BRepAlgoAPI_Common_new(&a, &b);
+            if !common.IsDone() {
+                bail!("OCCT intersection failed");
+            }
+            clone_shape(common.pin_mut().Shape())
+        }
+    };
+    Ok(shape)
+}
+
+fn cube(size: [f64; 3]) -> Shape {
+    let corner = ffi::gp::new_point(0.0, 0.0, 0.0);
+    let mut maker =
+        ffi::b_rep_prim_api::BRepPrimAPI_MakeBox_new(&corner, size[0], size[1], size[2]);
+    clone_shape(maker.pin_mut().Shape())
+}
+
+fn cylinder(radius: f64, height: f64) -> Shape {
+    let axis = axis2([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut maker = ffi::b_rep_prim_api::BRepPrimAPI_MakeCylinder_new(&axis, radius, height);
+    clone_shape(maker.pin_mut().Shape())
+}
+
+fn sphere(radius: f64) -> Shape {
+    let axis = axis2([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut maker =
+        ffi::b_rep_prim_api::BRepPrimAPI_MakeSphere_new(&axis, radius, std::f64::consts::TAU);
+    clone_shape(maker.pin_mut().Shape())
+}
+
+fn cone(radius_bottom: f64, radius_top: f64, height: f64) -> Shape {
+    let axis = axis2([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut maker = ffi::b_rep_prim_api::BRepPrimAPI_MakeCone_new(
+        &axis,
+        radius_bottom,
+        radius_top,
+        height,
+        std::f64::consts::TAU,
+    );
+    clone_shape(maker.pin_mut().Shape())
+}
+
+fn torus(major_radius: f64, minor_radius: f64) -> Shape {
+    let axis = axis2([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut maker = ffi::b_rep_prim_api::BRepPrimAPI_MakeTorus_new(
+        &axis,
+        major_radius,
+        minor_radius,
+        std::f64::consts::TAU,
+        std::f64::consts::TAU,
+        std::f64::consts::TAU,
+    );
+    clone_shape(maker.pin_mut().Shape())
+}
+
+pub(crate) fn axis1(origin: [f64; 3], direction: [f64; 3]) -> cxx::UniquePtr<ffi::gp::gp_Ax1> {
+    let point = ffi::gp::new_point(origin[0], origin[1], origin[2]);
+    let dir = ffi::gp::gp_Dir_new(direction[0], direction[1], direction[2]);
+    ffi::gp::gp_Ax1_new(&point, &dir)
+}
+
+pub(crate) fn axis2(origin: [f64; 3], direction: [f64; 3]) -> cxx::UniquePtr<ffi::gp::gp_Ax2> {
+    let point = ffi::gp::new_point(origin[0], origin[1], origin[2]);
+    let dir = ffi::gp::gp_Dir_new(direction[0], direction[1], direction[2]);
+    ffi::gp::gp_Ax2_new(&point, &dir)
+}
+
+pub(crate) fn apply_transform(
+    shape: &ffi::topo_ds::TopoDS_Shape,
+    transform: &ffi::gp::gp_Trsf,
+) -> Shape {
+    let mut builder = ffi::b_rep_builder_api::BRepBuilderAPI_Transform_new(shape, transform, true);
+    clone_shape(builder.pin_mut().Shape())
+}
+
+pub(crate) fn apply_general_transform(
+    shape: &ffi::topo_ds::TopoDS_Shape,
+    transform: &ffi::gp::gp_GTrsf,
+) -> Shape {
+    let mut builder = ffi::b_rep_builder_api::BRepBuilderAPI_GTransform_new(shape, transform, true);
+    clone_shape(builder.pin_mut().Shape())
+}
+
+pub(crate) fn translated(shape: &ffi::topo_ds::TopoDS_Shape, offset: [f64; 3]) -> Shape {
+    let mut transform = ffi::gp::new_transform();
+    let vector = ffi::gp::new_vec(offset[0], offset[1], offset[2]);
+    transform.pin_mut().set_translation_vec(&vector);
+    apply_transform(shape, &transform)
+}
+
+fn rotated(shape: &ffi::topo_ds::TopoDS_Shape, angles: [f64; 3]) -> Shape {
+    let order = [
+        ([0.0, 0.0, 1.0], angles[2]),
+        ([0.0, 1.0, 0.0], angles[1]),
+        ([1.0, 0.0, 0.0], angles[0]),
+    ];
+    let mut current = clone_shape(shape);
+    for (axis, degrees) in order {
+        let mut transform = ffi::gp::new_transform();
+        let rotation_axis = axis1([0.0, 0.0, 0.0], axis);
+        transform
+            .pin_mut()
+            .SetRotation(&rotation_axis, degrees.to_radians());
+        current = apply_transform(&current, &transform);
+    }
+    current
+}
+
+fn scaled(shape: &ffi::topo_ds::TopoDS_Shape, factor: [f64; 3]) -> Shape {
+    let mut transform = ffi::gp::new_gp_GTrsf();
+    transform.pin_mut().SetValue(1, 1, factor[0]);
+    transform.pin_mut().SetValue(2, 2, factor[1]);
+    transform.pin_mut().SetValue(3, 3, factor[2]);
+    apply_general_transform(shape, &transform)
+}
+
+fn mirrored(
+    shape: &ffi::topo_ds::TopoDS_Shape,
+    origin: [f64; 3],
+    normal: [f64; 3],
+) -> Result<Shape> {
+    let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+    if !length.is_finite() || length <= 0.0 {
+        bail!("OCCT mirror normal must be non-zero");
+    }
+    let n = [normal[0] / length, normal[1] / length, normal[2] / length];
+    let shift = 2.0 * (origin[0] * n[0] + origin[1] * n[1] + origin[2] * n[2]);
+    let mut transform = ffi::gp::new_gp_GTrsf();
+    for row in 0..3usize {
+        for column in 0..3usize {
+            let identity = if row == column { 1.0 } else { 0.0 };
+            let value = identity - 2.0 * n[row] * n[column];
+            transform
+                .pin_mut()
+                .SetValue(row as i32 + 1, column as i32 + 1, value);
+        }
+        transform
+            .pin_mut()
+            .SetValue(row as i32 + 1, 4, shift * n[row]);
+    }
+    Ok(apply_general_transform(shape, &transform))
+}
+
+pub(crate) fn bounding_box(shape: &ffi::topo_ds::TopoDS_Shape) -> Option<([f64; 3], [f64; 3])> {
+    let mut bbox = ffi::bnd::Bnd_Box_new();
+    ffi::b_rep_bnd_lib::BRepBndLib::Add(shape, bbox.pin_mut(), true);
+    if bbox.IsVoid() {
+        return None;
+    }
+    let min = ffi::bnd::Bnd_Box_CornerMin(&bbox);
+    let max = ffi::bnd::Bnd_Box_CornerMax(&bbox);
+    Some((
+        [min.X(), min.Y(), min.Z()],
+        [max.X(), max.Y(), max.Z()],
+    ))
+}
+
+fn mesh_shape(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> Result<Mesh> {
+    let mesher = ffi::b_rep_mesh::IncrementalMesh_new(shape, deflection(shape, deg));
+    if !mesher.IsDone() {
+        bail!("OCCT failed to tessellate the shape");
+    }
+    let triangulated = clone_shape(mesher.Shape());
+
+    let mut vertices: Vec<[f64; 3]> = Vec::new();
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+
+    let mut explorer = ffi::top_exp::TopExp_Explorer_new(
+        &triangulated,
+        ffi::top_abs::TopAbs_ShapeEnum::TopAbs_FACE,
+    );
+    while explorer.More() {
+        let face = ffi::topo_ds::TopoDS::Face(explorer.Current());
+        let forward = matches!(
+            ffi::topo_ds::cast_face_to_shape(face).Orientation(),
+            ffi::top_abs::TopAbs_Orientation::TopAbs_FORWARD
+        );
+
+        let mut location = ffi::top_loc::Location_new();
+        let handle = ffi::b_rep::BRep_Tool_Triangulation(face, location.pin_mut());
+        let triangulation = ffi::poly::Handle_Poly_Triangulation_Get(&handle)
+            .map_err(|_| anyhow!("OCCT left a face untriangulated"))?;
+
+        let offset = vertices.len() as u32;
+        for i in 1..=triangulation.NbNodes() {
+            let mut point = ffi::poly::Poly_Triangulation_Node(triangulation, i);
+            point
+                .pin_mut()
+                .Transform(&ffi::top_loc::TopLoc_Location_Transformation(&location));
+            vertices.push([point.X(), point.Y(), point.Z()]);
+        }
+        for i in 1..=triangulation.NbTriangles() {
+            let triangle = triangulation.Triangle(i);
+            let a = offset + triangle.Value(1) as u32 - 1;
+            let b = offset + triangle.Value(2) as u32 - 1;
+            let c = offset + triangle.Value(3) as u32 - 1;
+            if forward {
+                triangles.push([a, b, c]);
+            } else {
+                triangles.push([c, b, a]);
+            }
+        }
+        explorer.pin_mut().Next();
+    }
+
+    Ok(weld(Mesh {
+        vertices,
+        triangles,
+    }))
+}
+
+const WELD_TOLERANCE: f64 = 1e-6;
+
+fn weld(mesh: Mesh) -> Mesh {
+    let mut index: HashMap<[i64; 3], u32> = HashMap::new();
+    let mut vertices: Vec<[f64; 3]> = Vec::new();
+    let mut remap: Vec<u32> = Vec::with_capacity(mesh.vertices.len());
+    for vertex in &mesh.vertices {
+        let key = [
+            quantize(vertex[0]),
+            quantize(vertex[1]),
+            quantize(vertex[2]),
+        ];
+        let next = vertices.len() as u32;
+        let id = *index.entry(key).or_insert_with(|| {
+            vertices.push(*vertex);
+            next
+        });
+        remap.push(id);
+    }
+    let triangles = mesh
+        .triangles
+        .iter()
+        .filter_map(|t| {
+            let a = remap[t[0] as usize];
+            let b = remap[t[1] as usize];
+            let c = remap[t[2] as usize];
+            if a == b || b == c || a == c {
+                None
+            } else {
+                Some([a, b, c])
+            }
+        })
+        .collect();
+    Mesh {
+        vertices,
+        triangles,
+    }
+}
+
+fn quantize(value: f64) -> i64 {
+    (value / WELD_TOLERANCE).round() as i64
+}
+
+fn deflection(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> f64 {
+    let diagonal = bounding_diagonal(shape);
+    if deg <= 0.0 {
+        return (diagonal * 1e-4).max(1e-4);
+    }
+    let half_angle = (deg * 0.5).to_radians();
+    let sagitta = 1.0 - half_angle.cos();
+    let tolerance = 0.5 * diagonal * sagitta;
+    if tolerance > 0.0 {
+        tolerance
+    } else {
+        1e-4
+    }
+}
+
+fn bounding_diagonal(shape: &ffi::topo_ds::TopoDS_Shape) -> f64 {
+    match bounding_box(shape) {
+        Some((min, max)) => {
+            let dx = max[0] - min[0];
+            let dy = max[1] - min[1];
+            let dz = max[2] - min[2];
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        }
+        None => 0.0,
+    }
+}

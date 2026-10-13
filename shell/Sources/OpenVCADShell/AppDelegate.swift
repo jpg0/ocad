@@ -91,6 +91,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var suppressTabActivation = false
     private var recentFiles = RecentFiles()
     private var recentMenu: NSMenu!
+    private var kernelMenu: NSMenu!
+    private var backends: KernelBackends?
+    private static let kernelBackendKey = "openvcad.kernelBackend"
 
     private let gizmoContent = SCNNode()
     private let gizmoCameraNode = SCNNode()
@@ -133,6 +136,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func document(for textView: NSTextView) -> Document? {
         documents.first { $0.textView === textView }
+    }
+
+    private var selectedBackend: String? {
+        get { UserDefaults.standard.string(forKey: Self.kernelBackendKey) }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: Self.kernelBackendKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.kernelBackendKey)
+            }
+        }
+    }
+
+    private var activeBackend: String? {
+        if let selected = selectedBackend, backends?.backends.contains(selected) == true {
+            return selected
+        }
+        return backends?.defaultBackend
+    }
+
+    private static func kernelTitle(_ backend: String) -> String {
+        switch backend {
+        case "occt": return "OpenCascade"
+        case "vcad": return "vcad"
+        default: return backend
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -277,6 +306,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let menu = NSMenu(title: "View")
         menu.addItem(commandItem("Show Axes", #selector(toggleAxesMenu)))
         menu.addItem(commandItem("Show Orientation", #selector(toggleGizmoMenu)))
+        menu.addItem(.separator())
+
+        kernelMenu = NSMenu(title: "Kernel")
+        kernelMenu.delegate = self
+        kernelMenu.autoenablesItems = false
+        let kernelItem = NSMenuItem(title: "Kernel", action: nil, keyEquivalent: "")
+        kernelItem.submenu = kernelMenu
+        menu.addItem(kernelItem)
         return menu
     }
 
@@ -460,9 +497,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
         }
         do {
-            pipeline = try Pipeline(
+            let pipeline = try Pipeline(
                 engineBinary: paths.engine, libDirectory: paths.lib,
                 kernelBinary: paths.kernel, scadBinary: paths.scad)
+            backends = pipeline.kernelBackends()
+            pipeline.kernelBackend = activeBackend
+            self.pipeline = pipeline
         } catch {
             status.stringValue = "failed to start the Engine: \(error)"
             status.textColor = .systemRed
@@ -507,6 +547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         show(render.mesh)
         let fidelity = render.isAnalytic ? "analytic" : "fidelity \(render.fidelity)"
         var line = String(format: "%.0f ms · %d triangles · %@", ms, render.mesh.triangles.count, fidelity)
+        if let backend = render.backend { line += " · \(Self.kernelTitle(backend))" }
         if !render.degradations.isEmpty {
             line += " · degraded: " + render.degradations.joined(separator: "; ")
         }
@@ -967,6 +1008,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === kernelMenu {
+            updateKernelMenu()
+            return
+        }
         guard menu === recentMenu else { return }
         menu.removeAllItems()
 
@@ -990,6 +1035,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         clear.target = self
         clear.isEnabled = !urls.isEmpty
         menu.addItem(clear)
+    }
+
+    private func updateKernelMenu() {
+        kernelMenu.removeAllItems()
+        let choices = backends?.backends ?? []
+        if choices.isEmpty {
+            let unknown = NSMenuItem(
+                title: "No backends reported", action: nil, keyEquivalent: "")
+            unknown.isEnabled = false
+            kernelMenu.addItem(unknown)
+            return
+        }
+        for backend in choices {
+            let item = NSMenuItem(
+                title: Self.kernelTitle(backend), action: #selector(selectKernel(_:)),
+                keyEquivalent: "")
+            item.target = self
+            item.representedObject = backend
+            item.state = backend == activeBackend ? .on : .off
+            kernelMenu.addItem(item)
+        }
+    }
+
+    @objc private func selectKernel(_ sender: NSMenuItem) {
+        guard let backend = sender.representedObject as? String else { return }
+        selectedBackend = backend
+        pipeline?.kernelBackend = backend
+        scheduleRender()
     }
 }
 

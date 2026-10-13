@@ -30,6 +30,16 @@ cd shell && swift run OpenVCAD
 The Shell finds the binaries by convention (run it from `shell/`) or via
 `OPENVCAD_ENGINE`, `OPENVCAD_LIB`, `OPENVCAD_KERNEL`, `OPENVCAD_SCAD`.
 
+The Kernel carries whichever backends it was built with (ADR-0015). A default
+`cargo build` compiles only vcad, so **View ▸ Kernel** lists only vcad. To make
+OpenCascade selectable, build the Kernel with the OCCT backend too — vendored
+OCCT 7.8.1, no system install:
+
+```sh
+CMAKE_POLICY_VERSION_MINIMUM=3.5 \
+  cargo build -p kernel-host --features occt-builtin
+```
+
 ### The app bundle
 
 `swift run` starts a bare executable: macOS names the menu bar from the binary
@@ -87,6 +97,11 @@ the real warm Engine pool and the real Kernel.
   lifetime, so an edit costs ~3 ms, not a process spawn.
 - **Fidelity is shown, not hidden.** A Model that looks right but degraded to
   triangle soup turns the status bar orange and names the degradation (ADR-0005).
+- **The Kernel is selectable.** The status bar names the engine that produced the
+  Mesh; **View ▸ Kernel** switches between the backends compiled into
+  `kernel-host` and re-renders, and the choice is remembered across launches. A
+  build without the `occt` feature does not offer OpenCascade, and a backend the
+  binary lacks is a loud error rather than a silent fallback (ADR-0015).
 - **STL export** (the toolbar button, or File ▸ Export STL… ⌘⇧E) re-tessellates
   at a finer tolerance than the preview (`Pipeline.exportTessellationDeg`), so
   the saved facets are printer-ready while the viewport stays fast. That

@@ -29,6 +29,24 @@ final class PipelineTests: XCTestCase {
     -- cylinder ~radius:5. ~height:40. ()
     """
 
+    func testSelectsEachAvailableBackendAtRuntime() throws {
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        let available = try XCTUnwrap(pipeline.kernelBackends())
+        XCTAssertTrue(available.backends.contains(available.defaultBackend))
+
+        for backend in available.backends {
+            pipeline.kernelBackend = backend
+            let render = try pipeline.render(model: model)
+            XCTAssertEqual(render.backend, backend)
+            XCTAssertEqual(render.fidelity, "analytic", "unexpected degradation: \(render.degradations)")
+            XCTAssertFalse(render.mesh.triangles.isEmpty)
+            let expected = 8000.0 - Double.pi * 25.0 * 20.0
+            XCTAssertEqual(render.mesh.volume, expected, accuracy: expected * 0.02)
+        }
+    }
+
     func testRendersCubeMinusCylinderAnalytically() throws {
         let pipeline = try makePipeline()
         defer { pipeline.close() }

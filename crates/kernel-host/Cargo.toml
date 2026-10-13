@@ -9,13 +9,22 @@ license.workspace = true
 name = "kernel-host"
 path = "src/main.rs"
 
+[features]
+default = ["vcad"]
+vcad = ["dep:vcad-kernel", "dep:vcad-ir"]
+occt = ["dep:opencascade-sys", "dep:cxx"]
+occt-builtin = ["occt", "opencascade-sys/builtin"]
+
 [dependencies]
-# vcad is the B-rep Kernel (ADR-0001), consumed as a pinned submodule behind
-# this helper crate (ADR-0004).
-vcad-kernel = { path = "../../third_party/vcad/crates/vcad-kernel" }
-# The Geometry tree mirrors vcad-ir's CsgOp vocabulary (ADR-0005); the mapping
-# in geometry.rs is checked against the real type by a test.
-vcad-ir = { path = "../../third_party/vcad/crates/vcad-ir" }
+# Exactly one Kernel backend is compiled (ADR-0015). vcad is the incumbent
+# B-rep Kernel (ADR-0001), consumed as a pinned submodule behind this helper
+# crate (ADR-0004); the Geometry tree mirrors its CsgOp vocabulary (ADR-0005).
+vcad-kernel = { path = "../../third_party/vcad/crates/vcad-kernel", optional = true }
+vcad-ir = { path = "../../third_party/vcad/crates/vcad-ir", optional = true }
+# The OCCT backend binds the opencascade-rs FFI (`opencascade-sys`) rather than
+# the high-level crate: the tree's Scale/Mirror need gp_GTrsf + GTransform.
+opencascade-sys = { version = "0.3", optional = true, default-features = false }
+cxx = { version = "1", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

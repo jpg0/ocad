@@ -43,14 +43,9 @@ pub fn import_to_dsl(source: &str, base_dir: impl AsRef<Path>) -> Result<String,
 pub fn to_stl(shape: &Shape, deg: f64) -> anyhow::Result<Vec<u8>> {
     use anyhow::bail;
     let request = tree::to_request(shape, deg);
-    let evaluation = kernel_host::realize::realize(&request.tree)?;
-    let mesh = kernel_host::realize::to_mesh(
-        &evaluation
-            .solid
-            .to_mesh(kernel_host::realize::segments_for(deg)),
-    );
-    if mesh.triangles.is_empty() {
+    let evaluation = kernel_host::realize(&request.tree, request.tessellation)?;
+    if evaluation.mesh.triangles.is_empty() {
         bail!("the Kernel produced an empty mesh");
     }
-    Ok(kernel_host::stl::binary_stl(&mesh))
+    Ok(kernel_host::stl::binary_stl(&evaluation.mesh))
 }

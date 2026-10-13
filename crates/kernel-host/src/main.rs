@@ -1,11 +1,37 @@
 use anyhow::{bail, Context, Result};
+use kernel_host::backends::{self, Backend};
 use kernel_host::geometry::Request;
-use kernel_host::{realize, stl};
+use kernel_host::kernel::Evaluation;
+use kernel_host::stl;
 use std::io::Read;
 
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().collect();
-    let out_path = args.get(1).map(String::as_str).unwrap_or("out.stl");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|arg| arg == "--backends") {
+        println!(
+            "{}",
+            serde_json::json!({
+                "backends": backends::available().iter().map(|b| b.name()).collect::<Vec<_>>(),
+                "default": backends::default_backend().name(),
+            })
+        );
+        return Ok(());
+    }
+
+    let mut out_path = "out.stl".to_string();
+    let mut backend = backends::default_backend();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--backend" => {
+                let value = args.next().context("--backend needs a value")?;
+                backend = Backend::parse(&value)
+                    .with_context(|| format!("unknown backend {value:?}; try --backends"))?;
+            }
+            path => out_path = path.to_string(),
+        }
+    }
 
     let mut input = String::new();
     std::io::stdin()
@@ -13,30 +39,31 @@ fn main() -> Result<()> {
         .context("reading request JSON from stdin")?;
     let request: Request = serde_json::from_str(&input).context("parsing request JSON")?;
 
-    let evaluation = realize::realize(&request.tree)?;
-    let mesh = realize::to_mesh(
-        &evaluation
-            .solid
-            .to_mesh(realize::segments_for(request.tessellation.deg)),
-    );
+    let Evaluation {
+        mesh,
+        fidelity,
+        why_not_brep,
+        degradations,
+    } = kernel_host::realize_with(backend, &request.tree, request.tessellation)?;
 
     if mesh.triangles.is_empty() {
         bail!("kernel produced an empty mesh");
     }
 
-    std::fs::write(out_path, stl::binary_stl(&mesh))
+    std::fs::write(&out_path, stl::binary_stl(&mesh))
         .with_context(|| format!("writing STL to {out_path}"))?;
 
     println!(
         "{}",
         serde_json::json!({
             "ok": true,
+            "backend": backend.name(),
             "vertices": mesh.vertices.len(),
             "triangles": mesh.triangles.len(),
             "stl": out_path,
-            "fidelity": evaluation.fidelity(),
-            "why_not_brep": evaluation.why_not_brep(),
-            "degradations": evaluation.degradations,
+            "fidelity": fidelity.as_str(),
+            "why_not_brep": why_not_brep,
+            "degradations": degradations,
         })
     );
     Ok(())

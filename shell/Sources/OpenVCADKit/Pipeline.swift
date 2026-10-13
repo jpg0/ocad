@@ -4,6 +4,7 @@ public struct Render {
     public let mesh: Mesh
     public let fidelity: String
     public let degradations: [String]
+    public let backend: String?
 
     public var isAnalytic: Bool { fidelity == "analytic" }
 }
@@ -26,6 +27,8 @@ public final class Pipeline {
     private let engine: EngineClient
     private let kernel: KernelClient
     private let importer: ScadImporter
+
+    public var kernelBackend: String?
 
     public static let previewTessellationDeg = 15.0
     public static let exportTessellationDeg = 2.0
@@ -64,11 +67,12 @@ public final class Pipeline {
         let stl = FileManager.default.temporaryDirectory
             .appendingPathComponent("openvcad-\(UUID().uuidString).stl")
         defer { try? FileManager.default.removeItem(at: stl) }
-        let result = try kernel.run(requestJSON: requestJSON, stlURL: stl)
+        let result = try kernel.run(requestJSON: requestJSON, stlURL: stl, backend: kernelBackend)
         return Render(
             mesh: result.mesh,
             fidelity: result.summary.fidelity,
-            degradations: result.summary.degradations.map(\.message))
+            degradations: result.summary.degradations.map(\.message),
+            backend: result.summary.backend)
     }
 
     public func render(
@@ -81,6 +85,10 @@ public final class Pipeline {
     }
 
     public func close() { engine.close() }
+
+    public func kernelBackends() -> KernelBackends? {
+        try? kernel.availableBackends()
+    }
 
     @discardableResult
     public func exportSTL(

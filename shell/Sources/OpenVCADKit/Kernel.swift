@@ -5,10 +5,21 @@ public struct KernelSummary: Decodable, Equatable {
     public let triangles: Int
     public let whyNotBrep: String?
     public let degradations: [Degradation]
+    public let backend: String?
 
     enum CodingKeys: String, CodingKey {
-        case fidelity, triangles, degradations
+        case fidelity, triangles, degradations, backend
         case whyNotBrep = "why_not_brep"
+    }
+}
+
+public struct KernelBackends: Decodable, Equatable {
+    public let backends: [String]
+    public let defaultBackend: String
+
+    enum CodingKeys: String, CodingKey {
+        case backends
+        case defaultBackend = "default"
     }
 }
 
@@ -45,10 +56,12 @@ public final class KernelClient {
 
     public init(binary: URL) { self.binary = binary }
 
-    public func run(requestJSON: String, stlURL: URL) throws -> KernelResult {
+    public func run(requestJSON: String, stlURL: URL, backend: String? = nil) throws -> KernelResult {
         let process = Process()
         process.executableURL = binary
-        process.arguments = [stlURL.path]
+        var arguments = [stlURL.path]
+        if let backend { arguments.append(contentsOf: ["--backend", backend]) }
+        process.arguments = arguments
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
@@ -67,5 +80,25 @@ public final class KernelClient {
         }
         let stl = try Data(contentsOf: stlURL)
         return KernelResult(summary: summary, mesh: try Mesh(binarySTL: stl))
+    }
+
+    public func availableBackends() throws -> KernelBackends {
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = ["--backends"]
+        let stdoutPipe = Pipe(), stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+        try process.run()
+        let out = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        let err = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw KernelError.failed(String(decoding: err, as: UTF8.self))
+        }
+        guard let backends = try? JSONDecoder().decode(KernelBackends.self, from: out) else {
+            throw KernelError.badSummary(String(decoding: out, as: UTF8.self))
+        }
+        return backends
     }
 }
