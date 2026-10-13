@@ -91,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var suppressTabActivation = false
     private var recentFiles = RecentFiles()
     private var recentMenu: NSMenu!
+    private var pendingOpens: [URL] = []
     private var kernelMenu: NSMenu!
     private var backends: KernelBackends?
     private static let kernelBackendKey = "openvcad.kernelBackend"
@@ -168,7 +169,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         buildMenu()
         buildWindow()
         preparePipeline()
-        newModel()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.openPending()
+            if self.documents.isEmpty { self.newModel() }
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -187,7 +192,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard window != nil else { return }
+        guard window != nil else {
+            pendingOpens.append(contentsOf: urls)
+            return
+        }
+        for url in urls { open(url) }
+    }
+
+    private func openPending() {
+        let urls = pendingOpens
+        pendingOpens.removeAll()
         for url in urls { open(url) }
     }
 
