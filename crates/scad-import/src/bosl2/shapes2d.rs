@@ -475,6 +475,14 @@ fn round_corners(
     pos: Pos,
     env: &Env,
 ) -> Result<Option<Shape>, Diag> {
+    if !children.is_empty() {
+        return Err(Diag::eval(
+            pos,
+            "round_corners() is a path function in BOSL2, not a shape module: calling it as a module \
+             asserts false and renders nothing, so the importer refuses children rather than place \
+             them somewhere BOSL2 would not",
+        ));
+    }
     known_args(
         args,
         pos,
@@ -580,11 +588,7 @@ does not implement",
             "{pos}: round_corners(): roundover scale factors {factors:?}"
         ));
     }
-    let mut s = Shape::Polygon(rounded);
-    if let Some(c) = children_union(ev, children, env)? {
-        s = s.union(c);
-    }
-    Ok(Some(s))
+    Ok(Some(Shape::Polygon(rounded)))
 }
 
 fn rounded_path(

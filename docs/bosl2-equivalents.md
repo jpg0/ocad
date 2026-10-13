@@ -125,7 +125,36 @@ importer does not track, and inventing a parent would be worse than failing.
 Also refused, rather than approximated: `cuboid(edges=…)` and the other
 edge-subset selectors, the chamfer/rounding variants on `cyl`/`tube`, `arc` and
 `os_circle` (paths, which the tree cannot carry), `polygon(paths=)`,
-`grid_copies(stagger=…/inside=…)`, and `skew` (no shear op).
+`grid_copies(stagger=…/inside=…)`, and `round_corners` given children (BOSL2's
+module there is `no_module()` and renders nothing).
 
 Still to do: `path_sweep`/`offset_sweep` (one more Kernel op), the edge-subset
 selectors, and everything in "Out of reach" above.
+
+## Update: the include, children, and shear
+
+Three further blockers are closed.
+
+- **`include <BOSL2/std.scad>` works.** `std.scad` is a 45-line umbrella over
+  ~77,000 lines, so it is *intercepted*, not parsed
+  (`crates/scad-import/src/libraries.rs`): the include marks BOSL2 as available,
+  the anchor constants (`TOP`, `UP`, `BOTTOM`, `DOWN`, `LEFT`, `RIGHT`,
+  `FRONT`/`FWD`, `BACK`, `CENTER`) are injected as 3-vectors **only when it is
+  present** — so the names stay free in plain OpenSCAD — and the API is served
+  natively. `<…>` includes now also resolve against `$OPENSCADPATH` and
+  `~/Documents/OpenSCAD/libraries`. `version_num()` is answered for models that
+  branch on it.
+- **Shape constructors take children.** `cuboid`, `cyl`, `tube`, `wedge` and
+  `pie_slice` (and the 2D `rect`/`ring`/`ellipse`) render a children block inside
+  the shape's own frame — BOSL2's `attachable(…) { _shape(…); children(); }` — and
+  the anchor/spin/orient transform moves both. Verified against real BOSL2 by
+  comparing bounding boxes for each constructor.
+- **`skew` is implemented.** A general affine op (`Op::Affine`, a 3×4 row-major
+  matrix) now exists end to end, so `skew` lowers to it exactly instead of being
+  refused, with the angle forms lowering to their tangents as BOSL2 does.
+  `multmatrix` uses the same op, so it no longer approximates a shear as
+  rotate·scale.
+
+Also fixed along the way: arithmetic against an undefined variable (a misspelled
+`BOT` for `BOTTOM`) reached an unchecked `expect()` and panicked; it is now a
+diagnostic.

@@ -130,28 +130,19 @@ const PIE_ARGS: &[&str] = &[
 ];
 
 pub(crate) fn call(
-    _ev: &mut Evaluator,
+    ev: &mut Evaluator,
     name: &str,
     args: &EArgs,
     children: &[Stmt],
     pos: Pos,
     env: &Env,
 ) -> Result<Option<Shape>, Diag> {
-    if !children.is_empty() {
-        return Err(Diag::eval(
-            pos,
-            format!(
-                "`{name}()` was given children; the importer does not implement BOSL2's attachments, \
-                 so it refuses the call rather than drop its children"
-            ),
-        ));
-    }
     match name {
-        "cuboid" => cuboid(args, pos),
-        "cyl" => cyl(args, pos),
-        "tube" => tube(args, pos),
-        "wedge" => wedge(args, pos),
-        "pie_slice" => pie_slice(args, pos, env),
+        "cuboid" => cuboid(ev, args, children, pos, env),
+        "cyl" => cyl(ev, args, children, pos, env),
+        "tube" => tube(ev, args, children, pos, env),
+        "wedge" => wedge(ev, args, children, pos, env),
+        "pie_slice" => pie_slice(ev, args, children, pos, env),
         other => Err(Diag::eval(
             pos,
             format!("`{other}()` is not a BOSL2 3D shape the importer handles"),
@@ -159,7 +150,29 @@ pub(crate) fn call(
     }
 }
 
-fn cuboid(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+fn with_children(
+    ev: &mut Evaluator,
+    children: &[Stmt],
+    env: &Env,
+    body: Shape,
+    center_shift: [f64; 3],
+) -> Result<Shape, Diag> {
+    if children.is_empty() {
+        return Ok(body);
+    }
+    match shape::union_all(ev.child_shapes(children, env)?) {
+        Some(child) => Ok(body.union(child.translate(neg(center_shift)))),
+        None => Ok(body),
+    }
+}
+
+fn cuboid(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
     check_named(args, "cuboid", CUBOID_ARGS, pos)?;
     check_positional(args, "cuboid", 1, pos)?;
     if args.pos(0).is_some() && args.named("size").is_some() {
@@ -225,6 +238,7 @@ fn cuboid(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     let spin = spin_arg(args, pos, "cuboid")?;
     let orient = orient_arg(args, pos, "cuboid")?;
     let center_shift = neg(mul_scalar(size, 0.5));
+    let body = with_children(ev, children, env, body, center_shift)?;
     Ok(Some(place(body, size, center_shift, anchor, spin, orient)))
 }
 
@@ -277,7 +291,13 @@ fn refuse_cuboid(args: &EArgs, pos: Pos) -> Result<(), Diag> {
     Ok(())
 }
 
-fn cyl(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+fn cyl(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
     check_named(args, "cyl", CYL_ARGS, pos)?;
     check_positional(args, "cyl", 3, pos)?;
     refuse_cyl(args, pos)?;
@@ -325,10 +345,12 @@ fn cyl(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     )?;
     let spin = spin_arg(args, pos, "cyl")?;
     let orient = orient_arg(args, pos, "cyl")?;
+    let center_shift = [0.0, 0.0, -height / 2.0];
+    let body = with_children(ev, children, env, body, center_shift)?;
     Ok(Some(place(
         body,
         [2.0 * maxr, 2.0 * maxr, height],
-        [0.0, 0.0, -height / 2.0],
+        center_shift,
         anchor,
         spin,
         orient,
@@ -393,7 +415,13 @@ fn refuse_cyl(args: &EArgs, pos: Pos) -> Result<(), Diag> {
     Ok(())
 }
 
-fn tube(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+fn tube(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
     check_named(args, "tube", TUBE_ARGS, pos)?;
     check_positional(args, "tube", 7, pos)?;
     refuse_tube(args, pos)?;
@@ -449,6 +477,7 @@ fn tube(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     )?;
     let spin = spin_arg(args, pos, "tube")?;
     let orient = orient_arg(args, pos, "tube")?;
+    let body = with_children(ev, children, env, body, [0.0, 0.0, 0.0])?;
     Ok(Some(place(
         body,
         [2.0 * outer, 2.0 * outer, height],
@@ -510,7 +539,13 @@ fn refuse_tube(args: &EArgs, pos: Pos) -> Result<(), Diag> {
     Ok(())
 }
 
-fn wedge(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+fn wedge(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
     check_named(args, "wedge", WEDGE_ARGS, pos)?;
     check_positional(args, "wedge", 2, pos)?;
     let size = match args.named("size").or_else(|| args.pos(0)) {
@@ -546,10 +581,17 @@ fn wedge(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     let spin = spin_arg(args, pos, "wedge")?;
     let orient = orient_arg(args, pos, "wedge")?;
     let center_shift = neg(mul_scalar(size, 0.5));
+    let body = with_children(ev, children, env, body, center_shift)?;
     Ok(Some(place(body, size, center_shift, anchor, spin, orient)))
 }
 
-fn pie_slice(args: &EArgs, pos: Pos, env: &Env) -> Result<Option<Shape>, Diag> {
+fn pie_slice(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
     check_named(args, "pie_slice", PIE_ARGS, pos)?;
     check_positional(args, "pie_slice", 4, pos)?;
     let height = length_arg(args, "pie_slice", pos)?;
@@ -621,10 +663,12 @@ fn pie_slice(args: &EArgs, pos: Pos, env: &Env) -> Result<Option<Shape>, Diag> {
     )?;
     let spin = spin_arg(args, pos, "pie_slice")?;
     let orient = orient_arg(args, pos, "pie_slice")?;
+    let center_shift = [0.0, 0.0, -height / 2.0];
+    let body = with_children(ev, children, env, body, center_shift)?;
     Ok(Some(place(
         body,
         [2.0 * maxr, 2.0 * maxr, height],
-        [0.0, 0.0, -height / 2.0],
+        center_shift,
         anchor,
         spin,
         orient,

@@ -126,6 +126,16 @@ fn emit(s: &Shape, out: &mut String) {
                 "(failwith \"the Modelling DSL cannot express edge blends; export this document as a Geometry tree instead\")",
             );
         }
+        Shape::Hull(_)
+        | Shape::Offset { .. }
+        | Shape::RotateExtrude { .. }
+        | Shape::Projection { .. }
+        | Shape::Resize { .. }
+        | Shape::Affine { .. } => {
+            out.push_str(
+                "(failwith \"the Modelling DSL cannot express hull, offset, revolve, projection, resize or a general transform; export this document as a Geometry tree instead\")",
+            );
+        }
     }
 }
 

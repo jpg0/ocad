@@ -15,6 +15,52 @@ struct SingleRot {
     vector: bool,
 }
 
+struct Shear {
+    factor: &'static str,
+    angle: &'static str,
+    row: usize,
+    column: usize,
+}
+
+const SHEARS: [Shear; 6] = [
+    Shear {
+        factor: "sxy",
+        angle: "axy",
+        row: 0,
+        column: 1,
+    },
+    Shear {
+        factor: "sxz",
+        angle: "axz",
+        row: 0,
+        column: 2,
+    },
+    Shear {
+        factor: "syx",
+        angle: "ayx",
+        row: 1,
+        column: 0,
+    },
+    Shear {
+        factor: "syz",
+        angle: "ayz",
+        row: 1,
+        column: 2,
+    },
+    Shear {
+        factor: "szx",
+        angle: "azx",
+        row: 2,
+        column: 0,
+    },
+    Shear {
+        factor: "szy",
+        angle: "azy",
+        row: 2,
+        column: 1,
+    },
+];
+
 pub(crate) fn call(
     ev: &mut Evaluator,
     name: &str,
@@ -140,11 +186,7 @@ pub(crate) fn call(
         ),
         "rot" => rot(ev, args, children, pos, env),
         "zscale" => zscale(ev, args, children, pos, env),
-        "skew" => Err(Diag::eval(
-            pos,
-            "`skew()` applies a shear, which the Geometry tree has no op for; the importer \
-refuses it rather than approximate the geometry",
-        )),
+        "skew" => skew(ev, args, children, pos, env),
         other => Err(crate::builtins::unsupported_module(other, pos)),
     }
 }
@@ -301,6 +343,86 @@ fn zscale(
     };
     let cp = cp_arg(args, "zscale", true, pos)?;
     Ok(children_union(ev, children, env)?.map(|s| scale_with_cp(s, [1.0, 1.0, z], cp)))
+}
+
+fn skew(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &Env,
+) -> Result<Option<Shape>, Diag> {
+    check_named(
+        args,
+        "skew",
+        &[
+            "p", "sxy", "axy", "sxz", "axz", "syx", "ayx", "syz", "ayz", "szx", "azx", "szy", "azy",
+        ],
+        pos,
+    )?;
+    if !args.positional.is_empty() {
+        return Err(Diag::eval(
+            pos,
+            "skew(): positional arguments bind to `p`, which the module form does not accept",
+        ));
+    }
+    ensure_no_point(args, "skew", pos)?;
+    let mut matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let mut shear = false;
+    for axis in SHEARS {
+        let factor = shear_factor(args, &axis, pos)?;
+        shear |= factor != 0.0;
+        matrix[axis.row * 4 + axis.column] = factor;
+    }
+    let child = children_union(ev, children, env)?;
+    if !shear {
+        return Ok(child);
+    }
+    Ok(child.map(|s| Shape::Affine {
+        child: Box::new(s),
+        matrix,
+    }))
+}
+
+fn shear_factor(args: &EArgs, shear: &Shear, pos: Pos) -> Result<f64, Diag> {
+    let factor = args.named(shear.factor).filter(|v| !v.is_undef());
+    let angle = args.named(shear.angle).filter(|v| !v.is_undef());
+    match (factor, angle) {
+        (Some(_), Some(_)) => Err(Diag::eval(
+            pos,
+            format!(
+                "skew(): give either `{}` or `{}`, not both",
+                shear.factor, shear.angle
+            ),
+        )),
+        (None, None) => Ok(0.0),
+        (Some(value), None) => {
+            let factor = value.as_num().ok_or_else(|| {
+                Diag::eval(pos, format!("skew(): `{}` must be a number", shear.factor))
+            })?;
+            finite_factor(factor, shear.factor, pos)
+        }
+        (None, Some(value)) => {
+            let degrees = value.as_num().ok_or_else(|| {
+                Diag::eval(
+                    pos,
+                    format!("skew(): `{}` must be a number of degrees", shear.angle),
+                )
+            })?;
+            finite_factor(degrees.to_radians().tan(), shear.angle, pos)
+        }
+    }
+}
+
+fn finite_factor(value: f64, param: &str, pos: Pos) -> Result<f64, Diag> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Diag::eval(
+            pos,
+            format!("skew(): `{param}` must be a finite skew factor"),
+        ))
+    }
 }
 
 fn angles_arg(

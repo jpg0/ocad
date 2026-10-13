@@ -402,8 +402,16 @@ fn pie_slice_full_turn_is_refused() {
 }
 
 #[test]
-fn children_of_a_shape_module_are_refused_not_dropped() {
-    let d = diag("cuboid(2) cube(1);");
-    assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("children"), "{}", d.message);
+fn children_of_a_shape_module_are_unioned_with_it_not_dropped() {
+    let j = json("cuboid(2) cube(1);");
+    assert!(j.contains(r#""type":"Union""#), "{j}");
+    assert!(j.contains(r#""type":"Cube","size":[1.0,1.0,1.0]"#), "{j}");
+    let t = scene("cuboid(2) cube(1);");
+    match t.nodes.get(&t.root).expect("a root op") {
+        Op::Translate { child, offset } => {
+            assert_eq!(offset, &[-1.0, -1.0, -1.0]);
+            assert!(matches!(t.nodes.get(child), Some(Op::Union { .. })));
+        }
+        other => panic!("expected the anchored cuboid to be a Translate, got {other:?}"),
+    }
 }

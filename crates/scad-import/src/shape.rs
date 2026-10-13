@@ -48,9 +48,40 @@ pub enum Shape {
         radius: f64,
         chamfer: bool,
     },
+    Hull(Box<Shape>),
+    Offset {
+        child: Box<Shape>,
+        delta: f64,
+        segments: u32,
+    },
+    RotateExtrude {
+        child: Box<Shape>,
+        angle: f64,
+        segments: u32,
+    },
+    Projection {
+        child: Box<Shape>,
+        cut: bool,
+    },
+    Resize {
+        child: Box<Shape>,
+        size: [f64; 3],
+        auto: [bool; 3],
+    },
+    Affine {
+        child: Box<Shape>,
+        matrix: [f64; 12],
+    },
 }
 
 impl Shape {
+    pub fn affine(self, matrix: [f64; 12]) -> Shape {
+        Shape::Affine {
+            child: Box::new(self),
+            matrix,
+        }
+    }
+
     pub fn translate(mut self, by: [f64; 3]) -> Shape {
         if by == [0.0, 0.0, 0.0] {
             return self;

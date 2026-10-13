@@ -174,6 +174,53 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
                 chamfer: *chamfer,
             }
         }
+        Shape::Hull(child) => {
+            let child = go(b, child);
+            Op::Hull { child }
+        }
+        Shape::Offset {
+            child,
+            delta,
+            segments,
+        } => {
+            let child = go(b, child);
+            Op::Offset {
+                child,
+                delta: clean(*delta),
+                segments: *segments,
+            }
+        }
+        Shape::RotateExtrude {
+            child,
+            angle,
+            segments,
+        } => {
+            let child = go(b, child);
+            Op::RotateExtrude {
+                child,
+                angle: clean(*angle),
+                segments: *segments,
+            }
+        }
+        Shape::Projection { child, cut } => {
+            let child = go(b, child);
+            Op::Projection { child, cut: *cut }
+        }
+        Shape::Resize { child, size, auto } => {
+            let child = go(b, child);
+            Op::Resize {
+                child,
+                size: clean3(*size),
+                auto: *auto,
+            }
+        }
+        Shape::Affine { child, matrix } => {
+            let child = go(b, child);
+            Op::Affine {
+                child,
+                matrix: *matrix,
+            }
+        }
     };
     b.intern(op)
 }

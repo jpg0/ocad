@@ -103,7 +103,8 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<So
         | Op::Resize { .. }
         | Op::Projection { .. }
         | Op::Hull { .. }
-        | Op::EdgeBlend { .. } => {
+        | Op::EdgeBlend { .. }
+        | Op::Affine { .. } => {
             return Err(anyhow!(
                 "the vcad backend has no implementation for 2D geometry, extrusion, offset, resize, projection or hull; run kernel-host with --backend occt"
             ));

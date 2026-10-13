@@ -134,12 +134,14 @@ every other 2D feature consumes or produces a planar face.
 |---|---|---|
 | `square` / `circle` / `polygon` | `occt/sketch.rs` | done |
 | `linear_extrude` | `occt/extrude.rs` | done |
-| `rotate_extrude` | `occt/revolve.rs` | in progress |
-| `offset` (2D) | `occt/offset.rs` | in progress |
-| `hull` | `occt/hull.rs` | in progress |
-| `resize` | `occt/resize.rs` | in progress |
-| `projection(cut=true)` | `occt/projection.rs` | in progress |
-| importer: `square`/`circle`/`polygon`/`linear_extrude` | `crates/scad-import` | in progress |
+| `rotate_extrude` | `occt/revolve.rs` | done |
+| `offset` (2D, sharp join) | `occt/offset.rs` | done |
+| `hull` (2D and 3D) | `occt/hull.rs` | done |
+| `resize` | `occt/resize.rs` | done |
+| `projection(cut=true)` | `occt/projection.rs` | done |
+| importer: `square`/`circle`/`polygon`/`linear_extrude` | `crates/scad-import` | done |
+| importer: `hull`/`offset`/`rotate_extrude`/`projection`/`resize` | `crates/scad-import` | done |
+| BOSL2 | `crates/scad-import/src/bosl2/` | see `bosl2-equivalents.md` |
 
 Out of reach with the current FFI bindings, and left as loud refusals: `text`
 (no `Font_BRepFont` bridge), `surface` (no surface-fitting builder),

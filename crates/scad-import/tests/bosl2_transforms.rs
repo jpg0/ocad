@@ -167,12 +167,78 @@ fn rot_refuses_both_forms_at_once() {
     assert!(d.message.contains("together"), "{}", d.message);
 }
 
+fn affine_matrix(src: &str) -> [f64; 12] {
+    match root_op(src) {
+        Op::Affine { matrix, .. } => matrix,
+        other => panic!("expected an Affine, got {other:?}"),
+    }
+}
+
 #[test]
-fn skew_is_refused_by_name() {
-    let d = diag("skew(szx=-0.1) cube(1);");
+fn skew_lowers_to_the_bosl2_affine_matrix() {
+    assert_eq!(
+        affine_matrix("skew(sxy=0.5) cube(1);"),
+        [1.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    );
+    assert_eq!(
+        affine_matrix("skew(szx=-0.1) cube(1);"),
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -0.1, 0.0, 1.0, 0.0]
+    );
+    assert_eq!(
+        affine_matrix("skew(sxy=0.5, syx=0.3, szy=0.75) cube(1);"),
+        [1.0, 0.5, 0.0, 0.0, 0.3, 1.0, 0.0, 0.0, 0.0, 0.75, 1.0, 0.0]
+    );
+    assert_eq!(
+        affine_matrix("skew(sxz=1, syz=1, szx=1) cube(1);"),
+        [1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]
+    );
+}
+
+#[test]
+fn skew_angles_are_tangents() {
+    for (angle, factor) in [
+        ("axy", "sxy"),
+        ("axz", "sxz"),
+        ("ayx", "syx"),
+        ("ayz", "syz"),
+        ("azx", "szx"),
+        ("azy", "szy"),
+    ] {
+        let by_angle = affine_matrix(&format!("skew({angle}=30) cube(1);"));
+        let by_factor = affine_matrix(&format!("skew({factor}=tan(30)) cube(1);"));
+        assert_eq!(by_angle, by_factor, "{angle} does not match {factor}");
+    }
+}
+
+#[test]
+fn a_shear_free_skew_leaves_the_child_alone() {
+    assert!(matches!(root_op("skew() cube(1);"), Op::Cube { .. }));
+    assert!(matches!(root_op("skew(sxy=0) cube(1);"), Op::Cube { .. }));
+    for src in ["skew();", "skew(szx=-0.1);"] {
+        let d = diag(src);
+        assert_eq!(d.phase, Phase::Eval);
+        assert!(d.message.contains("no geometry"), "{src}: {}", d.message);
+    }
+}
+
+#[test]
+fn skew_refuses_a_parameter_form_it_cannot_honour() {
+    let d = diag("skew(p=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]) cube(1);");
     assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("skew"), "{}", d.message);
-    assert!(d.message.contains("shear"), "{}", d.message);
+    assert!(d.message.contains("p="), "{}", d.message);
+    let d = diag("skew(0.5) cube(1);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("p"), "{}", d.message);
+    let d = diag("skew(sxy=0.5, axy=30) cube(1);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("sxy"), "{}", d.message);
+    assert!(d.message.contains("axy"), "{}", d.message);
+    let d = diag("skew(sxy=[1,2]) cube(1);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("sxy"), "{}", d.message);
+    let d = diag("skew(silly=1) cube(1);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("silly"), "{}", d.message);
 }
 
 #[test]

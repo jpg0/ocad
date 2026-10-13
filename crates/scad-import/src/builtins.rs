@@ -104,6 +104,11 @@ pub(crate) fn call_module(
         "intersection" => intersection(ev, children, pos, env),
 
         "linear_extrude" => linear_extrude(ev, args, children, pos, env),
+        "hull" => hull(ev, args, children, pos, env),
+        "offset" => offset(ev, args, children, pos, env),
+        "rotate_extrude" => rotate_extrude(ev, args, children, pos, env),
+        "projection" => projection(ev, args, children, pos, env),
+        "resize" => resize(ev, args, children, pos, env),
 
         "color" => Ok(children_union(ev, children, env)?),
         "render" => Ok(children_union(ev, children, env)?),
@@ -484,6 +489,241 @@ fn linear_extrude(
     }))
 }
 
+fn hull(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    known_args(args, pos, "hull()", &["convexity"])?;
+    let child = children_union(ev, children, env)?
+        .ok_or_else(|| Diag::eval(pos, "hull() needs at least one child"))?;
+    Ok(Some(Shape::Hull(Box::new(child))))
+}
+
+fn offset(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    known_args(
+        args,
+        pos,
+        "offset()",
+        &["r", "delta", "chamfer", "convexity"],
+    )?;
+    let number = |name: &str, idx: usize| match args.get(name, idx) {
+        None => Ok(None),
+        Some(v) => v.as_num().map(Some).ok_or_else(|| {
+            Diag::eval(
+                pos,
+                format!("offset(): `{name}` must be a number, got {}", v.type_name()),
+            )
+        }),
+    };
+    let r = number("r", 0)?.unwrap_or(0.0);
+    if r != 0.0 {
+        return Err(Diag::eval(
+            pos,
+            "offset(): `r=` sweeps a circle around the outline, which rounds the corners; the \
+             Kernel's offset op models only the sharp (mitered) join, so the importer refuses `r=` \
+             instead of silently returning a mitered outline — use `delta=` for the sharp offset the \
+             Geometry tree can carry",
+        ));
+    }
+    if args.get("chamfer", 2).map(Value::truthy).unwrap_or(false) {
+        return Err(Diag::eval(
+            pos,
+            "offset(): `chamfer=true` cuts the corners of a `delta=` offset with a straight line; the \
+             Kernel's offset op models only the sharp (mitered) join, so the importer refuses \
+             `chamfer=` instead of silently returning an unchamfered outline",
+        ));
+    }
+    let delta = number("delta", 1)?.unwrap_or(0.0);
+    let child = children_union(ev, children, env)?
+        .ok_or_else(|| Diag::eval(pos, "offset() needs a 2D child"))?;
+    if !is_2d(&child) {
+        return Err(Diag::eval(
+            pos,
+            "offset() of a 3D child is not supported: the Geometry tree's Offset op grows or shrinks \
+             a 2D region only, so the importer refuses the 3D form instead of returning the unoffset \
+             solid",
+        ));
+    }
+    Ok(Some(Shape::Offset {
+        child: Box::new(child),
+        delta,
+        segments: circle_segments(args, env),
+    }))
+}
+
+fn rotate_extrude(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    known_args(args, pos, "rotate_extrude()", &["angle", "convexity"])?;
+    let angle = match args.get("angle", 0) {
+        None => 360.0,
+        Some(v) => v.as_num().ok_or_else(|| {
+            Diag::eval(
+                pos,
+                format!(
+                    "rotate_extrude(): `angle` must be a number of degrees, got {}",
+                    v.type_name()
+                ),
+            )
+        })?,
+    };
+    if !angle.is_finite() || !(0.0..=360.0).contains(&angle) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "rotate_extrude(): `angle` must be between 0 and 360 degrees, got {angle}; the Kernel \
+                 reads a negative or over-full turn as a full revolve"
+            ),
+        ));
+    }
+    let child = children_union(ev, children, env)?
+        .ok_or_else(|| Diag::eval(pos, "rotate_extrude() needs a 2D child"))?;
+    if !is_2d(&child) {
+        return Err(Diag::eval(
+            pos,
+            "rotate_extrude() needs a 2D child (a square, circle, polygon or 2D region) to revolve \
+             about the Z axis; the child is 3D, so there is no profile",
+        ));
+    }
+    Ok(Some(Shape::RotateExtrude {
+        child: Box::new(child),
+        angle,
+        segments: circle_segments(args, env),
+    }))
+}
+
+fn projection(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    known_args(args, pos, "projection()", &["cut", "convexity"])?;
+    let cut = args.get("cut", 0).map(Value::truthy).unwrap_or(false);
+    let child = children_union(ev, children, env)?
+        .ok_or_else(|| Diag::eval(pos, "projection() needs a child"))?;
+    Ok(Some(Shape::Projection {
+        child: Box::new(child),
+        cut,
+    }))
+}
+
+fn resize(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
+    known_args(args, pos, "resize()", &["newsize", "auto", "convexity"])?;
+    let newsize = args
+        .get("newsize", 0)
+        .ok_or_else(|| Diag::eval(pos, "resize() needs `newsize`"))?;
+    let size = newsize.as_vec3(true).map_err(|e| {
+        Diag::eval(
+            pos,
+            format!("resize(): `newsize` {e}; give a number or a 3-vector"),
+        )
+    })?;
+    let requested = match args.get("auto", 1) {
+        None => [false; 3],
+        Some(v) => bools3(v).map_err(|e| Diag::eval(pos, format!("resize(): `auto` {e}")))?,
+    };
+    let child = children_union(ev, children, env)?
+        .ok_or_else(|| Diag::eval(pos, "resize() needs a child"))?;
+    let mut auto = [false; 3];
+    for (i, target) in size.iter().enumerate() {
+        if *target != 0.0 {
+            continue;
+        }
+        if !requested[i] {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "resize(): `newsize` entry {} is 0, which OpenSCAD reads as leaving that dimension \
+                     alone; the Kernel's Resize op models only explicit target sizes plus the \
+                     auto-scaling derived from them, so the importer refuses it instead of collapsing \
+                     the dimension — give a non-zero target, or set `auto` for that axis",
+                    i + 1
+                ),
+            ));
+        }
+        auto[i] = true;
+    }
+    if size.iter().all(|target| *target == 0.0) {
+        return Err(Diag::eval(
+            pos,
+            "resize(): every `newsize` entry is 0, so no dimension is left to derive the auto-scale \
+             factor from",
+        ));
+    }
+    Ok(Some(Shape::Resize {
+        child: Box::new(child),
+        size,
+        auto,
+    }))
+}
+
+fn is_2d(s: &Shape) -> bool {
+    match s {
+        Shape::Square { .. } | Shape::Circle { .. } | Shape::Polygon(_) => true,
+        Shape::Union(a, b) | Shape::Difference(a, b) | Shape::Intersection(a, b) => {
+            is_2d(a) && is_2d(b)
+        }
+        Shape::Translate(by, child) => by[2] == 0.0 && is_2d(child),
+        Shape::Rotate(angles, child) => angles[0] == 0.0 && angles[1] == 0.0 && is_2d(child),
+        Shape::Scale(by, child) => by[2] != 0.0 && is_2d(child),
+        Shape::Mirror { normal, child, .. } => normal[2] == 0.0 && is_2d(child),
+        Shape::Offset { child, .. } => is_2d(child),
+        Shape::Projection { cut, .. } => *cut,
+        Shape::Hull(child) => is_2d(child),
+        _ => false,
+    }
+}
+
+fn bools3(v: &Value) -> Result<[bool; 3], String> {
+    match v.as_list() {
+        None => Ok([v.truthy(); 3]),
+        Some(items) if items.len() == 3 => {
+            Ok([items[0].truthy(), items[1].truthy(), items[2].truthy()])
+        }
+        Some(items) => Err(format!(
+            "must be a boolean or a 3-vector, got {} elements",
+            items.len()
+        )),
+    }
+}
+
+fn known_args(args: &EArgs, pos: Pos, ctx: &str, allowed: &[&str]) -> Result<(), Diag> {
+    for name in args.named.keys() {
+        if name.starts_with('$') || allowed.contains(&name.as_str()) {
+            continue;
+        }
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{ctx}: `{name}` is not an argument of {ctx}, and the importer refuses arguments it \
+                 cannot honour"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn rotate(
     ev: &mut Evaluator,
     args: &EArgs,
@@ -539,70 +779,62 @@ fn multmatrix(
     let rows = m
         .as_list()
         .ok_or_else(|| Diag::eval(pos, "multmatrix(): the matrix must be a list of rows"))?;
-    let mut mat = [[0.0f64; 4]; 4];
-    if rows.len() != 4 {
+    if !(3..=4).contains(&rows.len()) {
         return Err(Diag::eval(
             pos,
-            "multmatrix(): only 4x4 matrices are supported (2D and 4x3 are not)",
+            "multmatrix(): the matrix must have 3 or 4 rows",
         ));
     }
-    for (i, row) in rows.iter().enumerate() {
-        let r = row
+    let width = rows[0]
+        .as_list()
+        .map(|row| row.len())
+        .ok_or_else(|| Diag::eval(pos, "multmatrix(): row 0 is not a list"))?;
+    if !(3..=4).contains(&width) {
+        return Err(Diag::eval(
+            pos,
+            "multmatrix(): each row needs 3 or 4 columns",
+        ));
+    }
+    let mut matrix = [0.0f64; 12];
+    for (i, row) in rows.iter().enumerate().take(3) {
+        let entries = row
             .as_list()
             .ok_or_else(|| Diag::eval(pos, format!("multmatrix(): row {i} is not a list")))?;
-        if r.len() != 4 {
+        if entries.len() != width {
             return Err(Diag::eval(
                 pos,
-                "multmatrix(): only 4x4 matrices are supported",
+                format!(
+                    "multmatrix(): row {i} has {} columns, the others have {width}",
+                    entries.len()
+                ),
             ));
         }
-        for (j, c) in r.iter().enumerate() {
-            mat[i][j] = c
+        for (j, entry) in entries.iter().enumerate() {
+            let value = entry
                 .as_num()
                 .ok_or_else(|| Diag::eval(pos, "multmatrix(): every entry must be a number"))?;
+            matrix[i * 4 + j] = value;
         }
     }
-    let col = |j: usize| [mat[0][j], mat[1][j], mat[2][j]];
-    let t = [mat[0][3], mat[1][3], mat[2][3]];
-    let (c0, c1, c2) = (col(0), col(1), col(2));
-    let (sx, sy, sz) = (shape::norm(c0), shape::norm(c1), shape::norm(c2));
-    if sx == 0.0 || sy == 0.0 || sz == 0.0 {
-        return Err(Diag::eval(pos, "multmatrix(): the matrix is singular"));
-    }
-    let r = [
-        c0[0] / sx,
-        c1[0] / sy,
-        c2[0] / sz,
-        c0[1] / sx,
-        c1[1] / sy,
-        c2[1] / sz,
-        c0[2] / sx,
-        c1[2] / sy,
-        c2[2] / sz,
-    ];
-    if !is_orthonormal(r) {
-        ev.warn(format!(
-            "{pos}: multmatrix() has a shear; it was approximated as rotate·scale"
-        ));
-    }
-    let euler = shape::vcad_euler_from_matrix(r);
-    Ok(
-        children_union(ev, children, env)?
-            .map(|s| s.scale([sx, sy, sz]).rotate(euler).translate(t)),
-    )
-}
-
-fn is_orthonormal(m: [f64; 9]) -> bool {
-    let mut gram = [0.0; 9];
-    for i in 0..3 {
-        for j in 0..3 {
-            gram[i * 3 + j] = (0..3).map(|k| m[k * 3 + i] * m[k * 3 + j]).sum();
+    if rows.len() == 4 {
+        let affine_row = match rows[3].as_list().map(|r| r.to_vec()) {
+            Some(entries) if entries.len() == 3 => {
+                entries.iter().all(|entry| entry.as_num() == Some(0.0))
+            }
+            Some(entries) if entries.len() == 4 => {
+                entries[..3].iter().all(|entry| entry.as_num() == Some(0.0))
+                    && entries[3].as_num() == Some(1.0)
+            }
+            _ => false,
+        };
+        if !affine_row {
+            return Err(Diag::eval(
+                pos,
+                "multmatrix(): the last row must be 0 0 0 1 (a projective transform is not a Geometry-tree shape)",
+            ));
         }
     }
-    let id = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    gram.iter()
-        .zip(id.iter())
-        .all(|(a, b)| (a - b).abs() < 1e-6)
+    Ok(children_union(ev, children, env)?.map(|s| s.affine(matrix)))
 }
 
 fn difference(
@@ -690,12 +922,9 @@ fn fold_numbers(args: &EArgs, min: bool, pos: Pos, name: &str) -> Result<f64, Di
 
 pub(crate) fn unsupported_module(name: &str, pos: Pos) -> Diag {
     let reason = match name {
-        "rotate_extrude" | "projection" | "text" | "offset" => "it has no Geometry-tree op yet",
+        "text" => "it has no Geometry-tree op yet",
         "polyhedron" => "a general polyhedron has no Geometry-tree op",
-        "hull" | "minkowski" => {
-            "`hull`/`minkowski` are set operations the Geometry tree does not carry"
-        }
-        "resize" => "`resize` is not a Geometry-tree transform",
+        "minkowski" => "`minkowski` is a set operation the Geometry tree does not carry",
         "surface" | "import" | "import_stl" | "import_dxf" | "import_off" | "import_obj" => {
             "file imports read external data, which cannot be content-addressed (ADR-0005)"
         }

@@ -6,6 +6,7 @@ use crate::geometry::{Mesh, NodeId, Op, Tessellation, Tree};
 use crate::kernel::{Evaluation, Fidelity, Kernel};
 
 mod extrude;
+mod affine;
 mod edge_blend;
 mod hull;
 mod offset;
@@ -132,6 +133,10 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
         } => {
             let inner = eval(tree, *child, memo)?;
             edge_blend::edge_blend(&inner, *radius, *chamfer)?
+        }
+        Op::Affine { child, matrix } => {
+            let inner = eval(tree, *child, memo)?;
+            affine::affine(&inner, *matrix)?
         }
     };
     memo.insert(id, clone_shape(&shape));

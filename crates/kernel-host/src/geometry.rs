@@ -114,6 +114,10 @@ pub enum Op {
         radius: f64,
         chamfer: bool,
     },
+    Affine {
+        child: NodeId,
+        matrix: [f64; 12],
+    },
 }
 
 #[cfg(feature = "vcad")]
@@ -199,7 +203,8 @@ impl Op {
             | Op::Resize { .. }
             | Op::Projection { .. }
             | Op::Hull { .. }
-            | Op::EdgeBlend { .. } => return None,
+            | Op::EdgeBlend { .. }
+            | Op::Affine { .. } => return None,
         };
         Some(op)
     }
