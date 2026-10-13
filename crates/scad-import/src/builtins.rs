@@ -169,6 +169,7 @@ pub(crate) fn call_function(
     let un = |x: f64| x.to_degrees();
 
     Ok(match name {
+        "version_num" => Value::Num(20210100.0),
         "abs" => Value::Num(n(0)?.abs()),
         "sign" => Value::Num(n(0)?.signum()),
         "floor" => Value::Num(n(0)?.floor()),

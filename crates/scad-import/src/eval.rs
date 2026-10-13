@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::ast::*;
 use crate::diag::Diag;
+use crate::libraries::{self, Library};
 use crate::shape::{self, Shape};
 use crate::value::{range_values, Closure, Env, Value};
 
@@ -61,6 +62,7 @@ pub struct Evaluator {
     pub(crate) functions: HashMap<String, Rc<UserFunction>>,
     base_dir: PathBuf,
     include_stack: Vec<PathBuf>,
+    libraries: BTreeSet<Library>,
     pub(crate) warnings: Vec<String>,
     frames: Vec<Frame>,
     root_override: Option<Shape>,
@@ -74,6 +76,7 @@ impl Evaluator {
             functions: HashMap::new(),
             base_dir: base_dir.into(),
             include_stack: Vec::new(),
+            libraries: BTreeSet::new(),
             warnings: Vec::new(),
             frames: Vec::new(),
             root_override: None,
@@ -200,6 +203,11 @@ impl Evaluator {
         env: &Env,
         definitions_only: bool,
     ) -> Result<Option<Shape>, Diag> {
+        if let Some(library) = libraries::identify(path) {
+            self.enable_library(library, env);
+            return Ok(None);
+        }
+
         let file = self.resolve_include(path, pos)?;
         let text = std::fs::read_to_string(&file)
             .map_err(|e| Diag::eval(pos, format!("cannot read {}: {e}", file.display())))?;
@@ -245,6 +253,18 @@ impl Evaluator {
         self.base_dir = old_dir;
         self.include_stack.pop();
         result
+    }
+
+    fn enable_library(&mut self, library: Library, env: &Env) {
+        if !self.libraries.insert(library) {
+            return;
+        }
+        for (name, vector) in libraries::constants(library) {
+            env.set(
+                name,
+                Value::List(Rc::new(vector.iter().map(|c| Value::Num(*c)).collect())),
+            );
+        }
     }
 
     fn eval_for(
@@ -473,22 +493,19 @@ impl Evaluator {
                             .map(|(x, y)| Value::Num(f(*x, *y)))
                             .collect(),
                     )),
-                    (Some(xs), None) => {
-                        let y = b.as_num().expect("checked above");
-                        Ok(Value::list(
+                    (Some(xs), None) => match b.as_num() {
+                        Some(y) => Ok(Value::list(
                             xs.iter().map(|x| Value::Num(f(*x, y))).collect(),
-                        ))
-                    }
-                    (None, Some(ys)) => {
-                        let x = a.as_num().expect("checked above");
-                        Ok(Value::list(
+                        )),
+                        None => Err(arith_error(pos, a, b, verb)),
+                    },
+                    (None, Some(ys)) => match a.as_num() {
+                        Some(x) => Ok(Value::list(
                             ys.iter().map(|y| Value::Num(f(x, *y))).collect(),
-                        ))
-                    }
-                    _ => Err(Diag::eval(
-                        pos,
-                        format!("cannot {verb} {} and {}", a.type_name(), b.type_name()),
-                    )),
+                        )),
+                        None => Err(arith_error(pos, a, b, verb)),
+                    },
+                    _ => Err(arith_error(pos, a, b, verb)),
                 }
             }
         }
@@ -744,7 +761,16 @@ impl Evaluator {
         let resolved = if candidate.is_absolute() {
             candidate.to_path_buf()
         } else {
-            self.base_dir.join(candidate)
+            let local = self.base_dir.join(candidate);
+            if local.exists() {
+                local
+            } else {
+                libraries::search_paths()
+                    .into_iter()
+                    .map(|dir| dir.join(candidate))
+                    .find(|path| path.exists())
+                    .unwrap_or(local)
+            }
         };
         let canonical = resolved.canonicalize().map_err(|_| {
             Diag::eval(
@@ -776,6 +802,22 @@ fn default_special_vars() -> Vec<(String, Value)> {
         ("$preview".to_string(), Value::Bool(false)),
         ("$children".to_string(), Value::Num(0.0)),
     ]
+}
+
+fn arith_error(pos: Pos, a: &Value, b: &Value, verb: &str) -> Diag {
+    if a.is_undef() || b.is_undef() {
+        Diag::eval(
+            pos,
+            format!(
+                "cannot {verb} an undefined value (a variable may be misspelled or not defined)"
+            ),
+        )
+    } else {
+        Diag::eval(
+            pos,
+            format!("cannot {verb} {} and {}", a.type_name(), b.type_name()),
+        )
+    }
 }
 
 fn vectorise(a: &Value, b: &Value) -> (Option<Vec<f64>>, Option<Vec<f64>>) {
