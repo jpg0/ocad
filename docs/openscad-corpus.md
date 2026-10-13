@@ -2,6 +2,11 @@
 
 Status: analysis of 90 `.scad` files (65 excluding `backups/` and `_unsaved-backups/`).
 
+Current: **16 of 65 import, 14 render**, measured by importing and then rendering
+every Model through the OCCT backend. The Shell needs `--backend occt` (or
+View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The two
+`roof-wall-clamshell` Models import but do not render — see Known issues.
+
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by
 name (ADR-0013); the question is which refusals to turn into features.
@@ -141,7 +146,10 @@ every other 2D feature consumes or produces a planar face.
 | `projection(cut=true)` | `occt/projection.rs` | done |
 | importer: `square`/`circle`/`polygon`/`linear_extrude` | `crates/scad-import` | done |
 | importer: `hull`/`offset`/`rotate_extrude`/`projection`/`resize` | `crates/scad-import` | done |
-| BOSL2 | `crates/scad-import/src/bosl2/` | see `bosl2-equivalents.md` |
+| BOSL2 modules | `crates/scad-import/src/bosl2/` | see `bosl2-equivalents.md` |
+| BOSL2 **function** forms | `crates/scad-import/src/bosl2/` | done: `circle`, `ellipse`, `ring`, `round_corners`, `arc` (point paths) and `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove` (4×4 matrices) |
+| boolean robustness | `occt/mod.rs` | fails loudly; thin-wall cut still unsupported (see Known issues) |
+| hull shell topology | `occt/hull.rs` | done: faces share edges and vertices |
 
 Out of reach with the current FFI bindings, and left as loud refusals: `text`
 (no `Font_BRepFont` bridge), `surface` (no surface-fitting builder),
@@ -171,16 +179,51 @@ and the importer mapping are missing. The current tests pin the sharp case
 
 ## Known issues found while wiring
 
-- **Boolean robustness on near-coincident surfaces.** `roof-wall-clamshell.scad`
-  imports but does not render: the cut of two nearly-coincident hulls either
-  returns an empty shape or runs for minutes. OpenSCAD renders it. This is the
-  OCCT boolean-robustness gap the capability matrix anticipated, and it needs a
-  tolerance strategy plus a `BRepCheck_Analyzer` pass so an empty result is
-  reported rather than passed off as `fidelity: analytic`.
-- **`children()` frame resolution.** Passing `children(0)` as a child to a module
-  whose body calls `children()` recurses forever, because `call_children` resolves
-  against the innermost frame rather than the frame active when the child was
-  captured. `experiments/fillets3d.scad` reaches it.
+- **Boolean robustness on a thin wall.** `roof-wall-clamshell.scad` imports but
+  does not render. Bisected: the failing node is
+  `Difference{ hullA, sphere ∪ hullB }`, where `hullB` sits strictly inside
+  `hullA` by 1.95–2.0 mm over a ~400 mm model — so the cut is a **2 mm shell
+  crossed by a sphere**, not a coincidence problem. OCCT 7.8's
+  `BRepAlgoAPI_Cut` computes for ~2 minutes and returns a shape with no faces.
+  It is not scale (1/10 and 1/100 give the same result) and not the grouping:
+  both `(A − hullB) − sphere` and `(A − sphere) − hullB` are *worse*, so
+  redistributing the difference does not rescue it.
+
+  Two changes landed. The Kernel now **fails loudly**, naming the op and both
+  nodes, instead of returning an empty mesh (a face-count check after every
+  boolean, so an empty result can no longer be reported as `fidelity: analytic`).
+  And `hull.rs` now builds a topologically valid shell — edges and vertices are
+  shared between faces, where previously every triangle owned its own, making the
+  "solid" an invalid B-rep (2702 faces / 8106 edges / 16212 vertices). Hull meshes
+  are unchanged and hull-vs-hull booleans got ~35% faster.
+
+  The remaining wall is the FFI layer: `opencascade-sys` bridges **no** boolean
+  robustness knob. `SetFuzzyValue`, `SetRunParallel`, `SetNonDestructive`,
+  `SetUseOBB` and `SetArguments`/`SetTools` are all absent, and only
+  `BRepAlgoAPI_Fuse` exposes `SetGlue`. `Message_ProgressRange` is opaque, so a
+  running BOP cannot even be aborted. Reaching them means vendoring the FFI crate
+  or writing our own bridge — and note a fuzzy value targets sub-micron
+  coincidence, so it is unlikely to be the cure for a genuine 2 mm wall; the
+  credible fix is OCCT 7.9+, whose boolean algorithm is substantially more robust.
+- **`offset` join kind.** `Op::Offset` carries only `delta` (sharp/mitered), so
+  the round form `offset(r = …)` — which the corpus mostly writes positionally —
+  is refused. See the follow-up section above; 8 Models.
 - **Inner forward references.** Only file-level definitions are pre-registered, so
   a module defined inside another module and called above its definition still
   fails (`magnifica tray+collector*.scad`).
+
+### Fixed while wiring
+
+- **`children()` frame resolution.** `call_children` used to resolve against the
+  innermost frame rather than the frame active when the child was captured, so
+  `module a(){ b() children(0); }` recursed forever. `Frame` now records the
+  capture-time parent and `call_children` walks that chain, matching OpenSCAD's
+  lexical scoping. `children(-1)` and `children(undef)` also used to select child 0
+  and *all* children respectively; both now select nothing, as OpenSCAD does.
+- **Evaluator strictness.** An out-of-range or negative list index, and a vector
+  component a short vector does not have (`[1,2].z`), now evaluate to `undef`
+  instead of erroring, matching OpenSCAD. Note two *deliberate* divergences remain,
+  because OpenSCAD returns `undef` and we prefer to catch typos: an unknown vector
+  field (`p.w`) and a member of a scalar (`(5).x`) still error loudly.
+- **A 2-vector `translate`.** OpenSCAD treats `translate([5,7])` as
+  `translate([5,7,0])`; we rejected it. Several Models use it.

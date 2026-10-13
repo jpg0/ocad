@@ -97,8 +97,8 @@ single new `Op` plus its OCCT implementation.
 
 ## Status
 
-Implemented (each with its own test suite; `cargo test -p scad-import` is 108
-tests, `cargo test -p kernel-host --features occt-builtin` is 33):
+Implemented (each with its own test suite; `cargo test -p scad-import` is 200
+tests, `cargo test -p kernel-host --features occt-builtin` is 48):
 
 | group | tests | notes |
 |---|---|---|
@@ -108,6 +108,28 @@ tests, `cargo test -p kernel-host --features occt-builtin` is 33):
 | partitions/distributors | 14 | `top_half`, `bottom_half`, `grid_copies`, `yflip_copy` |
 | `edge_blend` (Kernel) | 4 | the fillet/chamfer the `cuboid` rounding lowers to |
 | attachments | 9 | see below |
+| function forms | 12 | `circle`/`ellipse`/`ring`/`round_corners`/`arc` return point paths; `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove` return 4×4 matrices |
+
+### Function forms
+
+OpenSCAD keeps function and module namespaces separate, and BOSL2 defines most of
+its shapes **both** ways. The module forms were implemented first; the function
+forms (which return a point path or a matrix rather than geometry) now are too,
+dispatched from `bosl2::call_function` before the unknown-function error. Every
+value is matched against real BOSL2's echoed output — `circle(r=5)` is 16 points,
+`ellipse(r=[12.565668612589091, 7.821903100420145], $fn=100)` is 100,
+`ring(r1=130, r2=110, angle=27, $fn=300)` is 46, `left(5)` is
+`[[1,0,0,-5],[0,1,0,0],[0,0,1,0],[0,0,0,1]]`.
+
+These forms also see `$fn`/`$fa`/`$fs` from the enclosing scope: the evaluation
+environment is threaded into `builtins::call_function` as well as
+`call_module`, so `packer2`'s `polygon(round_corners(ring2d, r=2), $fn=300)` — where
+the `$fn` is on the enclosing call, not the inner one — produces OpenSCAD's 428
+points rather than a default-tessellation approximation.
+
+Note the yield: the function form was the *first* error in ten Models, but only
+three became renderable, because the rest were gated by a further construct
+(`path_sweep`, `offset_sweep`/`os_circle`, or VNF algebra).
 
 ### The silent-argument trap is closed
 
@@ -123,13 +145,16 @@ modules now reject BOSL2-only arguments by name (`anchor`, `spin`, `orient`,
 against an enclosing parent, which BOSL2 resolves from `$parent` state the
 importer does not track, and inventing a parent would be worse than failing.
 Also refused, rather than approximated: `cuboid(edges=…)` and the other
-edge-subset selectors, the chamfer/rounding variants on `cyl`/`tube`, `arc` and
-`os_circle` (paths, which the tree cannot carry), `polygon(paths=)`,
+edge-subset selectors, the chamfer/rounding variants on `cyl`/`tube`, `os_circle`
+and `offset_stroke`, the `points=`/`corner=` forms of the path functions,
+`polygon(paths=)`,
 `grid_copies(stagger=…/inside=…)`, and `round_corners` given children (BOSL2's
 module there is `no_module()` and renders nothing).
 
 Still to do: `path_sweep`/`offset_sweep` (one more Kernel op), the edge-subset
-selectors, and everything in "Out of reach" above.
+selectors, and everything in "Out of reach" above. Two function forms are refused
+by name rather than approximated: `sphere()`, which returns a VNF the tree cannot
+carry, and `ring()` with no `angle`, which returns a region of two paths.
 
 ## Update: the include, children, and shear
 

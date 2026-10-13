@@ -90,11 +90,41 @@ coincident vertices and dropped degenerate triangles. vcad's mesh arrives alread
 welded, so it needed neither. This is backend-internal and does not touch the
 protocol.
 
+## Boolean robustness
+
+A boolean is now checked for an empty result: `boolean()` counts faces with a
+`TopExp_Explorer` over `TopAbs_FACE` and bails naming the operation and both
+nodes, so an empty cut can no longer come back as a mesh and be reported as
+`fidelity: analytic`.
+
+The thin-wall case is still unsupported. `roof-wall-clamshell.scad` cuts a
+**2 mm shell** — one hull strictly inside another by 1.95–2.0 mm over a ~400 mm
+model — with a sphere. OCCT 7.8 computes for ~2 minutes and returns a shape with
+no faces. It is not scale-relative (1/10 and 1/100 behave identically) and not the
+grouping: redistributing the difference as `(A − hullB) − sphere` or
+`(A − sphere) − hullB` is *worse*, not better. `hull.rs` was meanwhile rebuilt to
+produce a topologically valid shell — faces now share edges and vertices, where
+before every triangle owned its own, leaving an invalid B-rep at 2702 faces /
+8106 edges / 16212 vertices. That kept hull meshes identical, made hull-vs-hull
+booleans ~35% faster, and did not rescue the cut.
+
+The wall is the FFI layer: `opencascade-sys` 0.3 bridges **no** robustness knob.
+`SetFuzzyValue`, `SetRunParallel`, `SetNonDestructive`, `SetUseOBB` and
+`SetArguments`/`SetTools` are absent from every boolean class, and only
+`BRepAlgoAPI_Fuse` exposes `SetGlue`. `Message_ProgressRange` is opaque
+(constructor only), so a running BOP cannot even be aborted. Reaching them means
+vendoring the FFI crate or writing our own bridge. Note that a fuzzy value
+addresses sub-micron coincidence, so it is unlikely to be the cure for a genuine
+2 mm wall; OCCT 7.9+, whose boolean algorithm is substantially more robust, is the
+credible route — currently blocked by the `TopoDS` namespace change.
+
 ## Known gaps (deliberate, for the next pass)
 
-1. **No validity reporting.** `degradations` / `why_not_brep` are always empty.
-   A boolean can return an invalid shape with `IsDone() == true`; we should run
-   `BRepCheck_Analyzer` and map failures to `Degradation`.
+1. **No validity reporting beyond emptiness.** `degradations` / `why_not_brep` are
+   still always empty, and an empty boolean result is now an error rather than a
+   degradation. A boolean can also return a *non-empty but invalid* shape with
+   `IsDone() == true`; `BRepCheck_Analyzer` is not run, and mapping its failures to
+   `Degradation` is the next step.
 2. **Boolean failure is coarse.** We `bail!` on `IsDone() == false`; OCCT's
    `Message_Report` / `BOPAlgo_Alert` detail is dropped.
 3. **The weld tolerance is a fixed 1e-6 mm.** Fine for mm-scale parts; a
@@ -137,7 +167,11 @@ Two traps found while standing this up, both environmental rather than ours:
       `PipelineTests.testSelectsEachAvailableBackendAtRuntime` renders one Model
       through every compiled-in backend and checks the volume agrees.
 - [ ] A Rust-level parity test over closure and bounds, not just volume.
-- [ ] Derive `fidelity` / `degradations` from `BRepCheck_Analyzer`.
+- [ ] Derive `fidelity` / `degradations` from `BRepCheck_Analyzer` (an empty
+      result is now an error; validity is still not checked).
+- [ ] Resolve the thin-wall boolean (`roof-wall-clamshell`). This needs boolean
+      robustness knobs the current FFI does not bridge, so it means vendoring the
+      FFI crate or moving to OCCT 7.9+.
 - [ ] Make the weld tolerance scale-relative.
 - [ ] Confirm `Rotate` parity against vcad with a non-trivial angle triple.
 - [x] Thread the choice through the Shell: a View ▸ Kernel menu, persisted, with
