@@ -74,24 +74,24 @@ pub(crate) fn call_module(
         reject_bosl2_args(name, args, pos)?;
     }
     match name {
-        "cube" => prim_cube(args, pos),
-        "sphere" => prim_sphere(args, pos),
+        "cube" => prim_cube(args),
+        "sphere" => prim_sphere(args),
         "cylinder" => prim_cylinder(args, pos),
-        "square" => prim_square(args, pos),
-        "circle" => prim_circle(args, pos, env),
+        "square" => prim_square(args),
+        "circle" => prim_circle(args, env),
         "polygon" => prim_polygon(args, pos),
 
         "translate" => {
-            let by = vec3(args, "v", 0, false, pos, "translate()")?;
+            let by = vec3(args, "v", 0, false, 0.0, pos, "translate()")?;
             Ok(children_union(ev, children, env)?.map(|s| s.translate(by)))
         }
         "rotate" => rotate(ev, args, children, pos, env),
         "scale" => {
-            let by = vec3(args, "v", 0, true, pos, "scale()")?;
+            let by = vec3(args, "v", 0, true, 1.0, pos, "scale()")?;
             Ok(children_union(ev, children, env)?.map(|s| s.scale(by)))
         }
         "mirror" => {
-            let normal = vec3(args, "v", 0, false, pos, "mirror()")?;
+            let normal = vec3(args, "v", 0, false, 0.0, pos, "mirror()")?;
             if shape::norm(normal) == 0.0 {
                 return Err(Diag::eval(pos, "mirror() needs a non-zero normal vector"));
             }
@@ -147,10 +147,11 @@ pub(crate) fn call_module(
 }
 
 pub(crate) fn call_function(
-    _ev: &mut Evaluator,
+    ev: &mut Evaluator,
     name: &str,
     args: &EArgs,
     pos: Pos,
+    env: &crate::value::Env,
 ) -> Result<Value, Diag> {
     let n = |i: usize| -> Result<f64, Diag> {
         args.pos(i).and_then(Value::as_num).ok_or_else(|| {
@@ -270,6 +271,9 @@ pub(crate) fn call_function(
         "is_list" => Value::Bool(matches!(args.pos(0), Some(Value::List(_)))),
         "is_function" => Value::Bool(matches!(args.pos(0), Some(Value::Function(_)))),
         "version" => Value::list(vec![Value::Num(2019.0), Value::Num(5.0), Value::Num(0.0)]),
+        _ if crate::bosl2::is_bosl2_function(name) => {
+            crate::bosl2::call_function(ev, name, args, pos, env)?
+        }
         other => {
             return Err(Diag::eval(
                 pos,
@@ -279,19 +283,16 @@ pub(crate) fn call_function(
     })
 }
 
-fn prim_cube(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
-    let size_v = args
-        .named("size")
-        .or_else(|| args.pos(0))
-        .ok_or_else(|| Diag::eval(pos, "cube() needs a size"))?;
-    let size = size_v
-        .as_vec3(true)
-        .map_err(|e| Diag::eval(pos, format!("cube(): {e}")))?;
-    if size.iter().any(|s| *s <= 0.0) {
-        return Err(Diag::eval(
-            pos,
-            "cube(): non-positive sizes are not supported",
-        ));
+fn prim_cube(args: &EArgs) -> Result<Option<Shape>, Diag> {
+    let size = match args.named("size").or_else(|| args.pos(0)) {
+        None | Some(Value::Undef) => [1.0; 3],
+        Some(v) => match v.strict_num() {
+            Some(n) => [n; 3],
+            None => cube_size(v),
+        },
+    };
+    if size.iter().any(|s| !(s.is_finite() && *s > 0.0)) {
+        return Ok(None);
     }
     let center = args
         .named("center")
@@ -304,15 +305,28 @@ fn prim_cube(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     Ok(Some(s))
 }
 
-fn prim_sphere(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+fn cube_size(v: &Value) -> [f64; 3] {
+    let Some(items) = v.as_list() else {
+        return [1.0; 3];
+    };
+    if items.len() != 3 {
+        return [1.0; 3];
+    }
+    let (Some(x), Some(y)) = (items[0].strict_num(), items[1].strict_num()) else {
+        return [1.0; 3];
+    };
+    [x, y, items[2].strict_num().unwrap_or(1.0)]
+}
+
+fn prim_sphere(args: &EArgs) -> Result<Option<Shape>, Diag> {
     let r = args
         .named("r")
-        .and_then(Value::as_num)
-        .or_else(|| args.named("d").and_then(Value::as_num).map(|d| d / 2.0))
-        .or_else(|| args.pos(0).and_then(Value::as_num))
-        .ok_or_else(|| Diag::eval(pos, "sphere() needs `r` or `d`"))?;
-    if r <= 0.0 {
-        return Err(Diag::eval(pos, "sphere() needs a positive radius"));
+        .and_then(Value::strict_num)
+        .or_else(|| args.named("d").and_then(Value::strict_num).map(|d| d / 2.0))
+        .or_else(|| args.pos(0).and_then(Value::strict_num))
+        .unwrap_or(1.0);
+    if !(r.is_finite() && r > 0.0) {
+        return Ok(None);
     }
     Ok(Some(Shape::Sphere(r)))
 }
@@ -376,13 +390,17 @@ fn prim_cylinder(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     Ok(Some(s))
 }
 
-fn prim_square(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
-    let size = args
-        .named("size")
-        .or_else(|| args.pos(0))
-        .ok_or_else(|| Diag::eval(pos, "square() needs a size"))?
-        .as_vec2(true)
-        .map_err(|e| Diag::eval(pos, format!("square(): {e}")))?;
+fn prim_square(args: &EArgs) -> Result<Option<Shape>, Diag> {
+    let size = match args.named("size").or_else(|| args.pos(0)) {
+        None | Some(Value::Undef) => [1.0; 2],
+        Some(v) => match v.strict_num() {
+            Some(n) => [n; 2],
+            None => square_size(v),
+        },
+    };
+    if size.iter().any(|s| !(s.is_finite() && *s > 0.0)) {
+        return Ok(None);
+    }
     let center = args
         .named("center")
         .map(Value::truthy)
@@ -390,15 +408,32 @@ fn prim_square(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     Ok(Some(Shape::Square { size, center }))
 }
 
-fn prim_circle(args: &EArgs, pos: Pos, env: &crate::value::Env) -> Result<Option<Shape>, Diag> {
+fn square_size(v: &Value) -> [f64; 2] {
+    let Some(items) = v.as_list() else {
+        return [1.0; 2];
+    };
+    if items.len() != 2 {
+        return [1.0; 2];
+    }
+    let mut out = [0.0; 2];
+    for (i, item) in items.iter().enumerate() {
+        match item.strict_num() {
+            Some(n) => out[i] = n,
+            None => return [1.0; 2],
+        }
+    }
+    out
+}
+
+fn prim_circle(args: &EArgs, env: &crate::value::Env) -> Result<Option<Shape>, Diag> {
     let radius = args
         .named("r")
-        .and_then(Value::as_num)
-        .or_else(|| args.named("d").and_then(Value::as_num).map(|d| d / 2.0))
-        .or_else(|| args.pos(0).and_then(Value::as_num))
-        .ok_or_else(|| Diag::eval(pos, "circle() needs `r` or `d`"))?;
-    if radius <= 0.0 {
-        return Err(Diag::eval(pos, "circle() needs a positive radius"));
+        .and_then(Value::strict_num)
+        .or_else(|| args.named("d").and_then(Value::strict_num).map(|d| d / 2.0))
+        .or_else(|| args.pos(0).and_then(Value::strict_num))
+        .unwrap_or(1.0);
+    if !(radius.is_finite() && radius > 0.0) {
+        return Ok(None);
     }
     Ok(Some(Shape::Circle {
         radius,
@@ -734,7 +769,7 @@ fn rotate(
     let a = args.named("a").or_else(|| args.pos(0));
     let axis = args.named("v").or_else(|| args.pos(1));
     let euler = match a {
-        Some(Value::List(items)) if items.len() == 3 => {
+        Some(Value::List(items)) if items.len() == 2 || items.len() == 3 => {
             let mut out = [0.0; 3];
             for (i, it) in items.iter().enumerate() {
                 out[i] = it.as_num().ok_or_else(|| {
@@ -744,9 +779,9 @@ fn rotate(
             shape::oscad_euler_to_vcad(out)
         }
         Some(v) => {
-            let angle = v
-                .as_num()
-                .ok_or_else(|| Diag::eval(pos, "rotate(): `a` must be a number or a 3-vector"))?;
+            let angle = v.as_num().ok_or_else(|| {
+                Diag::eval(pos, "rotate(): `a` must be a number or a 2- or 3-vector")
+            })?;
             match axis {
                 Some(ax) => {
                     let axis = ax
@@ -879,14 +914,38 @@ fn vec3(
     name: &str,
     idx: usize,
     allow_scalar: bool,
+    pad: f64,
     pos: Pos,
     ctx: &str,
 ) -> Result<[f64; 3], Diag> {
     let v = args
         .get(name, idx)
         .ok_or_else(|| Diag::eval(pos, format!("{ctx} needs `{name}`")))?;
-    v.as_vec3(allow_scalar)
-        .map_err(|e| Diag::eval(pos, format!("{ctx}: {e}")))
+    vec3_lenient(v, allow_scalar, pad).map_err(|e| Diag::eval(pos, format!("{ctx}: {e}")))
+}
+
+fn vec3_lenient(v: &Value, allow_scalar: bool, pad: f64) -> Result<[f64; 3], String> {
+    if let Some(items) = v.as_list() {
+        if items.len() == 2 || items.len() == 3 {
+            let mut out = [0.0, 0.0, pad];
+            for (i, item) in items.iter().enumerate() {
+                out[i] = item
+                    .as_num()
+                    .ok_or_else(|| format!("vector component {i} is not a number"))?;
+            }
+            return Ok(out);
+        }
+        return Err(format!(
+            "expected a 2- or 3-vector, got {} elements",
+            items.len()
+        ));
+    }
+    if allow_scalar {
+        if let Some(n) = v.as_num() {
+            return Ok([n, n, n]);
+        }
+    }
+    Err(format!("expected a 2- or 3-vector, got {}", v.type_name()))
 }
 
 fn fold_numbers(args: &EArgs, min: bool, pos: Pos, name: &str) -> Result<f64, Diag> {

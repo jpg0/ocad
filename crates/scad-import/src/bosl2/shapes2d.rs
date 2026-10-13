@@ -83,6 +83,701 @@ so it has no meaning as a standalone 2D shape",
     }
 }
 
+pub(crate) fn call_function(
+    ev: &mut Evaluator,
+    name: &str,
+    args: &EArgs,
+    pos: Pos,
+    env: &Env,
+) -> Result<Value, Diag> {
+    match name {
+        "circle" => circle_path(args, pos, env),
+        "ellipse" => ellipse_path(args, pos, env),
+        "ring" => ring_path(args, pos, env),
+        "arc" => arc_path(args, pos, env),
+        "round_corners" => round_corners_path(ev, args, pos, env),
+        other => Err(Diag::eval(
+            pos,
+            format!("`{other}()` is a BOSL2 function the importer does not implement yet"),
+        )),
+    }
+}
+
+fn circle_path(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
+    known_args(
+        args,
+        pos,
+        "circle()",
+        &["r", "d", "points", "corner", "anchor", "spin"],
+    )?;
+    if args.positional.len() > 6 {
+        return Err(Diag::eval(
+            pos,
+            "circle() takes at most 6 positional arguments, in BOSL2's order \
+`r, d, points, corner, anchor, spin`",
+        ));
+    }
+    if pick(args, "points", 2).is_some() {
+        return Err(Diag::eval(
+            pos,
+            "circle(): `points` fits the circle through three given points, which the importer \
+does not resolve",
+        ));
+    }
+    if pick(args, "corner", 3).is_some() {
+        return Err(Diag::eval(
+            pos,
+            "circle(): `corner` fits the circle tangent to a two-segment corner, which the importer \
+does not resolve",
+        ));
+    }
+    let radius = radius_arg(
+        args,
+        pos,
+        "circle()",
+        &RadiusSpec {
+            radius: "r",
+            radius_idx: 0,
+            diameter: "d",
+            diameter_idx: 1,
+            alias: None,
+        },
+    )?
+    .ok_or_else(|| Diag::eval(pos, "circle() needs `r` or `d`"))?;
+    if radius <= 0.0 {
+        return Err(Diag::eval(pos, "circle(): the radius must be positive"));
+    }
+    let sides = segs_of(args, env).of(radius);
+    let points: Vec<[f64; 2]> = (0..sides as usize)
+        .map(|i| {
+            let a = (360.0 - i as f64 * 360.0 / sides).to_radians();
+            [radius * a.cos(), radius * a.sin()]
+        })
+        .collect();
+    let anchor = anchor2(pick(args, "anchor", 4), pos, "circle()")?;
+    let spin = spin(args, pos, "circle()", 5)?;
+    let shifted = translate_path(&points, [-anchor[0] * radius, -anchor[1] * radius]);
+    Ok(path_value(rotate_path(&shifted, spin)))
+}
+
+fn ellipse_path(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
+    let e = ellipse_points(args, &segs_of(args, env), pos)?;
+    let shifted = translate_path(
+        &e.points,
+        [-e.anchor[0] * e.radii[0], -e.anchor[1] * e.radii[1]],
+    );
+    Ok(path_value(rotate_path(&shifted, e.spin)))
+}
+
+struct Ellipse {
+    points: Vec<[f64; 2]>,
+    radii: [f64; 2],
+    anchor: [f64; 2],
+    spin: f64,
+}
+
+fn ellipse_points(args: &EArgs, segs: &Segs, pos: Pos) -> Result<Ellipse, Diag> {
+    known_args(
+        args,
+        pos,
+        "ellipse()",
+        &[
+            "r", "d", "rx", "ry", "realign", "circum", "uniform", "anchor", "spin",
+        ],
+    )?;
+    if args.positional.len() > 7 {
+        return Err(Diag::eval(
+            pos,
+            "ellipse() takes at most 7 positional arguments, in BOSL2's order \
+`r, d, realign, circum, uniform, anchor, spin`",
+        ));
+    }
+    let r = pick(args, "r", 0);
+    let d = pick(args, "d", 1);
+    if r.is_some() && d.is_some() {
+        return Err(Diag::eval(pos, "ellipse(): give `r` or `d`, not both"));
+    }
+    let aliased = args.named("rx").is_some() || args.named("ry").is_some();
+    if aliased && (r.is_some() || d.is_some()) {
+        return Err(Diag::eval(
+            pos,
+            "ellipse(): give `r`/`d` or `rx`/`ry`, not both",
+        ));
+    }
+    let radii = if let Some(v) = r {
+        vector2(v, pos, "ellipse()", "r")?
+    } else if let Some(v) = d {
+        let half = vector2(v, pos, "ellipse()", "d")?;
+        [half[0] / 2.0, half[1] / 2.0]
+    } else {
+        match (args.named("rx"), args.named("ry")) {
+            (Some(x), Some(y)) => [
+                number(x, pos, "ellipse()", "rx")?,
+                number(y, pos, "ellipse()", "ry")?,
+            ],
+            (None, None) => [1.0, 1.0],
+            _ => {
+                return Err(Diag::eval(
+                    pos,
+                    "ellipse(): give both `rx` and `ry`, or one `r` (a number or [rx,ry])",
+                ))
+            }
+        }
+    };
+    if radii[0] <= 0.0 || radii[1] <= 0.0 {
+        return Err(Diag::eval(pos, "ellipse(): both radii must be positive"));
+    }
+    if flag(args, "uniform", 4) {
+        return Err(Diag::eval(
+            pos,
+            "ellipse(): `uniform` re-spaces the sampled points until every side is the same length, \
+which the importer does not do",
+        ));
+    }
+    let sides = segs.of(radii[0].max(radii[1]));
+    let sc = if flag(args, "circum", 3) {
+        1.0 / (180.0 / sides).to_radians().cos()
+    } else {
+        1.0
+    };
+    let rx = radii[0] * sc;
+    let ry = radii[1] * sc;
+    let offset = if flag(args, "realign", 2) {
+        180.0 / sides
+    } else {
+        0.0
+    };
+    let points: Vec<[f64; 2]> = (0..sides as u32)
+        .map(|i| {
+            let a = (360.0 - offset - f64::from(i) * 360.0 / sides).to_radians();
+            [rx * a.cos(), ry * a.sin()]
+        })
+        .collect();
+    Ok(Ellipse {
+        points,
+        radii: [rx, ry],
+        anchor: anchor2(pick(args, "anchor", 5), pos, "ellipse()")?,
+        spin: spin(args, pos, "ellipse()", 6)?,
+    })
+}
+
+fn ring_path(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
+    known_args(
+        args,
+        pos,
+        "ring()",
+        &[
+            "n",
+            "ring_width",
+            "r",
+            "r1",
+            "r2",
+            "angle",
+            "d",
+            "d1",
+            "d2",
+            "cp",
+            "points",
+            "corner",
+            "width",
+            "thickness",
+            "start",
+            "long",
+            "full",
+            "cw",
+            "ccw",
+        ],
+    )?;
+    if args.positional.len() > 15 {
+        return Err(Diag::eval(
+            pos,
+            "ring() takes at most 15 positional arguments, in BOSL2's order `n, ring_width, r, r1, \
+r2, angle, d, d1, d2, cp, points, corner, width, thickness, start`",
+        ));
+    }
+    if pick(args, "points", 10).is_some() {
+        return Err(Diag::eval(
+            pos,
+            "ring(): `points` sizes the ring through given points, which the importer cannot resolve",
+        ));
+    }
+    if pick(args, "corner", 11).is_some() {
+        return Err(Diag::eval(
+            pos,
+            "ring(): `corner` fits the ring into a corner, which the importer cannot resolve",
+        ));
+    }
+    if pick(args, "width", 12).is_some() || pick(args, "thickness", 13).is_some() {
+        return Err(Diag::eval(
+            pos,
+            "ring(): `width` and `thickness` describe the ring from an arc segment, which the \
+importer does not build",
+        ));
+    }
+    for name in ["long", "cw", "ccw"] {
+        if args.named(name).map(Value::truthy).unwrap_or(false) {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "ring(): `{name}` picks the direction a partial ring sweeps, which needs a \
+two-point `arc()`; the importer does not build it"
+                ),
+            ));
+        }
+    }
+    let Some(angle) = pick(args, "angle", 5) else {
+        if args.named("full").is_some_and(|v| !v.truthy()) {
+            return Err(Diag::eval(
+                pos,
+                "ring(): `full=false` needs `angle` to bound the arc, and the importer builds only \
+the partial ring that `angle` describes",
+            ));
+        }
+        return Err(Diag::eval(
+            pos,
+            "ring() as a function returns a region of two paths (the outer circle and the inner \
+one) when no `angle` is given, and the Geometry tree cannot carry a region; give `angle` for the \
+single-path partial ring, or call `ring()` as a module",
+        ));
+    };
+    let start_arg = match pick(args, "start", 14) {
+        Some(v) => Some(number(v, pos, "ring()", "start")?),
+        None => None,
+    };
+    let (start, sweep) = match angle {
+        Value::List(items) if items.len() == 2 => {
+            if start_arg.is_some() {
+                return Err(Diag::eval(
+                    pos,
+                    "ring(): `start` and a two-element `angle` both set the start of the arc",
+                ));
+            }
+            let from = number(&items[0], pos, "ring()", "angle")?;
+            let to = number(&items[1], pos, "ring()", "angle")?;
+            (from, to - from)
+        }
+        other => (
+            start_arg.unwrap_or(0.0),
+            number(other, pos, "ring()", "angle")?,
+        ),
+    };
+    if !sweep.is_finite() || sweep == 0.0 {
+        return Err(Diag::eval(
+            pos,
+            "ring(): `angle` must sweep a non-zero, finite arc",
+        ));
+    }
+    let n = match pick(args, "n", 0) {
+        Some(v) => Some(number(v, pos, "ring()", "n")?),
+        None => None,
+    };
+    let ring_width = match pick(args, "ring_width", 1) {
+        Some(v) => Some(number(v, pos, "ring()", "ring_width")?),
+        None => None,
+    };
+    let r = radius_arg(
+        args,
+        pos,
+        "ring()",
+        &RadiusSpec {
+            radius: "r",
+            radius_idx: 2,
+            diameter: "d",
+            diameter_idx: 6,
+            alias: None,
+        },
+    )?;
+    let r1 = radius_arg(
+        args,
+        pos,
+        "ring()",
+        &RadiusSpec {
+            radius: "r1",
+            radius_idx: 3,
+            diameter: "d1",
+            diameter_idx: 7,
+            alias: None,
+        },
+    )?;
+    let r2 = radius_arg(
+        args,
+        pos,
+        "ring()",
+        &RadiusSpec {
+            radius: "r2",
+            radius_idx: 4,
+            diameter: "d2",
+            diameter_idx: 8,
+            alias: None,
+        },
+    )?;
+    match (r1, r2) {
+        (Some(a), Some(b)) => {
+            if r.is_some() || ring_width.is_some() {
+                return Err(Diag::eval(
+                    pos,
+                    "ring(): `r1`/`r2` already fix both edges of the ring, so `r`, `d` and \
+`ring_width` cannot be given with them",
+                ));
+            }
+            if a <= 0.0 || b <= 0.0 {
+                return Err(Diag::eval(pos, "ring(): `r1` and `r2` must be positive"));
+            }
+        }
+        (None, None) => {
+            if r.is_none() || ring_width.is_none() {
+                return Err(Diag::eval(
+                    pos,
+                    "ring(): give both `r1`/`r2`, or `r`/`d` with `ring_width`",
+                ));
+            }
+        }
+        _ => {
+            return Err(Diag::eval(
+                pos,
+                "ring(): `r1`/`d1` and `r2`/`d2` come as a pair",
+            ))
+        }
+    }
+    let pass_r = r.or(r2).unwrap_or(0.0);
+    if pass_r <= 0.0 {
+        return Err(Diag::eval(pos, "ring(): the arc radius must be positive"));
+    }
+    let cp = cp2(pick(args, "cp", 9), pos, "ring()")?;
+    let segs = segs_of(args, env);
+    let base = arc_angle_points(n, pass_r, start, sweep, cp, &segs, true);
+    let base = if is_polygon_clockwise(&base) {
+        base
+    } else {
+        reverse_polygon(base)
+    };
+    let center = base[0];
+    let arc1 = base[1..].to_vec();
+    let r_actual = norm2(sub2(center, arc1[0]));
+    let new_r = match ring_width {
+        Some(width) => r_actual + width,
+        None => r.or(r1).unwrap_or(0.0),
+    };
+    if new_r <= 0.0 {
+        return Err(Diag::eval(pos, "ring(): the ring radius must be positive"));
+    }
+    if (new_r - r_actual).abs() < EPSILON {
+        return Err(Diag::eval(pos, "ring(): the ring has no width"));
+    }
+    let last = arc1.len() - 1;
+    let mid = last / 2;
+    let pts = [
+        add2(center, scale2(unit2(sub2(arc1[0], center)), new_r)),
+        add2(center, scale2(unit2(sub2(arc1[mid], center)), new_r)),
+        add2(center, scale2(unit2(sub2(arc1[last], center)), new_r)),
+    ];
+    let second = arc_points_through(n, pts, &segs, pos)?;
+    let arc2 = if is_polygon_clockwise(&second) {
+        second
+    } else {
+        reverse_polygon(second)
+    };
+    let mut out;
+    if new_r > r_actual {
+        out = arc2;
+        let mut reversed = arc1;
+        reversed.reverse();
+        out.extend(reversed);
+    } else {
+        out = arc1;
+        let mut reversed = arc2;
+        reversed.reverse();
+        out.extend(reversed);
+    }
+    Ok(path_value(out))
+}
+
+fn arc_path(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
+    known_args(
+        args,
+        pos,
+        "arc()",
+        &[
+            "n",
+            "r",
+            "angle",
+            "d",
+            "cp",
+            "points",
+            "corner",
+            "width",
+            "thickness",
+            "start",
+            "wedge",
+            "long",
+            "cw",
+            "ccw",
+            "endpoint",
+            "rounding",
+        ],
+    )?;
+    if args.positional.len() > 10 {
+        return Err(Diag::eval(
+            pos,
+            "arc() takes at most 10 positional arguments, in BOSL2's order `n, r, angle, d, cp, \
+points, corner, width, thickness, start`",
+        ));
+    }
+    for name in ["points", "corner", "width", "thickness", "rounding"] {
+        if args.named(name).is_some() {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "arc(): `{name}` fits or shapes the arc from other data, which the importer \
+does not resolve; give `r`/`d` with `angle`"
+                ),
+            ));
+        }
+    }
+    for name in ["long", "cw", "ccw"] {
+        if args.named(name).map(Value::truthy).unwrap_or(false) {
+            return Err(Diag::eval(
+                pos,
+                format!("arc(): `{name}` only picks the direction between two `points`"),
+            ));
+        }
+    }
+    if pick(args, "endpoint", 14).is_some_and(|v| !v.truthy()) {
+        return Err(Diag::eval(
+            pos,
+            "arc(): `endpoint=false` drops the last point, which the importer does not build",
+        ));
+    }
+    let Some(angle) = pick(args, "angle", 2) else {
+        return Err(Diag::eval(
+            pos,
+            "arc() needs `angle` (or `points`, `corner`, or `width` with `thickness`, which the \
+importer does not resolve)",
+        ));
+    };
+    let start_arg = match pick(args, "start", 9) {
+        Some(v) => Some(number(v, pos, "arc()", "start")?),
+        None => None,
+    };
+    let (start, sweep) = match angle {
+        Value::List(items) if items.len() == 2 => {
+            if start_arg.is_some() {
+                return Err(Diag::eval(
+                    pos,
+                    "arc(): `start` and a two-element `angle` both set the start of the arc",
+                ));
+            }
+            let from = number(&items[0], pos, "arc()", "angle")?;
+            let to = number(&items[1], pos, "arc()", "angle")?;
+            (from, to - from)
+        }
+        other => (
+            start_arg.unwrap_or(0.0),
+            number(other, pos, "arc()", "angle")?,
+        ),
+    };
+    if !sweep.is_finite() || sweep == 0.0 {
+        return Err(Diag::eval(
+            pos,
+            "arc(): `angle` must sweep a non-zero, finite arc",
+        ));
+    }
+    let radius = radius_arg(
+        args,
+        pos,
+        "arc()",
+        &RadiusSpec {
+            radius: "r",
+            radius_idx: 1,
+            diameter: "d",
+            diameter_idx: 3,
+            alias: None,
+        },
+    )?
+    .ok_or_else(|| Diag::eval(pos, "arc() needs `r` or `d`"))?;
+    if radius <= 0.0 {
+        return Err(Diag::eval(pos, "arc(): the radius must be positive"));
+    }
+    let n = match pick(args, "n", 0) {
+        Some(v) => Some(number(v, pos, "arc()", "n")?),
+        None => None,
+    };
+    let cp = cp2(pick(args, "cp", 4), pos, "arc()")?;
+    let wedge = flag(args, "wedge", 10);
+    let points = arc_angle_points(n, radius, start, sweep, cp, &segs_of(args, env), wedge);
+    Ok(path_value(points))
+}
+
+fn arc_angle_points(
+    n: Option<f64>,
+    radius: f64,
+    start: f64,
+    sweep: f64,
+    cp: [f64; 2],
+    segs: &Segs,
+    wedge: bool,
+) -> Vec<[f64; 2]> {
+    let count = match n {
+        Some(n) => n,
+        None => (segs.of(radius) * sweep.abs() / 360.0).ceil().max(3.0),
+    };
+    let count = count.max(2.0);
+    let last = (count - 1.0).max(1.0);
+    let mut out = Vec::with_capacity(count as usize + 1);
+    if wedge {
+        out.push(cp);
+    }
+    for i in 0..count as usize {
+        let theta = (start + sweep * i as f64 / last).to_radians();
+        out.push([cp[0] + radius * theta.cos(), cp[1] + radius * theta.sin()]);
+    }
+    out
+}
+
+fn arc_points_through(
+    n: Option<f64>,
+    points: [[f64; 2]; 3],
+    segs: &Segs,
+    pos: Pos,
+) -> Result<Vec<[f64; 2]>, Diag> {
+    let p0 = points[0];
+    let p1 = points[1];
+    let p2 = points[2];
+    let Some(cp) = circumcenter(p0, p1, p2) else {
+        return Err(Diag::eval(
+            pos,
+            "ring(): the arc through its three points is collinear, so it has no center",
+        ));
+    };
+    let dir = det2(sub2(p1, p0), sub2(p2, p1)) > 0.0;
+    let (first, second) = if dir { (p0, p2) } else { (p2, p0) };
+    let radius = norm2(sub2(first, cp));
+    let theta_start = (first[1] - cp[1]).atan2(first[0] - cp[0]).to_degrees();
+    let theta_end = (second[1] - cp[1]).atan2(second[0] - cp[0]).to_degrees();
+    let span = posmod(theta_end - theta_start, 360.0);
+    let (start, sweep) = if dir {
+        (theta_start, span)
+    } else {
+        (theta_start + span, -span)
+    };
+    let mid = arc_angle_points(n, radius, start, sweep, cp, segs, false);
+    let mut out = Vec::with_capacity(mid.len());
+    out.push(p0);
+    out.extend(
+        mid.iter()
+            .skip(1)
+            .take(mid.len().saturating_sub(2))
+            .copied(),
+    );
+    out.push(p2);
+    Ok(out)
+}
+
+fn circumcenter(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<[f64; 2]> {
+    let d = 2.0 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+    if d.abs() < EPSILON {
+        return None;
+    }
+    let aa = a[0] * a[0] + a[1] * a[1];
+    let bb = b[0] * b[0] + b[1] * b[1];
+    let cc = c[0] * c[0] + c[1] * c[1];
+    Some([
+        (aa * (b[1] - c[1]) + bb * (c[1] - a[1]) + cc * (a[1] - b[1])) / d,
+        (aa * (c[0] - b[0]) + bb * (a[0] - c[0]) + cc * (b[0] - a[0])) / d,
+    ])
+}
+
+fn is_polygon_clockwise(poly: &[[f64; 2]]) -> bool {
+    let min_x = poly.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+    let lowest: Vec<usize> = (0..poly.len()).filter(|&i| poly[i][0] == min_x).collect();
+    let min_y = lowest
+        .iter()
+        .map(|&i| poly[i][1])
+        .fold(f64::INFINITY, f64::min);
+    let extreme = lowest
+        .iter()
+        .copied()
+        .find(|&i| poly[i][1] == min_y)
+        .unwrap_or(0);
+    let len = poly.len();
+    let cur = poly[extreme];
+    let next = poly[(extreme + 1) % len];
+    let prev = poly[(extreme + len - 1) % len];
+    det2(sub2(next, cur), sub2(prev, cur)) < 0.0
+}
+
+fn reverse_polygon(poly: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(poly.len());
+    out.push(poly[0]);
+    out.extend(poly[1..].iter().rev().copied());
+    out
+}
+
+fn round_corners_path(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    pos: Pos,
+    env: &Env,
+) -> Result<Value, Diag> {
+    let rounded = rounded_corners(
+        ev,
+        args,
+        pos,
+        &segs_of(args, env),
+        &[
+            "path", "method", "radius", "r", "cut", "joint", "width", "k", "closed", "verbose",
+        ],
+    )?;
+    Ok(path_value(rounded))
+}
+
+fn path_value(points: Vec<[f64; 2]>) -> Value {
+    Value::list(
+        points
+            .into_iter()
+            .map(|p| Value::list(vec![Value::Num(p[0]), Value::Num(p[1])]))
+            .collect(),
+    )
+}
+
+fn translate_path(points: &[[f64; 2]], by: [f64; 2]) -> Vec<[f64; 2]> {
+    points.iter().map(|p| add2(*p, by)).collect()
+}
+
+fn rotate_path(points: &[[f64; 2]], degrees: f64) -> Vec<[f64; 2]> {
+    if degrees == 0.0 {
+        return points.to_vec();
+    }
+    let radians = degrees.to_radians();
+    let (sin, cos) = radians.sin_cos();
+    points
+        .iter()
+        .map(|p| [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos])
+        .collect()
+}
+
+fn cp2(v: Option<&Value>, pos: Pos, ctx: &str) -> Result<[f64; 2], Diag> {
+    match v {
+        None => Ok([0.0, 0.0]),
+        Some(v) => v
+            .as_vec2(false)
+            .map_err(|e| Diag::eval(pos, format!("{ctx}: `cp` {e}"))),
+    }
+}
+
+fn det2(u: [f64; 2], v: [f64; 2]) -> f64 {
+    u[0] * v[1] - u[1] * v[0]
+}
+
+fn posmod(x: f64, m: f64) -> f64 {
+    let r = x % m;
+    if r < 0.0 {
+        r + m
+    } else {
+        r
+    }
+}
+
 fn rect(
     ev: &mut Evaluator,
     args: &EArgs,
@@ -382,90 +1077,13 @@ fn ellipse(
     pos: Pos,
     env: &Env,
 ) -> Result<Option<Shape>, Diag> {
-    known_args(
-        args,
-        pos,
-        "ellipse()",
-        &[
-            "r", "d", "rx", "ry", "realign", "circum", "uniform", "anchor", "spin",
-        ],
-    )?;
-    if args.positional.len() > 7 {
-        return Err(Diag::eval(
-            pos,
-            "ellipse() takes at most 7 positional arguments, in BOSL2's order \
-`r, d, realign, circum, uniform, anchor, spin`",
-        ));
-    }
-    let r = pick(args, "r", 0);
-    let d = pick(args, "d", 1);
-    if r.is_some() && d.is_some() {
-        return Err(Diag::eval(pos, "ellipse(): give `r` or `d`, not both"));
-    }
-    let aliased = args.named("rx").is_some() || args.named("ry").is_some();
-    if aliased && (r.is_some() || d.is_some()) {
-        return Err(Diag::eval(
-            pos,
-            "ellipse(): give `r`/`d` or `rx`/`ry`, not both",
-        ));
-    }
-    let radii = if let Some(v) = r {
-        vector2(v, pos, "ellipse()", "r")?
-    } else if let Some(v) = d {
-        let half = vector2(v, pos, "ellipse()", "d")?;
-        [half[0] / 2.0, half[1] / 2.0]
-    } else {
-        match (args.named("rx"), args.named("ry")) {
-            (Some(x), Some(y)) => [
-                number(x, pos, "ellipse()", "rx")?,
-                number(y, pos, "ellipse()", "ry")?,
-            ],
-            (None, None) => [1.0, 1.0],
-            _ => {
-                return Err(Diag::eval(
-                    pos,
-                    "ellipse(): give both `rx` and `ry`, or one `r` (a number or [rx,ry])",
-                ))
-            }
-        }
-    };
-    if radii[0] <= 0.0 || radii[1] <= 0.0 {
-        return Err(Diag::eval(pos, "ellipse(): both radii must be positive"));
-    }
-    if flag(args, "uniform", 4) {
-        return Err(Diag::eval(
-            pos,
-            "ellipse(): `uniform` re-spaces the sampled points until every side is the same length, \
-which the importer does not do",
-        ));
-    }
-    let sides = segs_of(args, env).of(radii[0].max(radii[1]));
-    let sc = if flag(args, "circum", 3) {
-        1.0 / (180.0 / sides).to_radians().cos()
-    } else {
-        1.0
-    };
-    let rx = radii[0] * sc;
-    let ry = radii[1] * sc;
-    let offset = if flag(args, "realign", 2) {
-        180.0 / sides
-    } else {
-        0.0
-    };
-    let points: Vec<[f64; 2]> = (0..sides as u32)
-        .map(|i| {
-            let a = (360.0 - offset - f64::from(i) * 360.0 / sides).to_radians();
-            [rx * a.cos(), ry * a.sin()]
-        })
-        .collect();
-    let anchor = anchor2(pick(args, "anchor", 5), pos, "ellipse()")?;
-    let spin = spin(args, pos, "ellipse()", 6)?;
-    let mut s = Shape::Polygon(points);
+    let e = ellipse_points(args, &segs_of(args, env), pos)?;
+    let mut s = Shape::Polygon(e.points);
     if let Some(c) = children_union(ev, children, env)? {
         s = s.union(c);
     }
-    s = s.translate([-anchor[0] * rx, -anchor[1] * ry, 0.0]);
-    Ok(Some(s.rotate([0.0, 0.0, spin])))
+    s = s.translate([-e.anchor[0] * e.radii[0], -e.anchor[1] * e.radii[1], 0.0]);
+    Ok(Some(s.rotate([0.0, 0.0, e.spin])))
 }
 
 fn round_corners(
@@ -483,15 +1101,27 @@ fn round_corners(
              them somewhere BOSL2 would not",
         ));
     }
-    known_args(
+    let rounded = rounded_corners(
+        ev,
         args,
         pos,
-        "round_corners()",
+        &segs_of(args, env),
         &[
             "points", "path", "method", "radius", "r", "cut", "joint", "width", "k", "closed",
             "verbose",
         ],
     )?;
+    Ok(Some(Shape::Polygon(rounded)))
+}
+
+fn rounded_corners(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    pos: Pos,
+    segs: &Segs,
+    allowed: &[&str],
+) -> Result<Vec<[f64; 2]>, Diag> {
+    known_args(args, pos, "round_corners()", allowed)?;
     if args.positional.len() > 10 {
         return Err(Diag::eval(
             pos,
@@ -500,10 +1130,10 @@ fn round_corners(
         ));
     }
     let path = args
-        .named("points")
-        .or_else(|| args.named("path"))
+        .named("path")
+        .or_else(|| args.named("points"))
         .or_else(|| args.pos(0))
-        .ok_or_else(|| Diag::eval(pos, "round_corners() needs `points`, a path of [x,y] pairs"))?;
+        .ok_or_else(|| Diag::eval(pos, "round_corners() needs `path`, a path of [x,y] pairs"))?;
     let points = path2(path, pos, "round_corners()")?;
     let method = match pick(args, "method", 1) {
         None => Method::Circle,
@@ -542,7 +1172,7 @@ does not implement",
         ("joint", 5, Measure::Joint),
         ("width", 6, Measure::Width),
     ] {
-        if let Some(v) = pick(args, name, idx) {
+        if let Some(v) = pick(args, name, idx).filter(|v| !v.is_undef()) {
             if chosen.is_some() {
                 return Err(Diag::eval(
                     pos,
@@ -581,14 +1211,13 @@ does not implement",
     }
     let closed = pick(args, "closed", 8).map(Value::truthy).unwrap_or(true);
     let verbose = flag(args, "verbose", 9);
-    let (rounded, factors) =
-        rounded_path(&points, rounding, size, closed, &segs_of(args, env), pos)?;
+    let (rounded, factors) = rounded_path(&points, rounding, size, closed, segs, pos)?;
     if verbose {
         ev.warn(format!(
             "{pos}: round_corners(): roundover scale factors {factors:?}"
         ));
     }
-    Ok(Some(Shape::Polygon(rounded)))
+    Ok(rounded)
 }
 
 fn rounded_path(

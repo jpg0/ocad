@@ -32,6 +32,7 @@ pub(crate) struct UserFunction {
 struct Frame {
     children: Vec<Stmt>,
     env: Env,
+    parent: Option<Rc<Frame>>,
 }
 
 pub(crate) struct EArgs {
@@ -64,7 +65,7 @@ pub struct Evaluator {
     include_stack: Vec<PathBuf>,
     libraries: BTreeSet<Library>,
     pub(crate) warnings: Vec<String>,
-    frames: Vec<Frame>,
+    frames: Vec<Rc<Frame>>,
     root_override: Option<Shape>,
     depth: usize,
 }
@@ -372,7 +373,7 @@ impl Evaluator {
             ExprKind::Index { base, index } => {
                 let b = self.eval_expr(base, env)?;
                 let i = self.eval_expr(index, env)?;
-                self.index_value(&b, &i, expr.pos)
+                Ok(self.index_value(&b, &i))
             }
             ExprKind::Member { base, field } => {
                 let b = self.eval_expr(base, env)?;
@@ -553,48 +554,33 @@ impl Evaluator {
         Value::Undef
     }
 
-    fn index_value(&self, base: &Value, index: &Value, pos: Pos) -> Result<Value, Diag> {
-        if let Value::List(idx) = index {
-            let mut out = Vec::new();
-            for i in idx.iter() {
-                out.push(self.index_one(base, i, pos)?);
-            }
-            return Ok(Value::list(out));
-        }
-        self.index_one(base, index, pos)
+    fn index_value(&self, base: &Value, index: &Value) -> Value {
+        self.index_one(base, index)
     }
 
-    fn index_one(&self, base: &Value, index: &Value, pos: Pos) -> Result<Value, Diag> {
+    fn index_one(&self, base: &Value, index: &Value) -> Value {
+        let Some(number) = index.strict_num() else {
+            return Value::Undef;
+        };
+        if !number.is_finite() {
+            return Value::Undef;
+        }
+        let i = number.trunc();
+        if i < 0.0 {
+            return Value::Undef;
+        }
         match base {
-            Value::List(items) => {
-                let i = index
-                    .as_num()
-                    .ok_or_else(|| Diag::eval(pos, "a list index must be a number"))?;
-                let len = items.len() as f64;
-                let i = if i < 0.0 { i + len } else { i };
-                items
-                    .get(i as usize)
-                    .cloned()
-                    .ok_or_else(|| Diag::eval(pos, format!("list index {i} is out of range")))
-            }
-            Value::Str(s) => {
-                let chars: Vec<char> = s.chars().collect();
-                let i = index
-                    .as_num()
-                    .ok_or_else(|| Diag::eval(pos, "a string index must be a number"))?;
-                let i = if i < 0.0 { i + chars.len() as f64 } else { i };
-                chars
-                    .get(i as usize)
-                    .map(|c| Value::Str(Rc::from(c.to_string().as_str())))
-                    .ok_or_else(|| Diag::eval(pos, "string index is out of range"))
-            }
-            Value::Range { start, step, end } => {
-                self.index_one(&Value::list(range_values(*start, *step, *end)), index, pos)
-            }
-            other => Err(Diag::eval(
-                pos,
-                format!("cannot index a {}", other.type_name()),
-            )),
+            Value::List(items) => items.get(i as usize).cloned().unwrap_or(Value::Undef),
+            Value::Str(s) => s
+                .chars()
+                .nth(i as usize)
+                .map(|c| Value::Str(Rc::from(c.to_string().as_str())))
+                .unwrap_or(Value::Undef),
+            Value::Range { start, step, end } => self.index_one(
+                &Value::list(range_values(*start, *step, *end)),
+                &Value::Num(i),
+            ),
+            _ => Value::Undef,
         }
     }
 
@@ -670,7 +656,7 @@ impl Evaluator {
             let scope = self.bind_params(&closure.params, eargs, &closure.env, pos)?;
             return self.eval_expr_guarded(&closure.body, &scope, pos);
         }
-        crate::builtins::call_function(self, name, &eargs, pos)
+        crate::builtins::call_function(self, name, &eargs, pos, env)
     }
 
     fn eval_expr_guarded(&mut self, e: &Expr, env: &Env, pos: Pos) -> Result<Value, Diag> {
@@ -721,10 +707,12 @@ impl Evaluator {
         }
         let scope = self.bind_params(&m.params, eargs, &m.env, pos)?;
         scope.set("$children", Value::Num(children.len() as f64));
-        self.frames.push(Frame {
+        let parent = self.frames.last().cloned();
+        self.frames.push(Rc::new(Frame {
             children: children.to_vec(),
             env: env.clone(),
-        });
+            parent,
+        }));
         let result = self.eval_stmts(&m.body, &scope);
         self.frames.pop();
         self.depth -= 1;
@@ -732,24 +720,26 @@ impl Evaluator {
     }
 
     pub(crate) fn call_children(&mut self, eargs: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
-        let Some(frame) = self.frames.last() else {
+        let Some(frame) = self.frames.last().cloned() else {
             return Err(Diag::eval(pos, "`children()` used outside of a module"));
         };
-        let all = frame.children.clone();
-        let env = frame.env.clone();
+        let all = &frame.children;
         let selected: Vec<Stmt> = match eargs.get("index", 0) {
-            None => all,
+            None => all.clone(),
             Some(Value::List(items)) => items
                 .iter()
                 .filter_map(|v| v.as_num().map(|n| n as usize))
                 .filter_map(|i| all.get(i).cloned())
                 .collect(),
             Some(v) => match v.as_num() {
-                Some(n) => all.get(n as usize).cloned().into_iter().collect(),
-                None => all,
+                Some(n) if n >= 0.0 => all.get(n as usize).cloned().into_iter().collect(),
+                _ => Vec::new(),
             },
         };
-        Ok(shape::union_all(self.eval_stmts(&selected, &env)?))
+        let saved = std::mem::replace(&mut self.frames, frame_chain(frame.parent.as_ref()));
+        let result = self.eval_stmts(&selected, &frame.env);
+        self.frames = saved;
+        Ok(shape::union_all(result?))
     }
 
     pub(crate) fn child_shapes(
@@ -811,9 +801,6 @@ impl Evaluator {
             }
         };
         let Value::List(items) = base else {
-            if base.is_undef() {
-                return self.index_one(base, &Value::Num(index as f64), pos);
-            }
             return Err(Diag::eval(
                 pos,
                 format!(
@@ -822,16 +809,12 @@ impl Evaluator {
                 ),
             ));
         };
-        let value = items.get(index).cloned().ok_or_else(|| {
-            Diag::eval(
-                pos,
-                format!(
-                    "`{field}` needs a vector of at least {} element(s), but this one has {}",
-                    index + 1,
-                    items.len()
-                ),
-            )
-        })?;
+        let Some(value) = items.get(index).cloned() else {
+            return Ok(Value::Undef);
+        };
+        if value.is_undef() {
+            return Ok(Value::Undef);
+        }
         if value.as_num().is_none() {
             return Err(Diag::eval(
                 pos,
@@ -843,6 +826,17 @@ impl Evaluator {
         }
         Ok(value)
     }
+}
+
+fn frame_chain(top: Option<&Rc<Frame>>) -> Vec<Rc<Frame>> {
+    let mut chain = Vec::new();
+    let mut current = top.cloned();
+    while let Some(frame) = current {
+        current = frame.parent.clone();
+        chain.push(frame);
+    }
+    chain.reverse();
+    chain
 }
 
 fn default_special_vars() -> Vec<(String, Value)> {

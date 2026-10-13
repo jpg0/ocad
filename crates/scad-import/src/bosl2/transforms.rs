@@ -603,3 +603,69 @@ fn check_named(args: &EArgs, name: &str, allowed: &[&str], pos: Pos) -> Result<(
 fn children_union(ev: &mut Evaluator, children: &[Stmt], env: &Env) -> Result<Option<Shape>, Diag> {
     Ok(shape::union_all(ev.child_shapes(children, env)?))
 }
+
+pub(crate) fn call_function(name: &str, args: &EArgs, pos: Pos) -> Result<Value, Diag> {
+    let (param, index, sign) = match name {
+        "left" => ("x", 0, -1.0),
+        "right" => ("x", 0, 1.0),
+        "fwd" => ("y", 1, -1.0),
+        "back" => ("y", 1, 1.0),
+        "down" => ("z", 2, -1.0),
+        "up" | "zmove" => ("z", 2, 1.0),
+        other => {
+            return Err(Diag::eval(
+                pos,
+                format!("`{other}()` is a BOSL2 function the importer does not implement yet"),
+            ))
+        }
+    };
+    check_named(args, name, &[param, "p"], pos)?;
+    if args.positional.len() > 1 {
+        return Err(Diag::eval(
+            pos,
+            format!("{name}() takes one positional argument, the amount to move"),
+        ));
+    }
+    if args.named("p").is_some() {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{name}(): `p=` moves the given point, path or VNF, which needs the VNF algebra the \
+importer does not have; the importer builds only the matrix form (no `p=`)"
+            ),
+        ));
+    }
+    let amount = match args.get(param, 0) {
+        None => 0.0,
+        Some(v) => v
+            .as_num()
+            .ok_or_else(|| Diag::eval(pos, format!("{name}(): `{param}` must be a number")))?,
+    };
+    if !amount.is_finite() {
+        return Err(Diag::eval(
+            pos,
+            format!("{name}(): `{param}` must be a finite number"),
+        ));
+    }
+    let mut matrix = [0.0f64; 16];
+    matrix[0] = 1.0;
+    matrix[5] = 1.0;
+    matrix[10] = 1.0;
+    matrix[15] = 1.0;
+    matrix[index * 4 + 3] = sign * amount;
+    Ok(matrix_value(matrix))
+}
+
+fn matrix_value(matrix: [f64; 16]) -> Value {
+    Value::list(
+        (0..4)
+            .map(|row| {
+                Value::list(
+                    (0..4)
+                        .map(|col| Value::Num(matrix[row * 4 + col]))
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}

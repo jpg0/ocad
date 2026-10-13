@@ -44,6 +44,21 @@ fn volume(src: &str) -> f64 {
     v.abs()
 }
 
+fn bbox(src: &str) -> ([f64; 3], [f64; 3]) {
+    let tree = tree::to_tree(&shape(src));
+    let evaluation = kernel_host::realize(&tree, kernel_host::geometry::Tessellation { deg: 15.0 })
+        .expect("the kernel accepts the tree");
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for v in &evaluation.mesh.vertices {
+        for i in 0..3 {
+            min[i] = min[i].min(v[i]);
+            max[i] = max[i].max(v[i]);
+        }
+    }
+    (min, max)
+}
+
 #[test]
 fn cube_corner_and_centered() {
     let raw = json("cube([2, 4, 6]);");
@@ -116,6 +131,89 @@ fn cylinder_center_and_positional_forms() {
     let c = json("cylinder(10, 5, true);");
     assert!(c.contains("Translate"));
     assert!(c.contains(r#""type":"Cylinder","radius":5.0,"height":10.0"#));
+}
+
+#[test]
+fn a_two_vector_translate_pads_z_with_zero() {
+    let two = bbox("translate([5,7]) cube([1,1,1]);");
+    let three = bbox("translate([5,7,0]) cube([1,1,1]);");
+    assert_eq!(
+        two, three,
+        "a 2-vector translate must match its 3-vector form"
+    );
+    assert_eq!(two, ([5.0, 7.0, 0.0], [6.0, 8.0, 1.0]));
+
+    let flat = json("linear_extrude(1) translate([5,7]) square([1,1]);");
+    assert_eq!(
+        flat,
+        json("linear_extrude(1) translate([5,7,0]) square([1,1]);"),
+        "a 2-vector translate must pad z with 0 in 2D context too"
+    );
+
+    assert_eq!(
+        json("scale([2,3]) cube([1,1,5]);"),
+        json("scale([2,3,1]) cube([1,1,5]);")
+    );
+    assert_eq!(
+        json("mirror([1,0]) translate([1,2,3]) cube(1);"),
+        json("mirror([1,0,0]) translate([1,2,3]) cube(1);")
+    );
+    assert_eq!(
+        json("rotate([45,0]) cube([4,1,1]);"),
+        json("rotate([45,0,0]) cube([4,1,1]);")
+    );
+}
+
+#[test]
+fn primitive_sizes_degrade_the_way_open_scad_does() {
+    assert_eq!(json("cube(undef);"), json("cube(1);"));
+    assert_eq!(json("cube([1,2]);"), json("cube(1);"));
+    assert_eq!(json("cube([1,2,3,4]);"), json("cube(1);"));
+    assert_eq!(json("cube([1,undef,3]);"), json("cube(1);"));
+    assert_eq!(json("cube([1,2,undef]);"), json("cube([1,2,1]);"));
+
+    assert_eq!(
+        json("cube([1,2,0]); cube([3,4,5]);"),
+        json("cube([3,4,5]);")
+    );
+    assert_eq!(json("cube(0); cube([3,4,5]);"), json("cube([3,4,5]);"));
+    assert_eq!(json("cube(-1); cube([3,4,5]);"), json("cube([3,4,5]);"));
+    assert_eq!(json("cube(1/0); cube([3,4,5]);"), json("cube([3,4,5]);"));
+    assert_eq!(
+        json("cube([1,2,0/0]); cube([3,4,5]);"),
+        json("cube([3,4,5]);")
+    );
+    assert_eq!(
+        json("cube([1,2,0], center=true); cube([3,4,5]);"),
+        json("cube([3,4,5]);")
+    );
+
+    assert_eq!(json("sphere(undef);"), json("sphere(1);"));
+    assert_eq!(json("sphere(0); cube([3,4,5]);"), json("cube([3,4,5]);"));
+    assert_eq!(json("sphere(-1); cube([3,4,5]);"), json("cube([3,4,5]);"));
+    assert_eq!(json("sphere(1/0); cube([3,4,5]);"), json("cube([3,4,5]);"));
+
+    assert_eq!(json("square(undef);"), json("square(1);"));
+    match root_op("square([1,2]);") {
+        Op::Square { size, .. } => assert_eq!(size, [1.0, 2.0]),
+        other => panic!("expected a Square, got {other:?}"),
+    }
+    assert_eq!(json("square([1,2,3]);"), json("square(1);"));
+    assert_eq!(json("square([1,0]); cube(1);"), json("cube(1);"));
+    assert_eq!(json("square([1,1/0]); cube(1);"), json("cube(1);"));
+    assert_eq!(json("square(0/0); cube(1);"), json("cube(1);"));
+
+    assert_eq!(json("circle(undef);"), json("circle(1);"));
+    assert_eq!(json("circle(0); cube(1);"), json("cube(1);"));
+    assert_eq!(json("circle(1/0); cube(1);"), json("cube(1);"));
+}
+
+#[test]
+fn a_lone_empty_primitive_reports_no_geometry() {
+    let d = diag("cube(0);");
+    assert!(d.message.contains("no geometry"), "{}", d.message);
+    let d = diag("cube([1,2,0]);");
+    assert!(d.message.contains("no geometry"), "{}", d.message);
 }
 
 #[test]
@@ -396,10 +494,13 @@ fn vector_arithmetic() {
 }
 
 #[test]
-fn indexing_with_negative_and_slice() {
-    assert!(
-        json("v = [10,20,30]; cube([v[-1], v[0], v[1]]);").contains(r#""size":[30.0,10.0,20.0]"#)
-    );
+fn a_negative_index_is_undef_like_open_scad() {
+    let j = json("v = [10,20,30]; assert(is_undef(v[-1])); cube([v[0], v[1], v[2]]);");
+    assert!(j.contains(r#""size":[10.0,20.0,30.0]"#), "{j}");
+    let j = json("v = [10,20,30]; assert(is_undef(v[-3])); assert(is_undef(v[-4])); cube(1);");
+    assert!(j.contains(r#""size":[1.0,1.0,1.0]"#), "{j}");
+    let j = json("assert(is_undef([10,20,30][-1])); assert(is_undef(\"abc\"[-1])); cube(1);");
+    assert!(j.contains(r#""size":[1.0,1.0,1.0]"#), "{j}");
 }
 
 #[test]

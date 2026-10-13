@@ -70,10 +70,17 @@ fn a_member_of_a_scalar_is_refused() {
 }
 
 #[test]
-fn a_missing_component_is_refused() {
-    let d = diag("p=[1,2]; cube(p.z);");
-    assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains('z'), "{}", d.message);
+fn a_missing_component_is_undef_rather_than_an_error() {
+    expect_cube("p=[1,2]; cube([p.x,p.y,2]);", [1.0, 2.0, 2.0]);
+    expect_cube("p=[1,2]; assert(is_undef(p.z)); cube(1);", [1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn an_undef_component_is_undef() {
+    expect_cube(
+        "p=[1,undef,3]; assert(is_undef(p.y)); cube(1);",
+        [1.0, 1.0, 1.0],
+    );
 }
 
 #[test]
@@ -89,6 +96,40 @@ fn a_member_of_undef_is_an_index_error() {
     let d = diag("cube(nope.x);");
     assert_eq!(d.phase, Phase::Eval);
     assert!(d.message.contains("undef"), "{}", d.message);
+}
+
+#[test]
+fn an_out_of_range_index_is_undef_rather_than_an_error() {
+    expect_cube(
+        "p=[1,2,3]; assert(is_undef(p[5])); cube(1);",
+        [1.0, 1.0, 1.0],
+    );
+    expect_cube("assert(is_undef([1,2][5])); cube(1);", [1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn the_indices_open_scad_calls_undef_are_undef() {
+    for src in [
+        "assert(is_undef([1,2,3][-5])); cube(1);",
+        "assert(is_undef([1,2,3][\"a\"])); cube(1);",
+        "assert(is_undef([1,2,3][true])); cube(1);",
+        "assert(is_undef([1,2,3][[0,2]])); cube(1);",
+        "assert(is_undef([1,2,3][0/0])); cube(1);",
+        "assert(is_undef([1,2,3][1/0])); cube(1);",
+        "assert(is_undef((5)[0])); cube(1);",
+        "assert(is_undef(true[0])); cube(1);",
+        "assert(is_undef(undef[0])); cube(1);",
+        "assert(is_undef(\"abc\"[9])); cube(1);",
+    ] {
+        expect_cube(src, [1.0, 1.0, 1.0]);
+    }
+}
+
+#[test]
+fn an_index_truncates_toward_zero_and_a_string_index_is_a_character() {
+    expect_cube("assert([1,2,3][1.7] == 2); cube(1);", [1.0, 1.0, 1.0]);
+    expect_cube("assert([0:5][2] == 2); cube(1);", [1.0, 1.0, 1.0]);
+    expect_cube("assert(\"abc\"[1] == \"b\"); cube(1);", [1.0, 1.0, 1.0]);
 }
 
 #[test]
@@ -127,6 +168,67 @@ fn a_nested_module_resolves_from_its_enclosing_body() {
         "module outer(s) { module inner(t) { cube(t); } inner(s); } outer(2);",
         [2.0, 2.0, 2.0],
     );
+}
+
+#[test]
+fn children_resolve_against_the_frame_they_were_captured_in() {
+    expect_cube(
+        "module b(){ children(0); } module a(){ b() children(0); } a() cube(1);",
+        [1.0, 1.0, 1.0],
+    );
+    expect_cube(
+        "module inner(){ children(0); } module outer(){ inner() children(0); } outer() cube(2);",
+        [2.0, 2.0, 2.0],
+    );
+    expect_cube(
+        "module c(){ children(0); } module b(){ c() children(0); } \
+         module a(){ b() children(0); } a() cube(3);",
+        [3.0, 3.0, 3.0],
+    );
+}
+
+#[test]
+fn children_one_selects_the_second_child() {
+    let t = tree::to_tree(&shape(
+        "module two(){ children(0); children(1); } two(){ cube(1); sphere(1); }",
+    ));
+    match t.nodes.get(&t.root).cloned().expect("a root op") {
+        Op::Union { left, right } => {
+            assert!(
+                matches!(t.nodes.get(&left), Some(Op::Cube { size }) if *size == [1.0, 1.0, 1.0]),
+                "the first child is the cube, got {:?}",
+                t.nodes.get(&left)
+            );
+            assert!(
+                matches!(t.nodes.get(&right), Some(Op::Sphere { .. })),
+                "the second child is the sphere, got {:?}",
+                t.nodes.get(&right)
+            );
+        }
+        other => panic!("expected a Union of both children, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_module_renders_its_own_geometry_and_its_children() {
+    let t = tree::to_tree(&shape(
+        "module both(){ cube(2); children(); } both() sphere(1);",
+    ));
+    match t.nodes.get(&t.root).cloned().expect("a root op") {
+        Op::Union { left, right } => {
+            assert!(
+                matches!(t.nodes.get(&left), Some(Op::Cube { size }) if *size == [2.0, 2.0, 2.0]),
+                "the body's cube comes first, got {:?}",
+                t.nodes.get(&left)
+            );
+            assert!(
+                matches!(t.nodes.get(&right), Some(Op::Sphere { .. })),
+                "the child's sphere comes second, got {:?}",
+                t.nodes.get(&right)
+            );
+        }
+        other => panic!("expected a Union of the body and its children, got {other:?}"),
+    }
 }
 
 #[test]

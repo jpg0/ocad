@@ -8,7 +8,7 @@ use crate::ast::{Pos, Stmt};
 use crate::diag::Diag;
 use crate::eval::{EArgs, Evaluator};
 use crate::shape::Shape;
-use crate::value::Env;
+use crate::value::{Env, Value};
 
 pub(crate) fn is_bosl2(name: &str) -> bool {
     matches!(
@@ -68,5 +68,52 @@ pub(crate) fn call_module(
             partitions::call(ev, name, args, children, pos, env)
         }
         _ => Err(crate::builtins::unsupported_module(name, pos)),
+    }
+}
+
+pub(crate) fn is_bosl2_function(name: &str) -> bool {
+    matches!(
+        name,
+        "circle"
+            | "ellipse"
+            | "ring"
+            | "arc"
+            | "round_corners"
+            | "left"
+            | "right"
+            | "up"
+            | "down"
+            | "fwd"
+            | "back"
+            | "zmove"
+            | "sphere"
+    )
+}
+
+pub(crate) fn call_function(
+    ev: &mut Evaluator,
+    name: &str,
+    args: &EArgs,
+    pos: Pos,
+    env: &Env,
+) -> Result<Value, Diag> {
+    match name {
+        "circle" | "ellipse" | "ring" | "arc" | "round_corners" => {
+            shapes2d::call_function(ev, name, args, pos, env)
+        }
+        "left" | "right" | "up" | "down" | "fwd" | "back" | "zmove" => {
+            transforms::call_function(name, args, pos)
+        }
+        "sphere" => Err(Diag::eval(
+            pos,
+            "`sphere()` as a BOSL2 function returns a VNF, a 3D mesh value (a point list plus \
+triangles), and the Geometry tree cannot carry a mesh; the importer refuses it rather than \
+inventing a shape. Build the sphere with the `sphere()` module, or use `vnf_polyhedron()`'s \
+input, which the importer does not implement",
+        )),
+        other => Err(Diag::eval(
+            pos,
+            format!("`{other}()` is a BOSL2 function the importer does not implement yet"),
+        )),
     }
 }
