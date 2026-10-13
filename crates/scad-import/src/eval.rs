@@ -89,6 +89,7 @@ impl Evaluator {
         for (name, value) in default_special_vars() {
             env.set(&name, value);
         }
+        self.register_definitions(&program.stmts, &env);
         let shapes = self.eval_stmts(&program.stmts, &env)?;
         let shape = match self.root_override.take() {
             Some(root) => root,
@@ -104,7 +105,6 @@ impl Evaluator {
             warnings: self.warnings,
         })
     }
-
 
     pub(crate) fn eval_stmts(&mut self, stmts: &[Stmt], env: &Env) -> Result<Vec<Shape>, Diag> {
         let mut out = Vec::new();
@@ -219,32 +219,8 @@ impl Evaluator {
             file.parent().map(Path::to_path_buf).unwrap_or_default(),
         );
 
+        self.register_definitions(&program.stmts, env);
         let result = if definitions_only {
-            for s in &program.stmts {
-                match &s.node {
-                    StmtKind::ModuleDef { name, params, body } => {
-                        self.modules.insert(
-                            name.clone(),
-                            Rc::new(UserModule {
-                                params: params.clone(),
-                                body: body.clone(),
-                                env: env.clone(),
-                            }),
-                        );
-                    }
-                    StmtKind::FunctionDef { name, params, body } => {
-                        self.functions.insert(
-                            name.clone(),
-                            Rc::new(UserFunction {
-                                params: params.clone(),
-                                body: body.clone(),
-                                env: env.clone(),
-                            }),
-                        );
-                    }
-                    _ => {}
-                }
-            }
             Ok(None)
         } else {
             Ok(shape::union_all(self.eval_stmts(&program.stmts, env)?))
@@ -253,6 +229,34 @@ impl Evaluator {
         self.base_dir = old_dir;
         self.include_stack.pop();
         result
+    }
+
+    fn register_definitions(&mut self, stmts: &[Stmt], env: &Env) {
+        for stmt in stmts {
+            match &stmt.node {
+                StmtKind::ModuleDef { name, params, body } => {
+                    self.modules.insert(
+                        name.clone(),
+                        Rc::new(UserModule {
+                            params: params.clone(),
+                            body: body.clone(),
+                            env: env.clone(),
+                        }),
+                    );
+                }
+                StmtKind::FunctionDef { name, params, body } => {
+                    self.functions.insert(
+                        name.clone(),
+                        Rc::new(UserFunction {
+                            params: params.clone(),
+                            body: body.clone(),
+                            env: env.clone(),
+                        }),
+                    );
+                }
+                _ => {}
+            }
+        }
     }
 
     fn enable_library(&mut self, library: Library, env: &Env) {
@@ -323,7 +327,6 @@ impl Evaluator {
         Ok(())
     }
 
-
     pub(crate) fn eval_expr(&mut self, expr: &Expr, env: &Env) -> Result<Value, Diag> {
         match &expr.node {
             ExprKind::Num(n) => Ok(Value::Num(*n)),
@@ -370,6 +373,10 @@ impl Evaluator {
                 let b = self.eval_expr(base, env)?;
                 let i = self.eval_expr(index, env)?;
                 self.index_value(&b, &i, expr.pos)
+            }
+            ExprKind::Member { base, field } => {
+                let b = self.eval_expr(base, env)?;
+                self.member_value(&b, field, expr.pos)
             }
             ExprKind::Call { name, args } => self.call_function(name, args, expr.pos, env),
             ExprKind::Let { bindings, body } => {
@@ -591,7 +598,6 @@ impl Evaluator {
         }
     }
 
-
     pub(crate) fn eval_args(&mut self, args: &[Arg], env: &Env) -> Result<EArgs, Diag> {
         let mut positional = Vec::new();
         let mut named = HashMap::new();
@@ -681,7 +687,6 @@ impl Evaluator {
         r
     }
 
-
     fn call_module(
         &mut self,
         name: &str,
@@ -755,7 +760,6 @@ impl Evaluator {
         self.eval_stmts(children, env)
     }
 
-
     fn resolve_include(&mut self, path: &str, pos: Pos) -> Result<PathBuf, Diag> {
         let candidate = Path::new(path);
         let resolved = if candidate.is_absolute() {
@@ -787,9 +791,57 @@ impl Evaluator {
         Ok(canonical)
     }
 
-
     pub(crate) fn warn(&mut self, message: String) {
         self.warnings.push(message);
+    }
+
+    fn member_value(&self, base: &Value, field: &str, pos: Pos) -> Result<Value, Diag> {
+        let index = match field {
+            "x" => 0,
+            "y" => 1,
+            "z" => 2,
+            other => {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
+                        "`{other}` is not a vector component; a vector has `x`, `y`, and `z`, and a {} has no members",
+                        base.type_name()
+                    ),
+                ))
+            }
+        };
+        let Value::List(items) = base else {
+            if base.is_undef() {
+                return self.index_one(base, &Value::Num(index as f64), pos);
+            }
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "cannot read `{field}` of a {}; a vector is needed",
+                    base.type_name()
+                ),
+            ));
+        };
+        let value = items.get(index).cloned().ok_or_else(|| {
+            Diag::eval(
+                pos,
+                format!(
+                    "`{field}` needs a vector of at least {} element(s), but this one has {}",
+                    index + 1,
+                    items.len()
+                ),
+            )
+        })?;
+        if value.as_num().is_none() {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "`{field}` is a {}, not a number; a vector component must be numeric",
+                    value.type_name()
+                ),
+            ));
+        }
+        Ok(value)
     }
 }
 

@@ -131,6 +131,10 @@ pub enum ExprKind {
         base: Box<Expr>,
         index: Box<Expr>,
     },
+    Member {
+        base: Box<Expr>,
+        field: String,
+    },
     Call {
         name: String,
         args: Vec<Arg>,

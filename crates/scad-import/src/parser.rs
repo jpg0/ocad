@@ -81,7 +81,6 @@ impl Parser {
         }
     }
 
-
     fn parse_stmts_until_eof(&mut self) -> Result<Vec<Stmt>, Diag> {
         let mut out = Vec::new();
         while self.peek().is_some() {
@@ -373,7 +372,6 @@ impl Parser {
         Ok(out)
     }
 
-
     fn parse_expr(&mut self) -> Result<Expr, Diag> {
         self.parse_ternary()
     }
@@ -485,6 +483,8 @@ impl Parser {
                     expr: Box::new(expr),
                 },
             ))
+        } else if self.eat(&Tok::Plus) {
+            self.parse_unary()
         } else {
             self.parse_power()
         }
@@ -510,17 +510,37 @@ impl Parser {
 
     fn parse_postfix(&mut self) -> Result<Expr, Diag> {
         let mut base = self.parse_primary()?;
-        while self.eat(&Tok::LBracket) {
-            let pos = base.pos;
-            let index = self.parse_expr()?;
-            self.expect(Tok::RBracket, "index")?;
-            base = Spanned::new(
-                pos,
-                ExprKind::Index {
-                    base: Box::new(base),
-                    index: Box::new(index),
-                },
-            );
+        loop {
+            if self.eat(&Tok::LBracket) {
+                let pos = base.pos;
+                let index = self.parse_expr()?;
+                self.expect(Tok::RBracket, "index")?;
+                base = Spanned::new(
+                    pos,
+                    ExprKind::Index {
+                        base: Box::new(base),
+                        index: Box::new(index),
+                    },
+                );
+            } else if self.eat(&Tok::Dot) {
+                let pos = base.pos;
+                let field = match self.peek().cloned() {
+                    Some(Tok::Ident(name)) if !is_keyword(&name) => {
+                        self.advance();
+                        name
+                    }
+                    _ => return Err(self.expected("a field name", "member access")),
+                };
+                base = Spanned::new(
+                    pos,
+                    ExprKind::Member {
+                        base: Box::new(base),
+                        field,
+                    },
+                );
+            } else {
+                break;
+            }
         }
         Ok(base)
     }
@@ -711,6 +731,23 @@ impl Parser {
     }
 }
 
+fn is_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "module"
+            | "function"
+            | "if"
+            | "else"
+            | "for"
+            | "intersection_for"
+            | "let"
+            | "each"
+            | "true"
+            | "false"
+            | "undef"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,6 +758,23 @@ mod tests {
 
     fn rejects(src: &str) {
         assert!(parse(src).is_err(), "expected {src:?} to fail");
+    }
+
+    fn expr(src: &str) -> Expr {
+        let toks = tokenize(src).unwrap_or_else(|e| panic!("failed to tokenize {src:?}: {e}"));
+        let mut p = Parser { toks, i: 0 };
+        p.parse_expr()
+            .unwrap_or_else(|e| panic!("failed to parse {src:?}: {e}"))
+    }
+
+    fn assign_value(src: &str) -> Expr {
+        let stmts = parse(src)
+            .unwrap_or_else(|e| panic!("failed to parse {src:?}: {e}"))
+            .stmts;
+        match stmts.into_iter().next().map(|s| s.node) {
+            Some(StmtKind::Assign { value, .. }) => value,
+            other => panic!("expected an assignment, got {other:?}"),
+        }
     }
 
     #[test]
@@ -763,6 +817,127 @@ mod tests {
         parses("x = a[0][1];");
         parses("x = let (a = 1, b = 2) a + b;");
         parses("x = function (a, b) a + b;");
+    }
+
+    #[test]
+    fn parses_member_access() {
+        let e = expr("p.x");
+        match e.node {
+            ExprKind::Member { base, field } => {
+                assert_eq!(field, "x");
+                assert!(matches!(base.node, ExprKind::Ident(ref n) if n == "p"));
+            }
+            other => panic!("expected member access, got {other:?}"),
+        }
+
+        let e = assign_value("v = a[0].x;");
+        match e.node {
+            ExprKind::Member { base, field } => {
+                assert_eq!(field, "x");
+                match base.node {
+                    ExprKind::Index { base, index } => {
+                        assert!(matches!(base.node, ExprKind::Ident(ref n) if n == "a"));
+                        assert!(matches!(index.node, ExprKind::Num(n) if n == 0.0));
+                    }
+                    other => panic!("expected indexing, got {other:?}"),
+                }
+            }
+            other => panic!("expected member access, got {other:?}"),
+        }
+
+        let e = assign_value("v = a.b.c;");
+        match e.node {
+            ExprKind::Member { base, field } => {
+                assert_eq!(field, "c");
+                match base.node {
+                    ExprKind::Member { base, field } => {
+                        assert_eq!(field, "b");
+                        assert!(matches!(base.node, ExprKind::Ident(ref n) if n == "a"));
+                    }
+                    other => panic!("expected nested member access, got {other:?}"),
+                }
+            }
+            other => panic!("expected member access, got {other:?}"),
+        }
+
+        let e = expr("cube(p.x)");
+        match e.node {
+            ExprKind::Call { name, args } => {
+                assert_eq!(name, "cube");
+                assert_eq!(args.len(), 1);
+                assert!(matches!(args[0].value.node, ExprKind::Member { .. }));
+            }
+            other => panic!("expected a call, got {other:?}"),
+        }
+
+        let e = assign_value("v = [0, p.x, s.y/2];");
+        match e.node {
+            ExprKind::List(elems) => {
+                assert_eq!(elems.len(), 3);
+                assert!(matches!(
+                    elems[0],
+                    ListElem::Expr(ref e) if matches!(e.node, ExprKind::Num(_))
+                ));
+                assert!(matches!(
+                    elems[1],
+                    ListElem::Expr(ref e) if matches!(e.node, ExprKind::Member { .. })
+                ));
+                match elems[2] {
+                    ListElem::Expr(ref e) => match e.node {
+                        ExprKind::Binary { op, ref lhs, .. } => {
+                            assert_eq!(op, BinOp::Div);
+                            assert!(matches!(lhs.node, ExprKind::Member { .. }));
+                        }
+                        ref other => panic!("expected division, got {other:?}"),
+                    },
+                    ref other => panic!("expected an expression, got {other:?}"),
+                }
+            }
+            other => panic!("expected a list, got {other:?}"),
+        }
+
+        parses("v = $POCKET[0].y;");
+        parses("v = f(p).y;");
+        parses("translate(p.x) cube(1);");
+    }
+
+    #[test]
+    fn rejects_bad_member_access() {
+        rejects("v = p.;");
+        rejects("v = p.5;");
+        rejects("v = p.+1;");
+        rejects("v = p.for;");
+
+        let diag = parse("v = p.;").unwrap_err();
+        assert!(
+            diag.message.contains("member access") && diag.message.contains("`;`"),
+            "unexpected message: {}",
+            diag.message
+        );
+    }
+
+    #[test]
+    fn parses_unary_plus() {
+        let e = expr("+5");
+        assert!(matches!(e.node, ExprKind::Num(n) if n == 5.0));
+
+        let e = expr("+p.x");
+        assert!(matches!(e.node, ExprKind::Member { .. }));
+
+        let e = assign_value("v = [-1:2:+1];");
+        match e.node {
+            ExprKind::Range { start, step, end } => {
+                assert!(matches!(start.node, ExprKind::Unary { op: UnOp::Neg, .. }));
+                assert!(
+                    matches!(step.as_deref().map(|s| &s.node), Some(ExprKind::Num(n)) if *n == 2.0)
+                );
+                assert!(matches!(end.node, ExprKind::Num(n) if n == 1.0));
+            }
+            other => panic!("expected a range, got {other:?}"),
+        }
+
+        parses("for (mz = [-1:2:+1]) translate([0,0,mz]) cube(1);");
+        parses("v = 1 + +2;");
     }
 
     #[test]

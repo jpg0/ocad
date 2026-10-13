@@ -168,3 +168,19 @@ sharp. The backend module already takes a join internally; only the `Op` field
 and the importer mapping are missing. The current tests pin the sharp case
 (area 196 on a 10×10 square grown by 2); the round case is
 196 − (4 − π)·2² = 192.53.
+
+## Known issues found while wiring
+
+- **Boolean robustness on near-coincident surfaces.** `roof-wall-clamshell.scad`
+  imports but does not render: the cut of two nearly-coincident hulls either
+  returns an empty shape or runs for minutes. OpenSCAD renders it. This is the
+  OCCT boolean-robustness gap the capability matrix anticipated, and it needs a
+  tolerance strategy plus a `BRepCheck_Analyzer` pass so an empty result is
+  reported rather than passed off as `fidelity: analytic`.
+- **`children()` frame resolution.** Passing `children(0)` as a child to a module
+  whose body calls `children()` recurses forever, because `call_children` resolves
+  against the innermost frame rather than the frame active when the child was
+  captured. `experiments/fillets3d.scad` reaches it.
+- **Inner forward references.** Only file-level definitions are pre-registered, so
+  a module defined inside another module and called above its definition still
+  fails (`magnifica tray+collector*.scad`).

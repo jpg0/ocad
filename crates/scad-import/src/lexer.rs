@@ -19,6 +19,7 @@ pub enum Tok {
     Semi,
     Colon,
     Question,
+    Dot,
 
     Assign,
     Plus,
@@ -57,6 +58,7 @@ impl Tok {
             Tok::Semi => "`;`".to_string(),
             Tok::Colon => "`:`".to_string(),
             Tok::Question => "`?`".to_string(),
+            Tok::Dot => "`.`".to_string(),
             Tok::Assign => "`=`".to_string(),
             Tok::Plus => "`+`".to_string(),
             Tok::Minus => "`-`".to_string(),
@@ -197,6 +199,7 @@ impl Lexer {
             ';' => Tok::Semi,
             ':' => Tok::Colon,
             '?' => Tok::Question,
+            '.' => Tok::Dot,
             '#' => Tok::Hash,
             '+' => Tok::Plus,
             '-' => Tok::Minus,
