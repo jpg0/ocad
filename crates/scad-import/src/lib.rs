@@ -4,6 +4,7 @@ mod builtins;
 pub mod diag;
 pub mod dsl;
 pub mod eval;
+mod facets;
 mod lexer;
 mod libraries;
 pub mod parser;

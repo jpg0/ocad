@@ -817,7 +817,9 @@ impl Evaluator {
     }
 
     pub(crate) fn warn(&mut self, message: String) {
-        self.warnings.push(message);
+        if !self.warnings.contains(&message) {
+            self.warnings.push(message);
+        }
     }
 
     fn member_value(&self, base: &Value, field: &str, pos: Pos) -> Result<Value, Diag> {

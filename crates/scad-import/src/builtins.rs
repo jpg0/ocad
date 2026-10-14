@@ -78,8 +78,8 @@ pub(crate) fn call_module(
     }
     match name {
         "cube" => prim_cube(args),
-        "sphere" => prim_sphere(args),
-        "cylinder" => prim_cylinder(args, pos),
+        "sphere" => prim_sphere(ev, args, env, pos),
+        "cylinder" => prim_cylinder(ev, args, env, pos),
         "square" => prim_square(args),
         "circle" => prim_circle(args, env),
         "polygon" => prim_polygon(args, pos),
@@ -378,7 +378,12 @@ fn cube_size(v: &Value) -> [f64; 3] {
     [x, y, items[2].strict_num().unwrap_or(1.0)]
 }
 
-fn prim_sphere(args: &EArgs) -> Result<Option<Shape>, Diag> {
+fn prim_sphere(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    env: &crate::value::Env,
+    pos: Pos,
+) -> Result<Option<Shape>, Diag> {
     let r = args
         .named("r")
         .and_then(Value::strict_num)
@@ -388,10 +393,18 @@ fn prim_sphere(args: &EArgs) -> Result<Option<Shape>, Diag> {
     if !(r.is_finite() && r > 0.0) {
         return Ok(None);
     }
+    if let Some(facets) = crate::facets::of(args, env, Some(r)) {
+        crate::facets::warn_deferred(ev, pos, "sphere()", &facets);
+    }
     Ok(Some(Shape::Sphere(r)))
 }
 
-fn prim_cylinder(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+fn prim_cylinder(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    env: &crate::value::Env,
+    pos: Pos,
+) -> Result<Option<Shape>, Diag> {
     let h = args
         .num("h", 0)
         .ok_or_else(|| Diag::eval(pos, "cylinder() needs a height `h`"))?;
@@ -422,6 +435,9 @@ fn prim_cylinder(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     }
     if r1 < 0.0 || r2 < 0.0 {
         return Err(Diag::eval(pos, "cylinder() radii must not be negative"));
+    }
+    if let Some(facets) = crate::facets::of(args, env, Some(r1.max(r2))) {
+        crate::facets::warn_deferred(ev, pos, "cylinder()", &facets);
     }
     let center = args
         .named("center")
@@ -642,6 +658,11 @@ fn offset(
              solid",
         ));
     }
+    if join == OffsetJoin::Round && delta != 0.0 {
+        if let Some(facets) = crate::facets::of(args, env, Some(delta.abs())) {
+            crate::facets::warn_deferred(ev, pos, "offset()", &facets);
+        }
+    }
     Ok(Some(Shape::Offset {
         child: Box::new(child),
         delta,
@@ -719,6 +740,9 @@ fn rotate_extrude(
             "rotate_extrude() needs a 2D child (a square, circle, polygon or 2D region) to revolve \
              about the Z axis; the child is 3D, so there is no profile",
         ));
+    }
+    if let Some(facets) = crate::facets::of(args, env, crate::facets::profile_radius(&child)) {
+        crate::facets::warn_deferred(ev, pos, "rotate_extrude()", &facets);
     }
     Ok(Some(Shape::RotateExtrude {
         child: Box::new(child),

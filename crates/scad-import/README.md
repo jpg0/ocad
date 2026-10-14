@@ -46,10 +46,17 @@ primitive is therefore emitted with an explicit `~anchor`
 (`~anchor:(dir [bottom; left; front])` for a cube, `~anchor:bottom` for a
 cylinder/cone) so the DSL evaluates to the same solid.
 
-`$fa`/`$fs` are ignored. `$fn` on a `circle()` lowers to the tree's `segments`
-(the Kernel then builds a true polygon rather than the analytic circle); unset
-stays `0`, the analytic circle. `$fn` elsewhere is still ignored, because ADR-0009
-defers true faceting for the curved 3D primitives.
+`$fn` on a `circle()` lowers to the tree's `segments` (the Kernel then builds a
+true polygon rather than the analytic circle); unset stays `0`, the analytic
+circle. `$fn` on the 3D curved primitives is still deferred — ADR-0009 defers
+true faceting there — but no longer silently. The importer reads `$fn`, `$fa` and
+`$fs` for `cylinder`/`sphere`/`rotate_extrude`/`offset` and for BOSL2's
+`cyl`/`tube`, computes the facet count OpenSCAD would use (`$fn` overrides;
+otherwise `ceil(max(min(360/$fa, 2πr/$fs), 5))`), and warns when that count would
+move the surface by more than ~1% of the radius (`cos(π/n) < 0.99`, about
+`n <= 22`), naming the primitive and the count. A model that requests no
+resolution keeps the analytic solid without a warning, and the requested count
+itself still never reaches the Geometry tree.
 
 ## Supported subset
 
@@ -83,16 +90,22 @@ uses is provided natively: the directional and single-axis transforms
 (`up`/`down`/`left`/`right`/`fwd`/`back`, `xrot`/`yrot`/`zrot`, `rot`,
 `zmove`, `zscale`, `skew`), `rect`/`ring`/`ellipse`/`round_corners`,
 `cuboid`/`cyl`/`tube`/`wedge`/`pie_slice` (with `anchor`/`spin`/`orient` and
-`rounding`/`chamfer`), `top_half`/`bottom_half`/`grid_copies`/`yflip_copy`, and
-the anchor constants (`TOP`, `BOTTOM`, `LEFT`, `RIGHT`, `FRONT`/`FWD`, `BACK`,
-`CENTER`, `UP`, `DOWN`), which exist only when the include is present. The rest
-of BOSL2's 1428 exported names are refused by name.
+`rounding`/`chamfer`), `top_half`/`bottom_half`/`grid_copies`/`yflip_copy`,
+`attach`/`position`/`align`/`attachable` (each shape publishes its own measured
+geometry through a thread-local scope stack as it evaluates its children, which is
+the `$parent_geom` those modules read), `trapezoidal_threaded_rod`/`threaded_rod`,
+and the anchor constants (`TOP`, `BOTTOM`, `LEFT`, `RIGHT`, `FRONT`/`FWD`, `BACK`,
+`CENTER`, `UP`, `DOWN`), which exist only when the include is present. The rest of
+BOSL2's 1428 exported names are refused by name.
 
 Built-in modules additionally reject BOSL2-only arguments (`anchor`, `spin`,
 `orient`, `rounding`, `edges`, `atype`, …) rather than ignoring them — ignoring
 them silently mis-positions the shape, which is the failure ADR-0006 exists to
-prevent. `attach`/`position`/`align` are refused: they position a child against a
-parent that BOSL2 resolves from `$parent` state this front-end does not track.
+prevent. Where a BOSL2 form cannot be honoured it is refused by name rather than
+approximated: the two-anchor `attach(parent, child)` and its `align=`/`inside=`/
+`inset=`/`shiftout=` (they need the child anchor BOSL2 reads from `$attach_to`),
+`attachable()`'s `axis=`/`offset=`/`cp=`, `thread_helix`, and any BOSL2-only
+argument the front-end cannot read.
 
 The Modelling DSL has no 2D or extrusion vocabulary, so a model that contains 2D
 geometry is not printable as a Model; `--to ml` emits a `failwith` for that
@@ -104,6 +117,11 @@ subtree rather than an approximation. The Geometry tree is the faithful output.
   assignment of a variable in its enclosing scope) is not reproduced; the
   importer uses ordinary sequential lexical scoping.
 - `undef` reads warn and evaluate to `undef` rather than erroring.
+- The resolution `$fn`/`$fa`/`$fs` asks for on a 3D curved primitive is not
+  honoured (ADR-0009): the Kernel builds the smooth analytic solid. Where that
+  would move the surface by more than ~1% of the radius the importer warns and
+  names the primitive and the facet count, so the loss of fidelity is never
+  silent.
 - A model that instantiates no geometry is an error.
 
 ## Layout
