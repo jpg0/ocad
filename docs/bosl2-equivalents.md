@@ -82,8 +82,8 @@ follow-on.
 ## Out of reach with these bindings
 
 `vnf_polyhedron`/`vnf_bend` (mesh algebra), `metaballs`/`mb_sphere` (implicit
-surfaces), `trapezoidal_threaded_rod` and the rest of `threading.scad`
-(helical thread sweeps), `text3d` (no font bridge), `beziers`/`nurbs`
+surfaces), `thread_helix` and the rest of `threading.scad` beyond the threaded
+rods (helical thread sweeps), `text3d` (no font bridge), `beziers`/`nurbs`
 constructions, and `isosurface`. These should refuse loudly by name, never be
 approximated.
 
@@ -97,8 +97,8 @@ single new `Op` plus its OCCT implementation.
 
 ## Status
 
-Implemented (each with its own test suite; `cargo test -p scad-import` is 200
-tests, `cargo test -p kernel-host --features occt-builtin` is 48):
+Implemented (each with its own test suite; `cargo test -p scad-import` is 465
+tests, `cargo test -p kernel-host --features occt-builtin` is 149):
 
 | group | tests | notes |
 |---|---|---|
@@ -107,7 +107,8 @@ tests, `cargo test -p kernel-host --features occt-builtin` is 48):
 | 3D shapes | 24 | `cuboid` (anchored, rounded, chamfered), `cyl`, `tube`, `wedge`, `pie_slice` |
 | partitions/distributors | 14 | `top_half`, `bottom_half`, `grid_copies`, `yflip_copy` |
 | `edge_blend` (Kernel) | 4 | the fillet/chamfer the `cuboid` rounding lowers to |
-| attachments | 9 | see below |
+| attachments | 29 | `attach`/`position`/`align`/`attachable`, with the parent geometry published through a thread-local scope stack |
+| threading | 41 | `trapezoidal_threaded_rod`/`threaded_rod`; `thread_helix` refused by name |
 | function forms | 12 | `circle`/`ellipse`/`ring`/`round_corners`/`arc` return point paths; `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove` return 4×4 matrices |
 
 ### Function forms
@@ -139,13 +140,31 @@ modules now reject BOSL2-only arguments by name (`anchor`, `spin`, `orient`,
 `atype`, `cp`, `rounding`, `chamfer`, `edges`, `except`, `realign`, `teardrop`,
 `trim`), while genuine OpenSCAD arguments are untouched.
 
-### Refused by design
+### Attachments (landed)
 
-`attach`, `position` and `align` are refused: every corpus use positions a child
-against an enclosing parent, which BOSL2 resolves from `$parent` state the
-importer does not track, and inventing a parent would be worse than failing. Seven
-Models are blocked on this — the largest remaining bucket, and it *grew* as other
-blockers cleared.
+`attach`, `position`, `align` and `attachable` are implemented. A shape constructor
+publishes its own measured geometry (a prismoid, conoid, trapezoid or ellipse)
+through a **thread-local scope stack** before it evaluates its children, and
+`attach`/`position`/`align` read the innermost parent to resolve the child's anchor
+— BOSL2's `$parent_geom`, which the importer now tracks rather than invents. Three
+Models that were blocked on this import now — `xmas_tree_collar.scad`,
+`Dishwasher spacer.scad` and `cat_shower_door_limiter.scad`.
+
+What is still refused *inside* them, by name rather than approximated:
+
+- the two-anchor `attach(parent, child)`: it overrides the child's own `anchor=`,
+  `orient=` and `spin=` with a transform built from a child geometry BOSL2 declares
+  as a 2×2×2 box, and the importer builds each shape from its own arguments and
+  cannot re-anchor one it has already placed;
+- with it, `align=`, `inside=true`, `inset=`/`shiftout=` and `spin="align"`, all of
+  which need the child anchor BOSL2 reads from `$attach_to`; and the deprecated
+  `norot=true`;
+- `attachable()`'s `axis=`/`offset=`/`cp=` and any key whose geometry the importer
+  cannot read;
+- `position`/`align` against a parent it does not measure — a `ring`,
+  `rect(atype="perim")`, or a union with no single measured parent.
+
+### Refused by design
 
 Refused rather than approximated, with the reason:
 
@@ -178,6 +197,13 @@ corner; `cyl` and `tube` lower their rounded and chamfered ends to a solid of
 revolution; `path_sweep` and `offset_sweep` are implemented on two new Kernel ops
 (`Op::Sweep`, `Op::Loft`); and `offset()` and `os_circle` exist as functions, with
 `offset()` matching BOSL2's point list to ≤1e-12.
+
+The corpus's `path_sweep(circle(d=…), path, caps=true)` calls lower to `Op::Sweep`
+with a flat cap. The `shape=` there is BOSL2's **function** form — in an argument
+position `circle(d=62)` returns a 64-point path at `$fn=64`, not the module's
+geometry — and the two `bulkhead-connector` Models that use it import.
+`trapezoidal_threaded_rod` and `threaded_rod` build the thread as a
+`Shape::Polyhedron` swept along a helix; `thread_helix` is refused by name.
 
 `offset_sweep` is worth its own note: the tree carries the profile and BOSL2's
 per-layer `[delta, z]` list, and the **backend** offsets each layer analytically,

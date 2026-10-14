@@ -2,13 +2,23 @@
 
 Status: analysis of 90 `.scad` files (65 excluding `backups/` and `_unsaved-backups/`).
 
-Current: **39 of 65 import, 33 render**, measured by importing and then rendering
+Current: **44 of 65 import, 43 render**, measured by importing and then rendering
 every Model through the OCCT backend. The Shell needs `--backend occt` (or
-View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The six that import
-but do not render are the two `roof-wall-clamshell` Models (thin-wall boolean),
-the two `iphone-wall-cradle` Models (an empty union of two valid solids,
-unexplained), `magnifica tray.scad` (a boolean result with nine zero-length edges)
-and `magnifica/v2_render_check.scad` (correctly empty — the Model has a bug).
+View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The one that imports
+but does not render is `magnifica/v2_render_check.scad` — correctly empty, because
+the Model has a bug. Seven Models render that did not before:
+`bulkhead-connector.scad`, `bulkhead-connector-v2.scad`,
+`iphone-wall-cradle/iphone_wall_cradle.scad`, `iphone-wall-cradle/.build/test_notch_clip.scad`,
+`magnifica/magnifica tray.scad`, `roof-wall-clamshell/roof-wall-clamshell.scad`
+and `roof-wall-clamshell/roof-wall-clamshell-v2.scad`. Nothing was lost: 34 of the
+36 Models that rendered before are **bit-identical** in volume, and the two that
+changed moved *toward* OpenSCAD (`magnifica drip tray v2` 0.2994% → 0.0002% and
+`v3` 0.3043% → 0.0007%). The `$fn` deferral is now **loud** (ADR-0009): the
+importer warns when a Model's requested facet count would move a curved surface by
+more than ~1% of its radius, so **59 of the 65 Models are warning-free, down from
+62**, with `bulkhead-connector`, `bulkhead-connector-v2` and `secateurs clip` newly
+warning. Geometry is unchanged — all 44 importing Models still produce
+byte-identical tree JSON.
 
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by
@@ -116,14 +126,14 @@ are `use`/`include` targets, which block a Model regardless of its own construct
 
 | library | models | note |
 |---|---|---|
-| `std.scad` | 37 | BOSL2 — thousands of lines; needs the Kernel and tree to grow hugely, and `attachments.scad` semantics the DSL already models differently |
+| `std.scad` | 37 | BOSL2 — thousands of lines; needs the Kernel and tree to grow hugely. Its `attachments.scad` semantics (`attach`/`position`/`align`/`attachable`) are now provided natively, so it blocks only the Models that use the rest |
 | `polyround.scad` | 8 | Round-Anything — built on `polygon` + `offset`, so 2D support unlocks part of it |
 | `rounding.scad` | 8 | BOSL2 rounding |
 | `isosurface.scad` | 4 | BOSL2 isosurface — needs implicit surfaces |
 | `magnifica drip tray v2.scad` | 2 |  |
 | `skin.scad` | 2 | BOSL2 skin — needs loft |
 | `fillets2d.scad` | 2 |  |
-| `threading.scad` | 2 | BOSL2 threading |
+| `threading.scad` | 2 | BOSL2 threading — `trapezoidal_threaded_rod`/`threaded_rod` are provided natively; `thread_helix` and the rest are refused by name |
 | `fillets3d.scad` | 1 |  |
 | `iphone_wall_cradle.scad` | 1 |  |
 | `bend.scad` | 1 |  |
@@ -157,7 +167,7 @@ every other 2D feature consumes or produces a planar face.
 | `offset_sweep` | `occt/loft.rs` | done (`Op::Loft`: the tree carries the profile and the per-layer offsets, the backend offsets analytically) |
 | edge selection | `occt/edge_blend.rs` | done (`EdgeBlend { treatments, trimcorners }`); `trimcorners=false` refused |
 | per-axis `scale` | `occt/extrude.rs` | done (`scale: [f64; 2]`) |
-| hull shell topology | `occt/hull.rs` | done: faces share edges and vertices |
+| hull/polyhedron shell topology | `occt/hull.rs`, `occt/polyhedron.rs` | done: faces share edges and vertices (see `occt-backend-plan.md`) |
 
 Out of reach with the current FFI bindings, and left as loud refusals: `text`
 (no `Font_BRepFont` bridge), `surface` (no surface-fitting builder),
@@ -188,32 +198,27 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
 
 ## Known issues found while wiring
 
-- **Boolean robustness on a thin wall.** `roof-wall-clamshell.scad` imports but
-  does not render. Bisected: the failing node is
-  `Difference{ hullA, sphere ∪ hullB }`, where `hullB` sits strictly inside
-  `hullA` by 1.95–2.0 mm over a ~400 mm model — so the cut is a **2 mm shell
-  crossed by a sphere**, not a coincidence problem. OCCT 7.8's
-  `BRepAlgoAPI_Cut` computes for ~2 minutes and returns a shape with no faces.
-  It is not scale (1/10 and 1/100 give the same result) and not the grouping:
-  both `(A − hullB) − sphere` and `(A − sphere) − hullB` are *worse*, so
-  redistributing the difference does not rescue it.
+- **A `hull()` of a sampled sphere is inscribed, and the clamshell renders at
+  −0.46%.** `roof-wall-clamshell.scad` and `-v2` now render. The remaining gap is
+  a fidelity characteristic of `Hull`: it samples its child at a hard-coded
+  `deg 5` (`sample_points` → `mesh_shape(shape, 5.0)`), and the hull of the
+  *sampled* sphere is inscribed — 435042.292 against 436803.743 converged
+  (`$fn=1000`). Refining the *request's* `deg` does not move it (deg 15, 5 and 2
+  all give 435042.292), because the sampling degree is not the request's.
 
-  Two changes landed. The Kernel now **fails loudly**, naming the op and both
-  nodes, instead of returning an empty mesh (a face-count check after every
-  boolean, so an empty result can no longer be reported as `fidelity: analytic`).
-  And `hull.rs` now builds a topologically valid shell — edges and vertices are
-  shared between faces, where previously every triangle owned its own, making the
-  "solid" an invalid B-rep (2702 faces / 8106 edges / 16212 vertices). Hull meshes
-  are unchanged and hull-vs-hull booleans got ~35% faster.
-
-  The remaining wall is the FFI layer: `opencascade-sys` bridges **no** boolean
-  robustness knob. `SetFuzzyValue`, `SetRunParallel`, `SetNonDestructive`,
-  `SetUseOBB` and `SetArguments`/`SetTools` are all absent, and only
-  `BRepAlgoAPI_Fuse` exposes `SetGlue`. `Message_ProgressRange` is opaque, so a
-  running BOP cannot even be aborted. Reaching them means vendoring the FFI crate
-  or writing our own bridge — and note a fuzzy value targets sub-micron
-  coincidence, so it is unlikely to be the cure for a genuine 2 mm wall; the
-  credible fix is OCCT 7.9+, whose boolean algorithm is substantially more robust.
+  This was the thin-wall cut that `BRepAlgoAPI_Cut` used to return empty for: a
+  **2 mm shell** — one hull strictly inside another by 1.95–2.0 mm over a ~400 mm
+  model — crossed by a sphere. It is not scale (1/10 and 1/100 gave the same
+  result) and not the grouping (both `(A − hullB) − sphere` and
+  `(A − sphere) − hullB` were *worse*). **The failure was ours, not an OCCT
+  version limitation.** `hull.rs` and `polyhedron.rs` built their shells as face
+  soups — every face owned its own edges and vertices — so a boolean result could
+  not be used as an operand again. Sharing vertices, keying the edge cache by the
+  unordered vertex pair, and rotating each face's vertex list to start at a
+  low-to-high edge removes the copy path: `Hull{Cube 4x4x4}` went from 12 faces /
+  36 edges / 32 vertices / **36 open edges** to **12 / 18 / 8 / 0**, and the 4-gon
+  prism `Polyhedron` from 6 / 24 / 24 / **24 open** to **6 / 12 / 8 / 0**.
+  `occt-backend-plan.md` carries the mechanism and the full before/after table.
 - **A negative `offset()` of a region with a hole poisons the next boolean.**
   `rc-battery-cover/rc_battery_cover.scad` fails to render: a negative offset
   leaves a bogus vertex tolerance (≈ 0.75 × the region's bounding-box diagonal) on
@@ -224,16 +229,34 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
   43 (2 × 21.2132 = 42.43). The fix belongs in `occt/offset.rs`; the FFI bridges no
   vertex-tolerance accessor, no `ShapeFix_*` and no `BRepBuilderAPI_Copy`, so
   `boolean()` can neither detect nor repair it.
-- **A boolean result with repeated vertices stops the mesher.**
-  `magnifica/magnifica tray.scad` fails with `OCCT left a face untriangulated (face
-  51 of the shape)`. Face 51 is a planar 42-vertex single-wire face whose wire
-  repeats 9 vertices — nine zero-length edges — produced by the boolean that made
-  it. It has no slivers and a minimum edge of 0.47, so the polyhedron-level fix
-  cannot reach it: it needs cleanup where the boolean result is produced, or a
-  meshing-level fallback.
-- **An empty union of two valid solids.** Both `iphone-wall-cradle` Models fail
-  with `union of nodes 39 and 42 produced an empty shape with no faces`, although
-  each operand renders correctly on its own. Unexplained.
+- **A union that silently dropped an operand.** `magnifica/magnifica tray.scad`
+  used to fail with `OCCT left a face untriangulated (face 51 of the shape)`.
+  Face 51 is a planar 42-vertex single-wire face, and the earlier diagnosis — that
+  its wire repeats 9 vertices as nine zero-length edges — was **wrong in detail**:
+  there are no zero-length edges, and the wire's edges are simply stored out of
+  traversal order. The real cause was upstream of the mesher: the union
+  **silently dropped an operand** — 282.139 mm³ of the 56241.13, the speedbump —
+  so the B-rep was left open. The face-soup fix in `hull.rs`/`polyhedron.rs`
+  removed it (see `occt-backend-plan.md`), and a new guard now refuses any fused
+  union whose result does not account for both operands, rather than mesh a solid
+  with a hole in it. The Model renders at 56240.9578 against OpenSCAD's
+  56236.5444 (+0.0079%).
+- **An empty union of two valid solids, now fixed.** Both `iphone-wall-cradle`
+  Models used to fail with `union of nodes 39 and 42 produced an empty shape with
+  no faces`, although each operand rendered correctly on its own. That was the
+  same face-soup operand problem: with the hull/polyhedron shells sharing edges
+  and vertices, `iphone_wall_cradle.scad` and `.build/test_notch_clip.scad` both
+  render, the latter at +0.0096% against OpenSCAD.
+- **`revolve.rs` accepts `segments` and ignores it.** `bulkhead-connector.scad`
+  renders at **+25.7%** against OpenSCAD (`-v2` at **+3.8%**): the collar's hex
+  body is `cyl($fn=6)` lowered to `RotateExtrude`, and the backend builds a smooth
+  analytic revolution. This is ADR-0009's deferral, and it is now *warned by name*
+  rather than silent. Isolated: `rotate_extrude($fn=6)` and `($fn=64)` both give
+  118451.154 from our kernel, where OpenSCAD gives 98719.808 and 119180.283.
+- **`offset_stroke`/`offset_sweep` is a remaining silent sibling of that
+  deferral.** `crates/scad-import/src/bosl2/offset_sweep.rs:975` lowers to
+  `Shape::Offset`, whose `segments` the backend also ignores, and nothing warns
+  because no corpus Model sets `$fn` on it.
 - **A statement-level `for` that produces no geometry is an error.** OpenSCAD
   treats an empty loop as empty geometry and continues; we refuse at `eval.rs:341`
   and abandon the rest of the enclosing block — and the rest of the file. Twelve

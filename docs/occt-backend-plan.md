@@ -97,26 +97,44 @@ A boolean is now checked for an empty result: `boolean()` counts faces with a
 nodes, so an empty cut can no longer come back as a mesh and be reported as
 `fidelity: analytic`.
 
-The thin-wall case is still unsupported. `roof-wall-clamshell.scad` cuts a
-**2 mm shell** — one hull strictly inside another by 1.95–2.0 mm over a ~400 mm
-model — with a sphere. OCCT 7.8 computes for ~2 minutes and returns a shape with
-no faces. It is not scale-relative (1/10 and 1/100 behave identically) and not the
-grouping: redistributing the difference as `(A − hullB) − sphere` or
-`(A − sphere) − hullB` is *worse*, not better. `hull.rs` was meanwhile rebuilt to
-produce a topologically valid shell — faces now share edges and vertices, where
-before every triangle owned its own, leaving an invalid B-rep at 2702 faces /
-8106 edges / 16212 vertices. That kept hull meshes identical, made hull-vs-hull
-booleans ~35% faster, and did not rescue the cut.
+### The thin-wall cut, and the face soup behind it
 
-The wall is the FFI layer: `opencascade-sys` 0.3 bridges **no** robustness knob.
-`SetFuzzyValue`, `SetRunParallel`, `SetNonDestructive`, `SetUseOBB` and
-`SetArguments`/`SetTools` are absent from every boolean class, and only
-`BRepAlgoAPI_Fuse` exposes `SetGlue`. `Message_ProgressRange` is opaque
-(constructor only), so a running BOP cannot even be aborted. Reaching them means
-vendoring the FFI crate or writing our own bridge. Note that a fuzzy value
-addresses sub-micron coincidence, so it is unlikely to be the cure for a genuine
-2 mm wall; OCCT 7.9+, whose boolean algorithm is substantially more robust, is the
-credible route — currently blocked by the `TopoDS` namespace change.
+`roof-wall-clamshell.scad` cuts a **2 mm shell** — one hull strictly inside
+another by 1.95–2.0 mm over a ~400 mm model — with a sphere. `BRepAlgoAPI_Cut`
+used to compute for ~2 minutes and return a shape with no faces. It was not
+scale-relative (1/10 and 1/100 behaved identically) and not the grouping:
+redistributing the difference as `(A − hullB) − sphere` or `(A − sphere) − hullB`
+was *worse*, not better. **The failure was ours, not an OCCT version limitation.**
+
+`hull.rs` and `polyhedron.rs` built their shells as **face soups**: every face
+owned its own edges and vertices, so no two edges ever shared a vertex and the
+result could not be used as a boolean operand again.
+`BRepBuilderAPI_MakeEdge(gp_Pnt, gp_Pnt)` mints its own two vertices, so
+`BRepLib_MakeWire::Add` took its "copy the edge" branch for every edge of every
+wire built from more than one cached edge. Sharing vertices — and, in
+`polyhedron.rs`, keying the edge cache by the **unordered** vertex pair instead of
+the directed one, with the face's vertex list rotated to start at a low-to-high
+edge — removes the copy path entirely:
+
+| shape | faces | edges | vertices | open edges |
+|---|---|---|---|---|
+| `Hull{Cube 4x4x4}`, before | 12 | 36 | 32 | **36** |
+| `Hull{Cube 4x4x4}`, after | 12 | 18 | 8 | **0** |
+| 4-gon prism `Polyhedron`, before | 6 | 24 | 24 | **24** |
+| 4-gon prism `Polyhedron`, after | 6 | 12 | 8 | **0** |
+
+Each is pinned by a test asserting the connected topology *and* the enclosed
+volume. Hull meshes stayed identical, and the clamshell now renders: corpus render
+went **36/65 → 43/65** with nothing lost (see `openscad-corpus.md`). The boolean
+test that was `#[ignore]`d because the cut came back empty now passes and asserts
+the successful cut — the node that was refused now renders at 19712.7128.
+
+The FFI layer is no longer the wall either. The robustness knobs the earlier
+analysis reached for — `SetFuzzyValue`, `SetRunParallel`, `SetNonDestructive`,
+`SetGlue` — are now bridged by our fork of `opencascade-sys` (ADR-0016), which
+also carries the `BRepBuilderAPI_MakeEdge`-from-two-vertices binding the
+shared-vertex fix needs. They were never the cure: a fuzzy value addresses
+sub-micron coincidence, not a genuine 2 mm wall.
 
 ### Same-domain faces and a lost-union guard
 
@@ -124,8 +142,9 @@ OCCT's 2D boolean leaves coplanar faces unmerged: `BRepAlgoAPI_Fuse` of a 10×10
 planar face at (0,0) with a 10×10 at (5,5) returns **3 faces** where it should
 return 1 — right area (175), broken topology. `ShapeUpgrade_UnifySameDomain` **is**
 bridged (`shape_upgrade.rs`) and merges them, but applying it to *every* boolean is
-harmful: it took the thin-wall clamshell cut from 13 s to over 300 s. So it is
-scoped by a predicate — unify only when the result **encloses no volume**
+harmful: measured while the clamshell cut was still failing, it took that cut from
+13 s to over 300 s. So it is scoped by a predicate — unify only when the result
+**encloses no volume**
 (`BRepGProp::VolumeProperties(only_closed = true)` sums only closed solids) **and
 every face is a `Geom_Plane`**. A solid result is therefore never touched, and a
 zero-volume *non-planar* result (an open shell) is excluded too. Pinned by a test
@@ -135,6 +154,16 @@ A second, independent guard: if both operands enclose a volume, their union must
 too — otherwise the boolean is refused, naming the operation and both nodes. That
 turns a silently wrong zero-volume union, which previously only failed later and by
 luck during meshing, into an accurate refusal at the boolean.
+
+A third guard covers a fused union that keeps a volume but **drops an operand**:
+if the result has open edges, the operands' own volumes plus their `Common` must
+account for the result's volume, or the boolean is refused naming the operation and
+both nodes. This is what `magnifica tray.scad` used to hit — a union silently
+dropped 282.139 mm³, the speedbump, leaving a face the mesher could not
+triangulate. The guard deep-copies both operands before its `Common`; the booleans
+themselves do not, because `clone_shape` is a shallow
+`TopoDS_Shape_to_owned` and `eval`'s memo aliases the very TShapes
+`BRepAlgoAPI_*` mutate (see Known gaps).
 
 ### What is still not fixed
 
@@ -147,9 +176,14 @@ luck during meshing, into an accurate refusal at the boolean.
   it cannot triangulate on a B-rep that is geometrically right but carries ~2.1e-6
   mm² sliver faces and 4-gons deviating up to 9 % from planarity. Real OpenSCAD
   emits the same coincident points and tolerates it.
-- **An empty union of two valid solids** (`iphone-wall-cradle`, both files): each
-  operand meshes correctly alone, but their union returns no faces. Unexplained.
-- **The thin-wall cut** (`roof-wall-clamshell`), as described above.
+- **`revolve.rs` accepts `segments` and ignores it.** `bulkhead-connector.scad`
+  renders at **+25.7%** against OpenSCAD (`-v2` at **+3.8%**): the collar's hex
+  body is `cyl($fn=6)` lowered to `RotateExtrude`, and the backend builds a smooth
+  analytic revolution. This is ADR-0009's deferral, now warned by name.
+- **A `hull()` of a sampled sphere is inscribed.** `roof-wall-clamshell` renders
+  at **−0.46%**: `hull()` samples its child at a hard-coded `deg 5`, and refining
+  the request's `deg` does not move it (deg 15, 5 and 2 all give 435042.292 against
+  436803.743 converged at `$fn=1000`).
 
 ### A crash that was fixed
 
@@ -169,9 +203,21 @@ so an OCCT refusal is an error rather than a hard abort.
 3. **The weld tolerance is a fixed 1e-6 mm.** Fine for mm-scale parts; a
    scale-relative tolerance would be more principled.
 4. **`segments` ignored.** ADR-0009 defers true faceting; OCCT stays analytic,
-   matching vcad's behavior for the same field.
+   matching vcad's behavior for the same field. `revolve.rs` takes the field as
+   `_segments` and drops it; BOSL2 `offset_stroke`/`offset_sweep` is a silent
+   sibling, because it lowers to `Shape::Offset` and no corpus Model sets `$fn` on
+   it, so nothing warns (see `openscad-corpus.md`).
 5. **Rotation convention.** `Rotate` reproduces vcad's Z→Y→X order by
    construction; a cross-backend parity test should pin it (see below).
+6. **`clone_shape` is a shallow copy.** `TopoDS_Shape_to_owned` means `eval`'s memo
+   aliases the very TShapes `BRepAlgoAPI_*` mutate. The dropped-operand guard
+   deep-copies its operands before the `Common`; the booleans themselves do not, so
+   a boolean can still mutate a cached operand. A deep copy on the memo's read path
+   is the principled fix.
+7. **No structured diagnostic channel.** `Imported` carries `Vec<String>`, so a
+   *fidelity loss* (ADR-0009's warnings) cannot be told from a *problem* in
+   machine-readable form. ADR-0009 records the same follow-up from the importer's
+   side.
 
 ## Provisioning
 
@@ -208,9 +254,13 @@ Two traps found while standing this up, both environmental rather than ours:
 - [ ] A Rust-level parity test over closure and bounds, not just volume.
 - [ ] Derive `fidelity` / `degradations` from `BRepCheck_Analyzer` (an empty
       result is now an error; validity is still not checked).
-- [ ] Resolve the thin-wall boolean (`roof-wall-clamshell`). This needs boolean
-      robustness knobs the current FFI does not bridge, so it means vendoring the
-      FFI crate or moving to OCCT 7.9+.
+- [x] Resolve the thin-wall boolean (`roof-wall-clamshell`): the failure was a
+      face-soup B-rep of ours, not an OCCT version limitation, and both Models
+      render.
+- [ ] Honour `segments` in `revolve.rs` (ADR-0009), and warn on the
+      `offset_stroke`/`offset_sweep` path that is still silent.
+- [ ] Deep-copy on `eval`'s memo read path so a boolean cannot mutate a cached
+      operand (`clone_shape` is shallow).
 - [ ] Make the weld tolerance scale-relative.
 - [ ] Confirm `Rotate` parity against vcad with a non-trivial angle triple.
 - [x] Thread the choice through the Shell: a View ▸ Kernel menu, persisted, with
