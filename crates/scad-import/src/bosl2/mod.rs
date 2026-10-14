@@ -5,6 +5,7 @@ mod path_sweep;
 mod rounding_masks;
 mod shapes2d;
 mod shapes3d;
+mod threading;
 mod transforms;
 
 use crate::ast::{Pos, Stmt};
@@ -42,6 +43,10 @@ pub(crate) fn is_bosl2(name: &str) -> bool {
             | "attach"
             | "align"
             | "position"
+            | "attachable"
+            | "trapezoidal_threaded_rod"
+            | "threaded_rod"
+            | "thread_helix"
             | "top_half"
             | "bottom_half"
             | "grid_copies"
@@ -72,7 +77,12 @@ pub(crate) fn call_module(
         "cuboid" | "cyl" | "tube" | "wedge" | "pie_slice" => {
             shapes3d::call(ev, name, args, children, pos, env)
         }
-        "attach" | "align" | "position" => attachments::call(ev, name, args, children, pos, env),
+        "attach" | "align" | "position" | "attachable" => {
+            attachments::call(ev, name, args, children, pos, env)
+        }
+        "trapezoidal_threaded_rod" | "threaded_rod" | "thread_helix" => {
+            threading::call(ev, name, args, children, pos, env)
+        }
         "top_half" | "bottom_half" | "grid_copies" | "yflip_copy" => {
             partitions::call(ev, name, args, children, pos, env)
         }
