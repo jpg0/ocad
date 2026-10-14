@@ -151,7 +151,10 @@ pub enum ExprKind {
 
 #[derive(Clone, Debug)]
 pub enum StmtKind {
-    Assign { name: String, value: Expr },
+    Assign {
+        name: String,
+        value: Expr,
+    },
     ModuleDef {
         name: String,
         params: Vec<Param>,

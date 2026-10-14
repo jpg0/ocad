@@ -2,3 +2,6 @@
 	path = third_party/vcad
 	url = git@github.com:jpg0/vcad.git
 	branch = dev
+[submodule "third_party/opencascade-rs"]
+	path = third_party/opencascade-rs
+	url = git@github.com:jpg0/opencascade-rs.git
