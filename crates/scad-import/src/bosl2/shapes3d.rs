@@ -8,6 +8,8 @@ use crate::eval::{EArgs, Evaluator};
 use crate::shape::{self, Shape};
 use crate::value::{Env, Value};
 
+use super::attachments;
+
 const CUBOID_ARGS: &[&str] = &[
     "size",
     "center",
@@ -158,11 +160,13 @@ fn with_children(
     env: &Env,
     body: Shape,
     center_shift: [f64; 3],
+    geom: attachments::Geom,
 ) -> Result<Shape, Diag> {
     if children.is_empty() {
         return Ok(body);
     }
-    match shape::union_all(ev.child_shapes(children, env)?) {
+    let shapes = attachments::publishing(geom, || ev.child_shapes(children, env))?;
+    match shape::union_all(shapes) {
         Some(child) => Ok(body.union(child.translate(neg(center_shift)))),
         None => Ok(body),
     }
@@ -258,12 +262,26 @@ fn cuboid(
         named_center(args),
         [-1.0, -1.0, -1.0],
         [0.0, 0.0, 0.0],
+        attachments::AnchorKind::Prismoid,
     )?;
     let spin = spin_arg(args, pos, "cuboid")?;
     let orient = orient_arg(args, pos, "cuboid")?;
     let center_shift = neg(mul_scalar(size, 0.5));
-    let body = with_children(ev, children, env, body, center_shift)?;
-    Ok(Some(place(body, size, center_shift, anchor, spin, orient)))
+    let body = with_children(
+        ev,
+        children,
+        env,
+        body,
+        center_shift,
+        attachments::prismoid(size),
+    )?;
+    Ok(Some(place(
+        body,
+        center_shift,
+        mul(anchor, mul_scalar(size, 0.5)),
+        spin,
+        orient,
+    )))
 }
 
 fn refuse_cuboid(args: &EArgs, pos: Pos) -> Result<(), Diag> {
@@ -541,17 +559,27 @@ fn cyl(
         1.0,
     );
     check_radii(pos, "cyl", bottom, top)?;
-    let body = match cyl_end_body(env, args, pos, bottom, top, height)? {
+    let body = match cyl_end_body(ev, env, args, pos, bottom, top, height)? {
         Some(body) => body,
-        None if same(bottom, top) => Shape::Cylinder {
-            radius: bottom,
-            height,
-        },
-        None => Shape::Cone {
-            radius_bottom: bottom,
-            radius_top: top,
-            height,
-        },
+        None if same(bottom, top) => {
+            if let Some(facets) = crate::facets::of(args, env, Some(bottom)) {
+                crate::facets::warn_deferred(ev, pos, "cyl()", &facets);
+            }
+            Shape::Cylinder {
+                radius: bottom,
+                height,
+            }
+        }
+        None => {
+            if let Some(facets) = crate::facets::of(args, env, Some(bottom.max(top))) {
+                crate::facets::warn_deferred(ev, pos, "cyl()", &facets);
+            }
+            Shape::Cone {
+                radius_bottom: bottom,
+                radius_top: top,
+                height,
+            }
+        }
     };
     let maxr = bottom.max(top);
     let anchor = anchor_arg(
@@ -561,16 +589,29 @@ fn cyl(
         center_arg(args, 2),
         [0.0, 0.0, -1.0],
         [0.0, 0.0, 0.0],
+        attachments::AnchorKind::Conoid,
     )?;
     let spin = spin_arg(args, pos, "cyl")?;
     let orient = orient_arg(args, pos, "cyl")?;
     let center_shift = [0.0, 0.0, -height / 2.0];
-    let body = with_children(ev, children, env, body, center_shift)?;
+    let body = with_children(
+        ev,
+        children,
+        env,
+        body,
+        center_shift,
+        attachments::conoid(bottom, top, height),
+    )?;
     Ok(Some(place(
         body,
-        [2.0 * maxr, 2.0 * maxr, height],
         center_shift,
-        anchor,
+        attachments::conoid_anchor_position(
+            bottom,
+            top,
+            height,
+            anchor,
+            [2.0 * maxr, 2.0 * maxr, height],
+        ),
         spin,
         orient,
     )))
@@ -626,6 +667,7 @@ fn refuse_cyl(args: &EArgs, pos: Pos) -> Result<(), Diag> {
 }
 
 fn cyl_end_body(
+    ev: &mut Evaluator,
     env: &Env,
     args: &EArgs,
     pos: Pos,
@@ -680,6 +722,9 @@ fn cyl_end_body(
         length,
         &profile,
     )?;
+    if let Some(facets) = crate::facets::of(args, env, Some(r1.max(r2))) {
+        crate::facets::warn_deferred(ev, pos, "cyl()", &facets);
+    }
     Ok(Some(Shape::RotateExtrude {
         child: Box::new(Shape::Polygon(revolved_profile(points, length, 0.0))),
         angle: 360.0,
@@ -738,9 +783,14 @@ fn tube(
         height: cutter_height,
     }
     .translate([0.0, 0.0, -cutter_height / 2.0]);
-    let body = match tube_end_body(env, args, pos, outer, inner, height)? {
+    let body = match tube_end_body(ev, env, args, pos, outer, inner, height)? {
         Some(body) => body,
-        None => outer_body.difference(cutter),
+        None => {
+            if let Some(facets) = crate::facets::of(args, env, Some(outer)) {
+                crate::facets::warn_deferred(ev, pos, "tube()", &facets);
+            }
+            outer_body.difference(cutter)
+        }
     };
     let anchor = anchor_arg(
         args,
@@ -749,15 +799,28 @@ fn tube(
         center_arg(args, 3),
         [0.0, 0.0, -1.0],
         [0.0, 0.0, 0.0],
+        attachments::AnchorKind::Conoid,
     )?;
     let spin = spin_arg(args, pos, "tube")?;
     let orient = orient_arg(args, pos, "tube")?;
-    let body = with_children(ev, children, env, body, [0.0, 0.0, 0.0])?;
+    let body = with_children(
+        ev,
+        children,
+        env,
+        body,
+        [0.0, 0.0, 0.0],
+        attachments::conoid(outer, outer, height),
+    )?;
     Ok(Some(place(
         body,
-        [2.0 * outer, 2.0 * outer, height],
         [0.0, 0.0, 0.0],
-        anchor,
+        attachments::conoid_anchor_position(
+            outer,
+            outer,
+            height,
+            anchor,
+            [2.0 * outer, 2.0 * outer, height],
+        ),
         spin,
         orient,
     )))
@@ -789,6 +852,7 @@ fn refuse_tube(args: &EArgs, pos: Pos) -> Result<(), Diag> {
 }
 
 fn tube_end_body(
+    ev: &mut Evaluator,
     env: &Env,
     args: &EArgs,
     pos: Pos,
@@ -886,6 +950,9 @@ fn tube_end_body(
         angle: 360.0,
         segments: inner_sides as u32,
     });
+    if let Some(facets) = crate::facets::of(args, env, Some(outer)) {
+        crate::facets::warn_deferred(ev, pos, "tube()", &facets);
+    }
     Ok(Some(body))
 }
 
@@ -1106,12 +1173,26 @@ fn wedge(
         center_arg(args, 1),
         [-1.0, -1.0, -1.0],
         [-1.0, -1.0, -1.0],
+        attachments::AnchorKind::Prismoid,
     )?;
     let spin = spin_arg(args, pos, "wedge")?;
     let orient = orient_arg(args, pos, "wedge")?;
     let center_shift = neg(mul_scalar(size, 0.5));
-    let body = with_children(ev, children, env, body, center_shift)?;
-    Ok(Some(place(body, size, center_shift, anchor, spin, orient)))
+    let body = with_children(
+        ev,
+        children,
+        env,
+        body,
+        center_shift,
+        attachments::prismoid(size),
+    )?;
+    Ok(Some(place(
+        body,
+        center_shift,
+        mul(anchor, mul_scalar(size, 0.5)),
+        spin,
+        orient,
+    )))
 }
 
 fn pie_slice(
@@ -1189,16 +1270,29 @@ fn pie_slice(
         center_arg(args, 3),
         [0.0, 0.0, -1.0],
         [0.0, 0.0, -1.0],
+        attachments::AnchorKind::Conoid,
     )?;
     let spin = spin_arg(args, pos, "pie_slice")?;
     let orient = orient_arg(args, pos, "pie_slice")?;
     let center_shift = [0.0, 0.0, -height / 2.0];
-    let body = with_children(ev, children, env, body, center_shift)?;
+    let body = with_children(
+        ev,
+        children,
+        env,
+        body,
+        center_shift,
+        attachments::conoid(r1, r2, height),
+    )?;
     Ok(Some(place(
         body,
-        [2.0 * maxr, 2.0 * maxr, height],
         center_shift,
-        anchor,
+        attachments::conoid_anchor_position(
+            r1,
+            r2,
+            height,
+            anchor,
+            [2.0 * maxr, 2.0 * maxr, height],
+        ),
         spin,
         orient,
     )))
@@ -1625,18 +1719,17 @@ fn det2(u: [f64; 2], v: [f64; 2]) -> f64 {
 
 fn place(
     body: Shape,
-    extent: [f64; 3],
     center_shift: [f64; 3],
-    anchor: [f64; 3],
+    anchor_pos: [f64; 3],
     spin: f64,
     orient: [f64; 3],
 ) -> Shape {
-    let offset = shape::sub(center_shift, mul(anchor, mul_scalar(extent, 0.5)));
+    let offset = shape::sub(center_shift, anchor_pos);
     let placed = body.translate(offset).rotate([0.0, 0.0, spin]);
     orient_shape(placed, orient)
 }
 
-fn orient_shape(s: Shape, orient: [f64; 3]) -> Shape {
+pub(crate) fn orient_shape(s: Shape, orient: [f64; 3]) -> Shape {
     let n = shape::norm(orient);
     if same(n, 0.0) {
         return s;
@@ -1665,7 +1758,17 @@ fn anchor_arg(
     center: Option<bool>,
     uncentered: [f64; 3],
     dflt: [f64; 3],
+    kind: attachments::AnchorKind,
 ) -> Result<[f64; 3], Diag> {
+    if let Some(anchor) = attachments::anchor_override(
+        kind,
+        spin_arg(args, pos, name)?,
+        orient_arg(args, pos, name)?,
+        pos,
+        name,
+    )? {
+        return Ok(anchor);
+    }
     let from_anchor = match args.named("anchor") {
         None => None,
         Some(v) if v.is_undef() => {

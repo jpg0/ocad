@@ -6,6 +6,8 @@ use crate::eval::{EArgs, Evaluator};
 use crate::shape::{self, Shape};
 use crate::value::{Env, Value};
 
+use super::attachments;
+
 const EPSILON: f64 = 1e-9;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -876,7 +878,8 @@ spike the other way, which the importer does not build",
         },
     };
     let center = args.named("center").map(Value::truthy).unwrap_or(true);
-    let anchor = anchor2(pick(args, "anchor", 4), pos, "rect()")?;
+    let spin = spin(args, pos, "rect()", 5)?;
+    let anchor = shape_anchor2(pick(args, "anchor", 4), pos, "rect()", spin)?;
     if !center && anchor != [0.0, 0.0] {
         return Err(Diag::eval(
             pos,
@@ -884,7 +887,6 @@ spike the other way, which the importer does not build",
 so it cannot also be anchored",
         ));
     }
-    let spin = spin(args, pos, "rect()", 5)?;
     let rounded = rounding
         .iter()
         .chain(chamfer.iter())
@@ -907,7 +909,21 @@ so it cannot also be anchored",
             shift = [-anchor[0] * size[0] / 2.0, -anchor[1] * size[1] / 2.0];
         }
     }
-    if let Some(c) = children_union(ev, children, env)? {
+    let parent = if perim {
+        attachments::Parent::Unmeasurable(
+            "`rect(atype=\"perim\")` puts its corner anchors on the rounded or chamfered perimeter \
+             rather than on the rectangle's corners, and the importer does not measure those points",
+        )
+    } else if center {
+        attachments::Parent::Measured(attachments::trapezoid(size))
+    } else {
+        attachments::Parent::Unmeasurable(
+            "`rect(center=false)` is an importer extension BOSL2's rect() has no such argument for, \
+             and it leaves the rectangle between the origin and `size` while BOSL2's rectangle \
+             anchors are measured from the centre of `size`",
+        )
+    };
+    if let Some(c) = children_union(ev, children, env, parent)? {
         s = s.union(c);
     }
     if shift != [0.0, 0.0] {
@@ -1290,7 +1306,8 @@ only a full ring"
             "ring(): the inner and outer radii are equal, so the ring has no width",
         ));
     }
-    let anchor = anchor2(args.named("anchor"), pos, "ring()")?;
+    let spin = spin(args, pos, "ring()", 20)?;
+    let anchor = shape_anchor2(args.named("anchor"), pos, "ring()", spin)?;
     if anchor != [0.0, 0.0] {
         return Err(Diag::eval(
             pos,
@@ -1298,7 +1315,6 @@ only a full ring"
 (the BOSL2 default); wrap the ring in `translate()` otherwise",
         ));
     }
-    let spin = spin(args, pos, "ring()", 20)?;
     let segments = circle_segments(args, env, n);
     let mut s = Shape::Circle {
         radius: outer,
@@ -1308,7 +1324,11 @@ only a full ring"
         radius: inner,
         segments,
     });
-    if let Some(c) = children_union(ev, children, env)? {
+    let parent = attachments::Parent::Unmeasurable(
+        "a ring is a 2D region of two paths, and BOSL2 measures its anchors by intersecting the \
+         anchor direction with those paths; the importer does not intersect them",
+    );
+    if let Some(c) = children_union(ev, children, env, parent)? {
         s = s.union(c);
     }
     Ok(Some(s.rotate([0.0, 0.0, spin])))
@@ -1322,11 +1342,16 @@ fn ellipse(
     env: &Env,
 ) -> Result<Option<Shape>, Diag> {
     let e = ellipse_points(args, &segs_of(args, env), pos)?;
+    let anchor = match attachments::anchor_override_2d(e.spin, pos, "ellipse()")? {
+        Some(anchor) => anchor,
+        None => e.anchor,
+    };
     let mut s = Shape::Polygon(e.points);
-    if let Some(c) = children_union(ev, children, env)? {
+    let parent = attachments::Parent::Measured(attachments::ellipse(e.radii));
+    if let Some(c) = children_union(ev, children, env, parent)? {
         s = s.union(c);
     }
-    s = s.translate([-e.anchor[0] * e.radii[0], -e.anchor[1] * e.radii[1], 0.0]);
+    s = s.translate([-anchor[0] * e.radii[0], -anchor[1] * e.radii[1], 0.0]);
     Ok(Some(s.rotate([0.0, 0.0, e.spin])))
 }
 
@@ -1697,8 +1722,14 @@ fn arc_points(
     Ok(out)
 }
 
-fn children_union(ev: &mut Evaluator, children: &[Stmt], env: &Env) -> Result<Option<Shape>, Diag> {
-    Ok(shape::union_all(ev.child_shapes(children, env)?))
+fn children_union(
+    ev: &mut Evaluator,
+    children: &[Stmt],
+    env: &Env,
+    parent: attachments::Parent,
+) -> Result<Option<Shape>, Diag> {
+    let shapes = attachments::publishing_parent(parent, || ev.child_shapes(children, env))?;
+    Ok(shape::union_all(shapes))
 }
 
 fn known_args(args: &EArgs, pos: Pos, ctx: &str, allowed: &[&str]) -> Result<(), Diag> {
@@ -1761,6 +1792,13 @@ struct RadiusSpec {
     diameter: &'static str,
     diameter_idx: usize,
     alias: Option<&'static str>,
+}
+
+fn shape_anchor2(v: Option<&Value>, pos: Pos, ctx: &str, spin: f64) -> Result<[f64; 2], Diag> {
+    if let Some(anchor) = attachments::anchor_override_2d(spin, pos, ctx)? {
+        return Ok(anchor);
+    }
+    anchor2(v, pos, ctx)
 }
 
 fn anchor2(v: Option<&Value>, pos: Pos, ctx: &str) -> Result<[f64; 2], Diag> {
