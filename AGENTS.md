@@ -31,9 +31,16 @@ The Shell needs the Engine and Kernel built first:
 
 ```sh
 (cd engine && dune build)               # Engine (OCaml)
-cargo build -p kernel-host -p scad-import
+cargo build -p scad-import
+CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build -p kernel-host --features occt-builtin
 (cd shell && swift run OpenVCAD)
 ```
+
+Build the OCCT-enabled `kernel-host` **last**: `target/debug/kernel-host` is one
+binary, so a later `cargo build -p kernel-host` without the feature overwrites it,
+and then `--backend occt` fails and the Shell's OpenCascade e2e test is silently
+skipped rather than failed. `CMAKE_POLICY_VERSION_MINIMUM=3.5` is required or
+CMake refuses OCCT's minimum-version declaration.
 
 ## Layout
 
