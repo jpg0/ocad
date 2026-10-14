@@ -53,6 +53,22 @@ fn union_count(t: &Tree) -> usize {
         .count()
 }
 
+fn hex(spacing: f64) -> f64 {
+    spacing * (3.0f64).sqrt() / 2.0
+}
+
+fn close(got: &[[f64; 3]], want: &[[f64; 3]]) {
+    assert_eq!(got.len(), want.len(), "got {got:?}, want {want:?}");
+    for (i, (a, b)) in got.iter().zip(want).enumerate() {
+        for (axis, (x, y)) in a.iter().zip(b).enumerate() {
+            assert!(
+                (x - y).abs() < 1e-9,
+                "copy {i} axis {axis}: got {got:?}, want {want:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn top_half_intersects_the_upper_half_space() {
     let t = tree_of("top_half() cube(10);");
@@ -264,15 +280,310 @@ fn half_refuses_arguments_it_cannot_honour() {
 }
 
 #[test]
+fn grid_copies_stagger_offsets_every_other_row() {
+    let t = tree_of("grid_copies(spacing=10, n=[3,2], stagger=true) cube(1);");
+    let y = hex(10.0) / 2.0;
+    close(
+        &copy_offsets(&t),
+        &[[-5.0, -y, 0.0], [5.0, -y, 0.0], [0.0, y, 0.0]],
+    );
+}
+
+#[test]
+fn grid_copies_stagger_alt_shifts_the_other_rows() {
+    let t = tree_of("grid_copies(spacing=10, n=[3,2], stagger=\"alt\") cube(1);");
+    let y = hex(10.0) / 2.0;
+    close(
+        &copy_offsets(&t),
+        &[[0.0, -y, 0.0], [-5.0, y, 0.0], [5.0, y, 0.0]],
+    );
+}
+
+#[test]
+fn grid_copies_stagger_uses_the_hexagonal_row_spacing() {
+    let t = tree_of("grid_copies(spacing=10, n=[4,3], stagger=true) cube(1);");
+    let y = hex(10.0);
+    close(
+        &copy_offsets(&t),
+        &[
+            [-7.5, -y, 0.0],
+            [2.5, -y, 0.0],
+            [-2.5, 0.0, 0.0],
+            [7.5, 0.0, 0.0],
+            [-7.5, y, 0.0],
+            [2.5, y, 0.0],
+        ],
+    );
+}
+
+#[test]
+fn grid_copies_stagger_keeps_a_spacing_pair_as_given() {
+    let t = tree_of("grid_copies(spacing=[10,15], n=[4,3], stagger=true) cube(1);");
+    close(
+        &copy_offsets(&t),
+        &[
+            [-15.0, -15.0, 0.0],
+            [5.0, -15.0, 0.0],
+            [-5.0, 0.0, 0.0],
+            [15.0, 0.0, 0.0],
+            [-15.0, 15.0, 0.0],
+            [5.0, 15.0, 0.0],
+        ],
+    );
+}
+
+#[test]
+fn grid_copies_stagger_derives_the_count_from_size_and_spacing() {
+    let t = tree_of("grid_copies(spacing=10, size=[40,30], stagger=true) cube(1);");
+    let a = hex(10.0);
+    let off = a * 3.0 / 2.0;
+    close(
+        &copy_offsets(&t),
+        &[
+            [-20.0, -off, 0.0],
+            [-10.0, -off, 0.0],
+            [0.0, -off, 0.0],
+            [10.0, -off, 0.0],
+            [20.0, -off, 0.0],
+            [-15.0, a - off, 0.0],
+            [-5.0, a - off, 0.0],
+            [5.0, a - off, 0.0],
+            [15.0, a - off, 0.0],
+            [-20.0, 2.0 * a - off, 0.0],
+            [-10.0, 2.0 * a - off, 0.0],
+            [0.0, 2.0 * a - off, 0.0],
+            [10.0, 2.0 * a - off, 0.0],
+            [20.0, 2.0 * a - off, 0.0],
+            [-15.0, 3.0 * a - off, 0.0],
+            [-5.0, 3.0 * a - off, 0.0],
+            [5.0, 3.0 * a - off, 0.0],
+            [15.0, 3.0 * a - off, 0.0],
+        ],
+    );
+}
+
+#[test]
+fn grid_copies_stagger_derives_the_spacing_from_size_and_count() {
+    let t = tree_of("grid_copies(size=[40,30], n=3, stagger=true) cube(1);");
+    close(
+        &copy_offsets(&t),
+        &[
+            [-20.0, -15.0, 0.0],
+            [20.0, -15.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [-20.0, 15.0, 0.0],
+            [20.0, 15.0, 0.0],
+        ],
+    );
+}
+
+#[test]
+fn grid_copies_stagger_derives_the_spacing_from_size_alone() {
+    let t = tree_of("grid_copies(size=[40,30], stagger=true) cube(1);");
+    close(
+        &copy_offsets(&t),
+        &[
+            [-20.0, -15.0, 0.0],
+            [20.0, -15.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [-20.0, 15.0, 0.0],
+            [20.0, 15.0, 0.0],
+        ],
+    );
+}
+
+#[test]
+fn grid_copies_stagger_maps_the_grid_onto_the_chosen_axes() {
+    let y = hex(10.0) / 2.0;
+    let t = tree_of("grid_copies(spacing=10, n=[3,2], stagger=true, axes=\"xz\") cube(1);");
+    close(
+        &copy_offsets(&t),
+        &[[-5.0, 0.0, -y], [5.0, 0.0, -y], [0.0, 0.0, y]],
+    );
+    let t = tree_of("grid_copies(spacing=10, n=[3,2], stagger=true, axes=\"zx\") cube(1);");
+    close(
+        &copy_offsets(&t),
+        &[[-y, 0.0, -5.0], [-y, 0.0, 5.0], [y, 0.0, 0.0]],
+    );
+    let t = tree_of("grid_copies(spacing=10, n=[3,2], stagger=true, axes=\"yz\") cube(1);");
+    close(
+        &copy_offsets(&t),
+        &[[0.0, -5.0, -y], [0.0, 5.0, -y], [0.0, 0.0, y]],
+    );
+}
+
+#[test]
+fn grid_copies_stagger_keeps_the_default_count() {
+    let t = tree_of("grid_copies(spacing=10, stagger=true) cube(1);");
+    let y = hex(10.0) / 2.0;
+    close(&copy_offsets(&t), &[[-2.5, -y, 0.0], [2.5, y, 0.0]]);
+}
+
+#[test]
+fn grid_copies_inside_keeps_only_the_copies_the_polygon_covers() {
+    let t = tree_of(
+        "grid_copies(spacing=10, n=[3,3], inside=[[-10,-10],[10,-10],[10,10],[-10,10]]) cube(1);",
+    );
+    close(
+        &copy_offsets(&t),
+        &[
+            [-10.0, -10.0, 0.0],
+            [0.0, -10.0, 0.0],
+            [10.0, -10.0, 0.0],
+            [-10.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [-10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 10.0, 0.0],
+        ],
+    );
+}
+
+#[test]
+fn grid_copies_inside_derives_the_size_from_the_polygon_bounds() {
+    let t =
+        tree_of("grid_copies(spacing=10, inside=[[-10,-10],[10,-10],[10,10],[-10,10]]) cube(1);");
+    close(
+        &copy_offsets(&t),
+        &[
+            [-10.0, -10.0, 0.0],
+            [0.0, -10.0, 0.0],
+            [10.0, -10.0, 0.0],
+            [-10.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [-10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 10.0, 0.0],
+        ],
+    );
+}
+
+#[test]
+fn grid_copies_inside_a_region_unions_the_polygons() {
+    let t = tree_of(
+        "grid_copies(spacing=10, n=[3,3], inside=[[[-10,-10],[10,-10],[10,10],[-10,10]]]) cube(1);",
+    );
+    close(
+        &copy_offsets(&t),
+        &[
+            [-10.0, -10.0, 0.0],
+            [0.0, -10.0, 0.0],
+            [10.0, -10.0, 0.0],
+            [-10.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [-10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 10.0, 0.0],
+        ],
+    );
+}
+
+#[test]
+fn grid_copies_inside_honours_the_nonzero_winding_rule() {
+    let poly = "[[0,0],[10,0],[10,10],[0,10],[0,0],[10,0],[10,10],[0,10],[0,0]]";
+    let t = tree_of(&format!(
+        "grid_copies(spacing=5, n=[3,3], inside={poly}) cube(1);"
+    ));
+    close(
+        &copy_offsets(&t),
+        &[[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
+    );
+    let t = tree_of(&format!(
+        "grid_copies(spacing=5, n=[3,3], inside={poly}, nonzero=true) cube(1);"
+    ));
+    close(
+        &copy_offsets(&t),
+        &[
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [0.0, 5.0, 0.0],
+            [5.0, 5.0, 0.0],
+        ],
+    );
+}
+
+#[test]
+fn grid_copies_inside_a_self_crossing_polygon() {
+    let poly = "[[-25,-25],[25,25],[-25,25],[25,-25]]";
+    let t = tree_of(&format!(
+        "grid_copies(spacing=5, stagger=true, inside={poly}) cube(1);"
+    ));
+    let got = copy_offsets(&t);
+    let edge = 27.5 * (3.0f64).sqrt() / 2.0;
+    assert_eq!(got.len(), 62);
+    assert!(
+        (got[0][0] + 20.0).abs() < 1e-9 && (got[0][1] + edge).abs() < 1e-9,
+        "{:?}",
+        got[0]
+    );
+    assert!(
+        (got[61][0] - 22.5).abs() < 1e-9 && (got[61][1] - edge).abs() < 1e-9,
+        "{:?}",
+        got[61]
+    );
+}
+
+#[test]
+fn grid_copies_inside_keeps_the_copies_a_staggered_grid_lands_on_the_axes() {
+    let t = tree_of(
+        "grid_copies(spacing=10, stagger=true, n=[5,4], axes=\"xz\", \
+inside=[[-10,-10],[10,-10],[10,10],[-10,10]]) cube(1);",
+    );
+    let y = hex(10.0) / 2.0;
+    close(
+        &copy_offsets(&t),
+        &[
+            [-5.0, 0.0, -y],
+            [5.0, 0.0, -y],
+            [-10.0, 0.0, y],
+            [0.0, 0.0, y],
+            [10.0, 0.0, y],
+        ],
+    );
+}
+
+#[test]
 fn grid_copies_refuses_forms_it_cannot_honour() {
-    let d = diag("grid_copies(spacing=10, stagger=true) cube(1);");
+    let d = diag("grid_copies(spacing=10, stagger=2) cube(1);");
     assert!(d.message.contains("stagger"), "{}", d.message);
 
-    let d = diag("grid_copies(spacing=10, inside=[[0,0],[1,0],[0,1]]) cube(1);");
+    let d = diag("grid_copies(spacing=10, stagger=\"alternate\") cube(1);");
+    assert!(d.message.contains("stagger"), "{}", d.message);
+
+    let d = diag("grid_copies(spacing=10, axes=\"xx\") cube(1);");
+    assert!(d.message.contains("axes"), "{}", d.message);
+
+    let d = diag("grid_copies(spacing=10, axes=\"ab\") cube(1);");
+    assert!(d.message.contains("axes"), "{}", d.message);
+
+    let d = diag("grid_copies(spacing=10, axes=\"x\") cube(1);");
+    assert!(d.message.contains("axes"), "{}", d.message);
+
+    let d = diag("grid_copies(spacing=10, axes=\"xyz\") cube(1);");
+    assert!(d.message.contains("axes"), "{}", d.message);
+
+    let d = diag("grid_copies(spacing=10, axes=2) cube(1);");
+    assert!(d.message.contains("axes"), "{}", d.message);
+
+    let d = diag("grid_copies(spacing=10, inside=[[0,0],[1,0]]) cube(1);");
+    assert!(d.message.contains("more than 2"), "{}", d.message);
+
+    let d = diag("grid_copies(spacing=10, inside=[[0,0,0],[1,0,0],[0,1,0]]) cube(1);");
     assert!(d.message.contains("inside"), "{}", d.message);
 
-    let d = diag("grid_copies(spacing=10, axes=\"xz\") cube(1);");
-    assert!(d.message.contains("axes"), "{}", d.message);
+    let d = diag("grid_copies(spacing=10, inside=5) cube(1);");
+    assert!(d.message.contains("inside"), "{}", d.message);
+
+    let d = diag("grid_copies(spacing=10, nonzero=true) cube(1);");
+    assert!(d.message.contains("nonzero"), "{}", d.message);
+
+    let d = diag(
+        "grid_copies(spacing=10, inside=[[[-10,-10],[10,-10],[10,10],[-10,10]]], nonzero=true) cube(1);",
+    );
+    assert!(d.message.contains("nonzero"), "{}", d.message);
 
     let d = diag("grid_copies(spacing=[1,2,3]) cube(1);");
     assert!(d.message.contains("pair"), "{}", d.message);

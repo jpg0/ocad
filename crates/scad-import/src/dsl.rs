@@ -123,7 +123,9 @@ fn emit(s: &Shape, out: &mut String) {
         }
         Shape::EdgeBlend { .. } => {
             out.push_str(
-                "(failwith \"the Modelling DSL cannot express edge blends; export this document as a Geometry tree instead\")",
+                "(failwith \"the Modelling DSL cannot express an edge blend, whether it rounds \
+                 every edge or a chosen set of them; export this document as a Geometry tree \
+                 instead\")",
             );
         }
         Shape::Hull(_)
@@ -134,6 +136,22 @@ fn emit(s: &Shape, out: &mut String) {
         | Shape::Affine { .. } => {
             out.push_str(
                 "(failwith \"the Modelling DSL cannot express hull, offset, revolve, projection, resize or a general transform; export this document as a Geometry tree instead\")",
+            );
+        }
+        Shape::Polyhedron { .. } => {
+            out.push_str(
+                "(failwith \"the Modelling DSL cannot express a polyhedron; export this document as a Geometry tree instead\")",
+            );
+        }
+        Shape::Sweep { .. } => {
+            out.push_str(
+                "(failwith \"the Modelling DSL cannot express a sweep; export this document as a Geometry tree instead\")",
+            );
+        }
+        Shape::Loft { .. } => {
+            out.push_str(
+                "(failwith \"the Modelling DSL cannot express a loft between offset layers of a \
+                 profile; export this document as a Geometry tree instead\")",
             );
         }
     }

@@ -13,12 +13,7 @@ pub(crate) fn square(size: [f64; 2], center: bool) -> Result<Shape> {
     } else {
         (0.0, 0.0)
     };
-    polygon(&[
-        [x0, y0],
-        [x0 + w, y0],
-        [x0 + w, y0 + d],
-        [x0, y0 + d],
-    ])
+    polygon(&[[x0, y0], [x0 + w, y0], [x0 + w, y0 + d], [x0, y0 + d]])
 }
 
 pub(crate) fn circle(radius: f64, segments: u32) -> Result<Shape> {

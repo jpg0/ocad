@@ -1,3 +1,5 @@
+use kernel_host::geometry::{EdgeTreatment, LoftLayer, OffsetJoin, SweepCap};
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     Cube([f64; 3]),
@@ -40,19 +42,20 @@ pub enum Shape {
         height: f64,
         center: bool,
         twist: f64,
-        scale: f64,
+        scale: [f64; 2],
         slices: u32,
     },
     EdgeBlend {
         child: Box<Shape>,
-        radius: f64,
-        chamfer: bool,
+        treatments: Vec<EdgeTreatment>,
+        trimcorners: bool,
     },
     Hull(Box<Shape>),
     Offset {
         child: Box<Shape>,
         delta: f64,
         segments: u32,
+        join: OffsetJoin,
     },
     RotateExtrude {
         child: Box<Shape>,
@@ -71,6 +74,22 @@ pub enum Shape {
     Affine {
         child: Box<Shape>,
         matrix: [f64; 12],
+    },
+    Polyhedron {
+        points: Vec<[f64; 3]>,
+        faces: Vec<Vec<u32>>,
+    },
+    Sweep {
+        profile: Vec<[f64; 2]>,
+        spine: Vec<[f64; 3]>,
+        closed: bool,
+        caps: SweepCap,
+    },
+    Loft {
+        profile: Vec<[f64; 2]>,
+        layers: Vec<LoftLayer>,
+        join: OffsetJoin,
+        caps: bool,
     },
 }
 

@@ -84,7 +84,7 @@ pub enum Op {
         height: f64,
         center: bool,
         twist: f64,
-        scale: f64,
+        scale: [f64; 2],
         slices: u32,
     },
     RotateExtrude {
@@ -113,8 +113,8 @@ pub enum Op {
     },
     EdgeBlend {
         child: NodeId,
-        radius: f64,
-        chamfer: bool,
+        treatments: Vec<EdgeTreatment>,
+        trimcorners: bool,
     },
     Affine {
         child: NodeId,
@@ -124,12 +124,25 @@ pub enum Op {
         profile: Vec<[f64; 2]>,
         spine: Vec<[f64; 3]>,
         closed: bool,
-        caps: bool,
+        caps: SweepCap,
     },
     Polyhedron {
         points: Vec<[f64; 3]>,
         faces: Vec<Vec<u32>>,
     },
+    Loft {
+        profile: Vec<[f64; 2]>,
+        layers: Vec<LoftLayer>,
+        #[serde(default)]
+        join: OffsetJoin,
+        caps: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LoftLayer {
+    pub delta: f64,
+    pub z: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -138,6 +151,76 @@ pub enum OffsetJoin {
     #[default]
     Sharp,
     Chamfer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EdgeKind {
+    Fillet,
+    Chamfer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EdgeTreatment {
+    pub edges: EdgeSet,
+    pub kind: EdgeKind,
+    pub size: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeSet(pub [[bool; 4]; 3]);
+
+impl EdgeSet {
+    pub const ALL: EdgeSet = EdgeSet([[true; 4]; 3]);
+    pub const NONE: EdgeSet = EdgeSet([[false; 4]; 3]);
+
+    pub fn rows(self) -> [[bool; 4]; 3] {
+        self.0
+    }
+
+    pub fn is_all(self) -> bool {
+        self.0.iter().all(|row| row.iter().all(|edge| *edge))
+    }
+
+    pub fn is_none(self) -> bool {
+        self.0.iter().all(|row| row.iter().all(|edge| !*edge))
+    }
+
+    pub fn get(self, axis: usize, index: usize) -> bool {
+        self.0[axis][index]
+    }
+
+    pub fn with(self, axis: usize, index: usize) -> EdgeSet {
+        let mut rows = self.0;
+        rows[axis][index] = true;
+        EdgeSet(rows)
+    }
+
+    pub fn union(self, other: EdgeSet) -> EdgeSet {
+        let mut rows = self.0;
+        for (axis, row) in rows.iter_mut().enumerate() {
+            for (index, edge) in row.iter_mut().enumerate() {
+                *edge |= other.0[axis][index];
+            }
+        }
+        EdgeSet(rows)
+    }
+
+    pub fn difference(self, other: EdgeSet) -> EdgeSet {
+        let mut rows = self.0;
+        for (axis, row) in rows.iter_mut().enumerate() {
+            for (index, edge) in row.iter_mut().enumerate() {
+                *edge &= !other.0[axis][index];
+            }
+        }
+        EdgeSet(rows)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum SweepCap {
+    None,
+    Flat,
+    Rounded(f64),
 }
 
 #[cfg(feature = "vcad")]
@@ -226,6 +309,7 @@ impl Op {
             | Op::EdgeBlend { .. }
             | Op::Affine { .. }
             | Op::Sweep { .. }
+            | Op::Loft { .. }
             | Op::Polyhedron { .. } => return None,
         };
         Some(op)

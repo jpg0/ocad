@@ -9,6 +9,7 @@ mod affine;
 mod edge_blend;
 mod extrude;
 mod hull;
+mod loft;
 mod offset;
 mod polyhedron;
 mod projection;
@@ -131,11 +132,11 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
         }
         Op::EdgeBlend {
             child,
-            radius,
-            chamfer,
+            treatments,
+            trimcorners,
         } => {
             let inner = eval(tree, *child, memo)?;
-            edge_blend::edge_blend(&inner, *radius, *chamfer)?
+            edge_blend::edge_blend(&inner, treatments, *trimcorners)?
         }
         Op::Affine { child, matrix } => {
             let inner = eval(tree, *child, memo)?;
@@ -147,6 +148,12 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             closed,
             caps,
         } => sweep::sweep(profile, spine, *closed, *caps)?,
+        Op::Loft {
+            profile,
+            layers,
+            join,
+            caps,
+        } => loft::loft(profile, layers, *join, *caps)?,
         Op::Polyhedron { points, faces } => polyhedron::polyhedron(points, faces)?,
     };
     memo.insert(id, clone_shape(&shape));
@@ -206,7 +213,71 @@ fn boolean(
     if face_count(&shape) == 0 {
         bail!("OCCT {name} of nodes {left} and {right} produced an empty shape with no faces");
     }
-    Ok(shape)
+    refuse_a_lost_union(op, &a, &b, &shape, name, left, right)?;
+    Ok(unify_coplanar_result(shape))
+}
+
+fn refuse_a_lost_union(
+    op: Bool,
+    a: &ffi::topo_ds::TopoDS_Shape,
+    b: &ffi::topo_ds::TopoDS_Shape,
+    shape: &ffi::topo_ds::TopoDS_Shape,
+    name: &str,
+    left: NodeId,
+    right: NodeId,
+) -> Result<()> {
+    if !matches!(op, Bool::Union) || has_volume(shape) {
+        return Ok(());
+    }
+    if !has_volume(a) || !has_volume(b) {
+        return Ok(());
+    }
+    bail!(
+        "OCCT {name} of nodes {left} and {right} lost the solid: both operands enclose a volume, \
+         so their union has to as well, but the result encloses none. It is a shell of {faces} \
+         faces that bounds nothing, so it is refused rather than meshed into a wrong region.",
+        faces = face_count(shape)
+    );
+}
+
+fn unify_coplanar_result(shape: Shape) -> Shape {
+    if !is_planar_region(&shape) {
+        return shape;
+    }
+    let mut unify = ffi::shape_upgrade::UnifySameDomain_new(&shape, true, true, false);
+    unify.pin_mut().build();
+    let unified = unify.shape();
+    if unified.IsNull() || face_count(unified) == 0 {
+        return shape;
+    }
+    clone_shape(unified)
+}
+
+fn is_planar_region(shape: &ffi::topo_ds::TopoDS_Shape) -> bool {
+    !has_volume(shape) && every_face_is_planar(shape)
+}
+
+fn has_volume(shape: &ffi::topo_ds::TopoDS_Shape) -> bool {
+    let mut props = ffi::g_prop::GProps_new();
+    ffi::b_rep_g_prop::BRepGProp::VolumeProperties(shape, props.pin_mut(), true, false, false);
+    props.Mass() != 0.0
+}
+
+fn every_face_is_planar(shape: &ffi::topo_ds::TopoDS_Shape) -> bool {
+    let mut explorer =
+        ffi::top_exp::TopExp_Explorer_new(shape, ffi::top_abs::TopAbs_ShapeEnum::TopAbs_FACE);
+    while explorer.More() {
+        let face = ffi::topo_ds::TopoDS::Face(explorer.Current());
+        let surface = ffi::b_rep::BRep_Tool_Surface(face);
+        if surface.is_null() {
+            return false;
+        }
+        if ffi::standard::type_name(ffi::geom::DynamicType(&surface)) != "Geom_Plane" {
+            return false;
+        }
+        explorer.pin_mut().Next();
+    }
+    true
 }
 
 fn face_count(shape: &ffi::topo_ds::TopoDS_Shape) -> usize {
@@ -383,6 +454,7 @@ fn mesh_shape(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> Result<Mesh> {
         &triangulated,
         ffi::top_abs::TopAbs_ShapeEnum::TopAbs_FACE,
     );
+    let mut face_index = 0usize;
     while explorer.More() {
         let face = ffi::topo_ds::TopoDS::Face(explorer.Current());
         let forward = matches!(
@@ -392,8 +464,9 @@ fn mesh_shape(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> Result<Mesh> {
 
         let mut location = ffi::top_loc::Location_new();
         let handle = ffi::b_rep::BRep_Tool_Triangulation(face, location.pin_mut());
-        let triangulation = ffi::poly::Handle_Poly_Triangulation_Get(&handle)
-            .map_err(|_| anyhow!("OCCT left a face untriangulated"))?;
+        let triangulation = ffi::poly::Handle_Poly_Triangulation_Get(&handle).map_err(|_| {
+            anyhow!("OCCT left a face untriangulated (face {face_index} of the shape)")
+        })?;
 
         let offset = vertices.len() as u32;
         for i in 1..=triangulation.NbNodes() {
@@ -415,6 +488,7 @@ fn mesh_shape(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> Result<Mesh> {
             }
         }
         explorer.pin_mut().Next();
+        face_index += 1;
     }
 
     Ok(weld(Mesh {

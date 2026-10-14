@@ -106,9 +106,10 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<So
         | Op::EdgeBlend { .. }
         | Op::Affine { .. }
         | Op::Sweep { .. }
+        | Op::Loft { .. }
         | Op::Polyhedron { .. } => {
             return Err(anyhow!(
-                "the vcad backend has no implementation for 2D geometry, extrusion, offset, resize, projection, hull, sweep or polyhedron; run kernel-host with --backend occt"
+                "the vcad backend has no implementation for 2D geometry, extrusion, offset, resize, projection, hull, sweep, loft or polyhedron; run kernel-host with --backend occt"
             ));
         }
     };

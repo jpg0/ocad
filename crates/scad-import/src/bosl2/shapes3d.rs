@@ -1,5 +1,7 @@
 use std::f64::consts::PI;
 
+use kernel_host::geometry::{EdgeKind, EdgeSet, EdgeTreatment};
+
 use crate::ast::{Pos, Stmt};
 use crate::diag::Diag;
 use crate::eval::{EArgs, Evaluator};
@@ -203,29 +205,51 @@ fn cuboid(
         ));
     }
     let treatment = match (rounding, chamfer) {
-        (Some(r), _) => Some((r, false)),
-        (None, Some(c)) => Some((c, true)),
+        (Some(radius), _) => Some((radius, EdgeKind::Fillet)),
+        (None, Some(size)) => Some((size, EdgeKind::Chamfer)),
         (None, None) => None,
     };
-    if let Some((r, _)) = treatment {
-        if size.iter().any(|s| 2.0 * r > *s + 1e-9) {
+    let edges = edge_selection(args, pos)?;
+    let mut body = Shape::Cube(size);
+    if let Some((radius, kind)) = treatment {
+        let trimcorners = match args.named("trimcorners") {
+            Some(v) if !v.is_undef() => v.truthy(),
+            _ => true,
+        };
+        if !trimcorners {
             return Err(Diag::eval(
                 pos,
-                format!(
-                    "cuboid(): a rounding/chamfer of {r} does not fit a cuboid of size {size:?}; \
-                     every rounded edge needs {:.1} of that axis",
-                    2.0 * r
-                ),
+                "cuboid(): `trimcorners=false` leaves a square corner where two rounded edges \
+                 meet, which the importer does not implement; it refuses rather than build the \
+                 trimmed solid and round a corner the model left square",
             ));
         }
-    }
-    let mut body = Shape::Cube(size);
-    if let Some((radius, chamfer)) = treatment {
-        body = Shape::EdgeBlend {
-            child: Box::new(body),
-            radius,
-            chamfer,
-        };
+        let needed = needed_extent(edges, radius);
+        for axis in 0..3 {
+            if needed[axis] > size[axis] + 1e-9 {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
+                        "cuboid(): a rounding/chamfer of {radius} does not fit a cuboid of size \
+                         {size:?}: the {} axis needs {:.1} of its {:.1}",
+                        ["X", "Y", "Z"][axis],
+                        needed[axis],
+                        size[axis]
+                    ),
+                ));
+            }
+        }
+        if !edges.is_none() {
+            body = Shape::EdgeBlend {
+                child: Box::new(body),
+                treatments: vec![EdgeTreatment {
+                    edges,
+                    kind,
+                    size: radius,
+                }],
+                trimcorners: true,
+            };
+        }
     }
     let anchor = anchor_arg(
         args,
@@ -243,27 +267,6 @@ fn cuboid(
 }
 
 fn refuse_cuboid(args: &EArgs, pos: Pos) -> Result<(), Diag> {
-    if args.named("edges").is_some() {
-        return Err(Diag::eval(
-            pos,
-            "cuboid(): `edges=` selects a subset of edges to round or chamfer; the importer only \
-             treats all twelve edges, so it refuses a subset rather than round the wrong ones",
-        ));
-    }
-    if args.named("except").is_some() || args.named("except_edges").is_some() {
-        return Err(Diag::eval(
-            pos,
-            "cuboid(): `except=`/`except_edges=` exclude edges from rounding, which the importer \
-             does not implement",
-        ));
-    }
-    if args.named("trimcorners").is_some_and(|v| !v.truthy()) {
-        return Err(Diag::eval(
-            pos,
-            "cuboid(): `trimcorners=false` leaves the corners square, which the importer does not \
-             implement",
-        ));
-    }
     if args
         .named("teardrop")
         .is_some_and(|v| !v.is_undef() && v.truthy())
@@ -289,6 +292,222 @@ fn refuse_cuboid(args: &EArgs, pos: Pos) -> Result<(), Diag> {
         ));
     }
     Ok(())
+}
+
+fn edge_selection(args: &EArgs, pos: Pos) -> Result<EdgeSet, Diag> {
+    let included = match args.named("edges") {
+        Some(value) => edge_set(value, "edges", pos)?,
+        None => EdgeSet::ALL,
+    };
+    let excluded = match (args.named("except_edges"), args.named("except")) {
+        (Some(value), _) => edge_set(value, "except_edges", pos)?,
+        (None, Some(value)) => edge_set(value, "except", pos)?,
+        (None, None) => EdgeSet::NONE,
+    };
+    Ok(included.difference(excluded))
+}
+
+fn edge_set(value: &Value, key: &str, pos: Pos) -> Result<EdgeSet, Diag> {
+    if value.is_undef() {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "cuboid(): `{key}=` is `undef`; the importer cannot tell which edges it names (a \
+                 variable may be misspelled or not defined), so it refuses rather than round the \
+                 wrong ones"
+            ),
+        ));
+    }
+    if let Some(text) = value.as_str() {
+        return named_edge_set(text).ok_or_else(|| {
+            Diag::eval(
+                pos,
+                format!(
+                    "cuboid(): `{key}=\"{text}\"` is not one of BOSL2's edge sets: \"X\", \"Y\", \
+                     \"Z\", \"ALL\" or \"NONE\""
+                ),
+            )
+        });
+    }
+    let items = value.as_list().ok_or_else(|| {
+        Diag::eval(
+            pos,
+            format!(
+                "cuboid(): `{key}=` must name BOSL2 edges: a direction vector such as TOP+RIGHT, a \
+                 list of them, one of \"X\", \"Y\", \"Z\", \"ALL\" or \"NONE\", or a 3x4 edge array"
+            ),
+        )
+    })?;
+    if items.is_empty() {
+        return Ok(EdgeSet::NONE);
+    }
+    if items.iter().all(|item| item.as_num().is_some()) {
+        if items.len() != 3 {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "cuboid(): `{key}=` is a {}-number vector; a BOSL2 edge direction has three \
+                     components",
+                    items.len()
+                ),
+            ));
+        }
+        return direction_edge_set(&items, key, pos);
+    }
+    if is_edge_array(&items) {
+        return Ok(edge_array(&items));
+    }
+    let mut set = EdgeSet::NONE;
+    for item in &items {
+        set = set.union(edge_set(item, key, pos)?);
+    }
+    Ok(set)
+}
+
+fn named_edge_set(text: &str) -> Option<EdgeSet> {
+    let along = |axis: usize| (0..4).fold(EdgeSet::NONE, |set, index| set.with(axis, index));
+    match text {
+        "X" => Some(along(0)),
+        "Y" => Some(along(1)),
+        "Z" => Some(along(2)),
+        "ALL" => Some(EdgeSet::ALL),
+        "NONE" => Some(EdgeSet::NONE),
+        _ => None,
+    }
+}
+
+fn is_edge_array(items: &[Value]) -> bool {
+    items.len() == 3
+        && items.iter().all(|row| {
+            row.as_list().is_some_and(|entries| {
+                entries.len() == 4 && entries.iter().all(|entry| entry.as_num().is_some())
+            })
+        })
+}
+
+fn edge_array(rows: &[Value]) -> EdgeSet {
+    let mut set = EdgeSet::NONE;
+    for (axis, row) in rows.iter().enumerate() {
+        for (index, entry) in row
+            .as_list()
+            .expect("an edge array row is a list")
+            .iter()
+            .enumerate()
+        {
+            if entry.as_num().expect("an edge array entry is a number") > 0.0 {
+                set = set.with(axis, index);
+            }
+        }
+    }
+    set
+}
+
+fn direction_edge_set(items: &[Value], key: &str, pos: Pos) -> Result<EdgeSet, Diag> {
+    let mut direction = [0i8; 3];
+    for (axis, item) in items.iter().enumerate() {
+        let component = item.as_num().expect("every component is a number");
+        if !component.is_finite()
+            || (component.round() - component).abs() > 1e-9
+            || component.abs() > 1.0
+        {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "cuboid(): `{key}=` direction component {} is {component}; BOSL2 edge \
+                     directions are sums of the -1, 0 and 1 direction vectors",
+                    axis + 1
+                ),
+            ));
+        }
+        direction[axis] = component.round() as i8;
+    }
+    Ok(direction_edge_set_of(direction))
+}
+
+fn direction_edge_set_of(direction: [i8; 3]) -> EdgeSet {
+    let nonzero = direction
+        .iter()
+        .filter(|component| **component != 0)
+        .count();
+    let mut set = EdgeSet::NONE;
+    for axis in 0..3 {
+        let (first, second) = perpendicular_axes(axis);
+        for (a, b) in [(-1i8, -1i8), (-1, 1), (1, -1), (1, 1)] {
+            let mut candidate = [0i8; 3];
+            candidate[first] = a;
+            candidate[second] = b;
+            let matches = (0..3)
+                .filter(|i| direction[*i] != 0 && direction[*i] == candidate[*i])
+                .count();
+            let selected = match nonzero {
+                1 => matches == 1,
+                2 => direction == candidate,
+                3 => matches == 2,
+                _ => false,
+            };
+            if selected {
+                set = set.with(axis, (a > 0) as usize + 2 * (b > 0) as usize);
+            }
+        }
+    }
+    set
+}
+
+fn perpendicular_axes(axis: usize) -> (usize, usize) {
+    match axis {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    }
+}
+
+fn needed_extent(edges: EdgeSet, radius: f64) -> [f64; 3] {
+    let [x, y, z] = edges.rows();
+    let pair = |a: bool, b: bool| (a as usize) + (b as usize);
+    let along_x = [
+        pair(y[0], y[1]),
+        pair(y[2], y[3]),
+        pair(z[0], z[1]),
+        pair(z[2], z[3]),
+        pair(y[0], z[1]),
+        pair(y[0], z[3]),
+        pair(y[1], z[0]),
+        pair(y[1], z[2]),
+        pair(y[2], z[1]),
+        pair(y[2], z[3]),
+        pair(y[3], z[0]),
+        pair(y[3], z[2]),
+    ];
+    let along_y = [
+        pair(x[0], x[1]),
+        pair(x[2], x[3]),
+        pair(z[0], z[2]),
+        pair(z[1], z[3]),
+        pair(x[0], z[2]),
+        pair(x[0], z[3]),
+        pair(x[1], z[0]),
+        pair(x[1], z[1]),
+        pair(x[2], z[2]),
+        pair(x[2], z[3]),
+        pair(x[3], z[0]),
+        pair(x[3], z[1]),
+    ];
+    let along_z = [
+        pair(x[0], x[2]),
+        pair(x[1], x[3]),
+        pair(y[0], y[2]),
+        pair(y[1], y[3]),
+        pair(x[0], y[2]),
+        pair(x[0], y[3]),
+        pair(x[1], y[2]),
+        pair(x[1], y[3]),
+        pair(x[2], y[0]),
+        pair(x[2], y[1]),
+        pair(x[3], y[0]),
+        pair(x[3], y[1]),
+    ];
+    [along_x, along_y, along_z]
+        .map(|terms| terms.iter().copied().max().unwrap_or(0) as f64 * radius)
 }
 
 fn cyl(
@@ -322,17 +541,17 @@ fn cyl(
         1.0,
     );
     check_radii(pos, "cyl", bottom, top)?;
-    let body = if same(bottom, top) {
-        Shape::Cylinder {
+    let body = match cyl_end_body(env, args, pos, bottom, top, height)? {
+        Some(body) => body,
+        None if same(bottom, top) => Shape::Cylinder {
             radius: bottom,
             height,
-        }
-    } else {
-        Shape::Cone {
+        },
+        None => Shape::Cone {
             radius_bottom: bottom,
             radius_top: top,
             height,
-        }
+        },
     };
     let maxr = bottom.max(top);
     let anchor = anchor_arg(
@@ -362,24 +581,15 @@ fn refuse_cyl(args: &EArgs, pos: Pos) -> Result<(), Diag> {
         args,
         pos,
         "cyl",
-        &[
-            "chamfer",
-            "chamfer1",
-            "chamfer2",
-            "chamfang",
-            "chamfang1",
-            "chamfang2",
-            "rounding",
-            "rounding1",
-            "rounding2",
-        ],
-        "chamfered or rounded cylinder ends need a profile the Geometry tree does not carry",
+        &["from_end", "from_end1", "from_end2"],
+        "BOSL2's `from_end` measures a chamfer from the end rather than from the face, which the \
+         importer does not implement",
     )?;
     refuse_present(
         args,
         pos,
         "cyl",
-        &["from_end", "from_end1", "from_end2", "shift", "clip_angle"],
+        &["shift", "clip_angle"],
         "the importer implements a plain upright cylinder only",
     )?;
     refuse_present(
@@ -413,6 +623,68 @@ fn refuse_cyl(args: &EArgs, pos: Pos) -> Result<(), Diag> {
         "the importer implements the plain circumscribed, aligned, teardrop-free cylinder only",
     )?;
     Ok(())
+}
+
+fn cyl_end_body(
+    env: &Env,
+    args: &EArgs,
+    pos: Pos,
+    r1: f64,
+    r2: f64,
+    length: f64,
+) -> Result<Option<Shape>, Diag> {
+    let chamfer = end_value(args, "chamfer", "cyl", pos)?;
+    let chamfer1 = end_value(args, "chamfer1", "cyl", pos)?;
+    let chamfer2 = end_value(args, "chamfer2", "cyl", pos)?;
+    let chamfang = end_value(args, "chamfang", "cyl", pos)?;
+    let chamfang1 = end_value(args, "chamfang1", "cyl", pos)?;
+    let chamfang2 = end_value(args, "chamfang2", "cyl", pos)?;
+    let rounding = end_value(args, "rounding", "cyl", pos)?;
+    let rounding1 = end_value(args, "rounding1", "cyl", pos)?;
+    let rounding2 = end_value(args, "rounding2", "cyl", pos)?;
+    refuse_end_pairs(
+        pos,
+        "cyl",
+        &[
+            ("chamfer", chamfer, "rounding", rounding),
+            ("chamfer1", chamfer1, "rounding1", rounding1),
+            ("chamfer2", chamfer2, "rounding2", rounding2),
+        ],
+    )?;
+    if [chamfer, chamfer1, chamfer2, rounding, rounding1, rounding2]
+        .iter()
+        .all(Option::is_none)
+    {
+        return Ok(None);
+    }
+    let profile = EndProfile {
+        chamfer1: chamfer1.or_else(|| if rounding1.is_none() { chamfer } else { None }),
+        chamfer2: chamfer2.or_else(|| if rounding2.is_none() { chamfer } else { None }),
+        chamfang1: chamfang1.or(chamfang),
+        chamfang2: chamfang2.or(chamfang),
+        rounding1: rounding1.or_else(|| if chamfer1.is_none() { rounding } else { None }),
+        rounding2: rounding2.or_else(|| if chamfer2.is_none() { rounding } else { None }),
+        segments: segment_count(env, args, r1.max(r2), None),
+        noscale: true,
+        arc_fn: None,
+    };
+    let points = end_profile(
+        &EndCall {
+            env,
+            args,
+            pos,
+            name: "cyl",
+        },
+        r1,
+        r2,
+        length,
+        &profile,
+    )?;
+    Ok(Some(Shape::RotateExtrude {
+        child: Box::new(Shape::Polygon(revolved_profile(points, length, 0.0))),
+        angle: 360.0,
+        segments: profile.segments as u32,
+    }))
 }
 
 fn tube(
@@ -466,7 +738,10 @@ fn tube(
         height: cutter_height,
     }
     .translate([0.0, 0.0, -cutter_height / 2.0]);
-    let body = outer_body.difference(cutter);
+    let body = match tube_end_body(env, args, pos, outer, inner, height)? {
+        Some(body) => body,
+        None => outer_body.difference(cutter),
+    };
     let anchor = anchor_arg(
         args,
         pos,
@@ -500,33 +775,7 @@ fn refuse_tube(args: &EArgs, pos: Pos) -> Result<(), Diag> {
         args,
         pos,
         "tube",
-        &[
-            "orounding1",
-            "irounding1",
-            "orounding2",
-            "irounding2",
-            "rounding1",
-            "rounding2",
-            "rounding",
-            "ochamfer1",
-            "ichamfer1",
-            "ochamfer2",
-            "ichamfer2",
-            "chamfer1",
-            "chamfer2",
-            "chamfer",
-            "irounding",
-            "ichamfer",
-            "orounding",
-            "ochamfer",
-        ],
-        "chamfered or rounded tube ends need a profile the Geometry tree does not carry",
-    )?;
-    refuse_present(
-        args,
-        pos,
-        "tube",
-        &["shift", "clip_angle", "ifn", "rounding_fn"],
+        &["shift", "clip_angle"],
         "the importer implements a plain upright tube only",
     )?;
     refuse_flag(
@@ -537,6 +786,286 @@ fn refuse_tube(args: &EArgs, pos: Pos) -> Result<(), Diag> {
         "the importer implements the plain circumscribed, aligned, teardrop-free tube only",
     )?;
     Ok(())
+}
+
+fn tube_end_body(
+    env: &Env,
+    args: &EArgs,
+    pos: Pos,
+    outer: f64,
+    inner: f64,
+    height: f64,
+) -> Result<Option<Shape>, Diag> {
+    let ends = TubeEnds::read(args, pos)?;
+    if !ends.present() {
+        return Ok(None);
+    }
+    refuse_end_pairs(
+        pos,
+        "tube",
+        &[
+            ("rounding", ends.rounding, "chamfer", ends.chamfer),
+            ("irounding", ends.irounding, "ichamfer", ends.ichamfer),
+            ("orounding", ends.orounding, "ochamfer", ends.ochamfer),
+            ("rounding1", ends.rounding1, "chamfer1", ends.chamfer1),
+            ("irounding1", ends.irounding1, "ichamfer1", ends.ichamfer1),
+            ("orounding1", ends.orounding1, "ochamfer1", ends.ochamfer1),
+            ("rounding2", ends.rounding2, "chamfer2", ends.chamfer2),
+            ("irounding2", ends.irounding2, "ichamfer2", ends.ichamfer2),
+            ("orounding2", ends.orounding2, "ochamfer2", ends.ochamfer2),
+        ],
+    )?;
+    let resolved = ends.resolve();
+    let rounding_fn = end_value(args, "rounding_fn", "tube", pos)?;
+    let ifn = end_value(args, "ifn", "tube", pos)?;
+    let outer_sides = segment_count(env, args, outer, None);
+    let inner_sides = match ifn {
+        Some(sides) if sides < 3.0 => {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "tube(): `ifn` is {sides}; the inner hole needs at least 3 sides to have a \
+                     profile at all"
+                ),
+            ))
+        }
+        Some(sides) => sides,
+        None => segment_count(env, args, inner, None),
+    };
+    let call = EndCall {
+        env,
+        args,
+        pos,
+        name: "tube",
+    };
+    let outer_points = end_profile(
+        &call,
+        outer,
+        outer,
+        height,
+        &EndProfile {
+            chamfer1: resolved.outer_chamfer1,
+            chamfer2: resolved.outer_chamfer2,
+            chamfang1: None,
+            chamfang2: None,
+            rounding1: resolved.outer_rounding1,
+            rounding2: resolved.outer_rounding2,
+            segments: outer_sides,
+            noscale: true,
+            arc_fn: rounding_fn,
+        },
+    )?;
+    let inner_points = end_profile(
+        &call,
+        inner,
+        inner,
+        height,
+        &EndProfile {
+            chamfer1: resolved.inner_chamfer1,
+            chamfer2: resolved.inner_chamfer2,
+            chamfang1: None,
+            chamfang2: None,
+            rounding1: resolved.inner_rounding1,
+            rounding2: resolved.inner_rounding2,
+            segments: inner_sides,
+            noscale: true,
+            arc_fn: rounding_fn,
+        },
+    )?;
+    let body = Shape::RotateExtrude {
+        child: Box::new(Shape::Polygon(revolved_profile(
+            outer_points,
+            height,
+            -height / 2.0,
+        ))),
+        angle: 360.0,
+        segments: outer_sides as u32,
+    }
+    .difference(Shape::RotateExtrude {
+        child: Box::new(Shape::Polygon(cutter_profile(inner_points, height))),
+        angle: 360.0,
+        segments: inner_sides as u32,
+    });
+    Ok(Some(body))
+}
+
+struct TubeEnds {
+    orounding1: Option<f64>,
+    irounding1: Option<f64>,
+    orounding2: Option<f64>,
+    irounding2: Option<f64>,
+    rounding1: Option<f64>,
+    rounding2: Option<f64>,
+    rounding: Option<f64>,
+    ochamfer1: Option<f64>,
+    ichamfer1: Option<f64>,
+    ochamfer2: Option<f64>,
+    ichamfer2: Option<f64>,
+    chamfer1: Option<f64>,
+    chamfer2: Option<f64>,
+    chamfer: Option<f64>,
+    irounding: Option<f64>,
+    ichamfer: Option<f64>,
+    orounding: Option<f64>,
+    ochamfer: Option<f64>,
+}
+
+struct TubeProfile {
+    outer_chamfer1: Option<f64>,
+    outer_chamfer2: Option<f64>,
+    outer_rounding1: Option<f64>,
+    outer_rounding2: Option<f64>,
+    inner_chamfer1: Option<f64>,
+    inner_chamfer2: Option<f64>,
+    inner_rounding1: Option<f64>,
+    inner_rounding2: Option<f64>,
+}
+
+impl TubeEnds {
+    fn read(args: &EArgs, pos: Pos) -> Result<Self, Diag> {
+        Ok(Self {
+            orounding1: end_value(args, "orounding1", "tube", pos)?,
+            irounding1: end_value(args, "irounding1", "tube", pos)?,
+            orounding2: end_value(args, "orounding2", "tube", pos)?,
+            irounding2: end_value(args, "irounding2", "tube", pos)?,
+            rounding1: end_value(args, "rounding1", "tube", pos)?,
+            rounding2: end_value(args, "rounding2", "tube", pos)?,
+            rounding: end_value(args, "rounding", "tube", pos)?,
+            ochamfer1: end_value(args, "ochamfer1", "tube", pos)?,
+            ichamfer1: end_value(args, "ichamfer1", "tube", pos)?,
+            ochamfer2: end_value(args, "ochamfer2", "tube", pos)?,
+            ichamfer2: end_value(args, "ichamfer2", "tube", pos)?,
+            chamfer1: end_value(args, "chamfer1", "tube", pos)?,
+            chamfer2: end_value(args, "chamfer2", "tube", pos)?,
+            chamfer: end_value(args, "chamfer", "tube", pos)?,
+            irounding: end_value(args, "irounding", "tube", pos)?,
+            ichamfer: end_value(args, "ichamfer", "tube", pos)?,
+            orounding: end_value(args, "orounding", "tube", pos)?,
+            ochamfer: end_value(args, "ochamfer", "tube", pos)?,
+        })
+    }
+
+    fn present(&self) -> bool {
+        [
+            self.orounding1,
+            self.irounding1,
+            self.orounding2,
+            self.irounding2,
+            self.rounding1,
+            self.rounding2,
+            self.rounding,
+            self.ochamfer1,
+            self.ichamfer1,
+            self.ochamfer2,
+            self.ichamfer2,
+            self.chamfer1,
+            self.chamfer2,
+            self.chamfer,
+            self.irounding,
+            self.ichamfer,
+            self.orounding,
+            self.ochamfer,
+        ]
+        .iter()
+        .any(Option::is_some)
+    }
+
+    fn resolve(&self) -> TubeProfile {
+        let irounding1 = find_end_value(
+            -1.0,
+            &[
+                (self.irounding1, self.ichamfer1),
+                (self.rounding1, self.chamfer1),
+                (self.irounding, self.ichamfer),
+                (self.rounding, self.chamfer),
+            ],
+        );
+        let irounding2 = find_end_value(
+            -1.0,
+            &[
+                (self.irounding2, self.ichamfer2),
+                (self.rounding2, self.chamfer2),
+                (self.irounding, self.ichamfer),
+                (self.rounding, self.chamfer),
+            ],
+        );
+        let orounding1 = find_end_value(
+            1.0,
+            &[
+                (self.orounding1, self.ochamfer1),
+                (self.rounding1, self.chamfer1),
+                (self.orounding, self.ochamfer),
+                (self.rounding, self.chamfer),
+            ],
+        );
+        let orounding2 = find_end_value(
+            1.0,
+            &[
+                (self.orounding2, self.ochamfer2),
+                (self.rounding2, self.chamfer2),
+                (self.orounding, self.ochamfer),
+                (self.rounding, self.chamfer),
+            ],
+        );
+        let ichamfer1 = find_end_value(
+            -1.0,
+            &[
+                (self.ichamfer1, irounding1),
+                (self.chamfer1, self.rounding1),
+                (self.ichamfer, self.irounding),
+                (self.chamfer, self.rounding),
+            ],
+        );
+        let ichamfer2 = find_end_value(
+            -1.0,
+            &[
+                (self.ichamfer2, irounding2),
+                (self.chamfer2, self.rounding2),
+                (self.ichamfer, self.irounding),
+                (self.chamfer, self.rounding),
+            ],
+        );
+        let ochamfer1 = find_end_value(
+            1.0,
+            &[
+                (self.ochamfer1, orounding1),
+                (self.chamfer1, self.rounding1),
+                (self.ochamfer, self.orounding),
+                (self.chamfer, self.rounding),
+            ],
+        );
+        let ochamfer2 = find_end_value(
+            1.0,
+            &[
+                (self.ochamfer2, orounding2),
+                (self.chamfer2, self.rounding2),
+                (self.ochamfer, self.orounding),
+                (self.chamfer, self.rounding),
+            ],
+        );
+        TubeProfile {
+            outer_chamfer1: ochamfer1,
+            outer_chamfer2: ochamfer2,
+            outer_rounding1: orounding1,
+            outer_rounding2: orounding2,
+            inner_chamfer1: ichamfer1,
+            inner_chamfer2: ichamfer2,
+            inner_rounding1: irounding1,
+            inner_rounding2: irounding2,
+        }
+    }
+}
+
+fn find_end_value(factor: f64, pairs: &[(Option<f64>, Option<f64>)]) -> Option<f64> {
+    for (value, conflicting) in pairs {
+        if conflicting.is_some() {
+            return None;
+        }
+        if let Some(value) = value {
+            return Some(factor * value);
+        }
+    }
+    None
 }
 
 fn wedge(
@@ -566,7 +1095,7 @@ fn wedge(
         height: size[0],
         center: false,
         twist: 0.0,
-        scale: 1.0,
+        scale: [1.0, 1.0],
         slices: 0,
     }
     .rotate([0.0, 90.0, 0.0]);
@@ -650,7 +1179,7 @@ fn pie_slice(
         height,
         center: false,
         twist: 0.0,
-        scale: r2 / r1,
+        scale: [r2 / r1, r2 / r1],
         slices: 0,
     };
     let anchor = anchor_arg(
@@ -676,12 +1205,17 @@ fn pie_slice(
 }
 
 fn arc_sides(env: &Env, args: &EArgs, radius: f64, ang: f64) -> usize {
-    let fn_value = args
-        .named("$fn")
-        .and_then(Value::as_num)
+    (segment_count(env, args, radius, None) * ang / 360.0)
+        .ceil()
+        .max(1.0) as usize
+}
+
+fn segment_count(env: &Env, args: &EArgs, radius: f64, override_fn: Option<f64>) -> f64 {
+    let fn_value = override_fn
+        .or_else(|| args.named("$fn").and_then(Value::as_num))
         .or_else(|| env.get("$fn").and_then(|v| v.as_num()))
         .unwrap_or(0.0);
-    let fragments = if fn_value > 0.0 {
+    if fn_value > 0.0 {
         if fn_value > 3.0 {
             fn_value
         } else {
@@ -702,8 +1236,391 @@ fn arc_sides(env: &Env, args: &EArgs, radius: f64, ang: f64) -> usize {
             .min(radius.abs() * 2.0 * PI / fs)
             .max(5.0)
             .ceil()
+    }
+}
+
+struct EndProfile {
+    chamfer1: Option<f64>,
+    chamfer2: Option<f64>,
+    chamfang1: Option<f64>,
+    chamfang2: Option<f64>,
+    rounding1: Option<f64>,
+    rounding2: Option<f64>,
+    segments: f64,
+    noscale: bool,
+    arc_fn: Option<f64>,
+}
+
+struct EndCall<'a> {
+    env: &'a Env,
+    args: &'a EArgs,
+    pos: Pos,
+    name: &'a str,
+}
+
+fn end_value(args: &EArgs, key: &str, name: &str, pos: Pos) -> Result<Option<f64>, Diag> {
+    match args.named(key) {
+        None => Ok(None),
+        Some(v) if v.is_undef() => Ok(None),
+        Some(v) => {
+            let n = v
+                .as_num()
+                .ok_or_else(|| Diag::eval(pos, format!("{name}(): `{key}` must be a number")))?;
+            if !n.is_finite() {
+                return Err(Diag::eval(
+                    pos,
+                    format!("{name}(): `{key}` must be a finite number"),
+                ));
+            }
+            Ok(Some(n))
+        }
+    }
+}
+
+fn refuse_end_pairs(
+    pos: Pos,
+    name: &str,
+    pairs: &[(&str, Option<f64>, &str, Option<f64>)],
+) -> Result<(), Diag> {
+    for (first, first_value, second, second_value) in pairs {
+        if first_value.is_some() && second_value.is_some() {
+            return Err(Diag::eval(
+                pos,
+                format!("{name}(): give either `{first}` or `{second}`, not both"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn end_profile(
+    call: &EndCall,
+    r1: f64,
+    r2: f64,
+    length: f64,
+    profile: &EndProfile,
+) -> Result<Vec<[f64; 2]>, Diag> {
+    let EndCall {
+        env,
+        args,
+        pos,
+        name,
+    } = *call;
+    let scale = (PI / profile.segments).cos();
+    let vang = (scale * (r1 - r2)).atan2(length).to_degrees();
+    let chamf1 = profile.chamfer1.unwrap_or(0.0);
+    let chamf2 = profile.chamfer2.unwrap_or(0.0);
+    let chang1 = profile
+        .chamfang1
+        .unwrap_or(45.0 + open_scad_sign(chamf1) * vang / 2.0);
+    let chang2 = profile
+        .chamfang2
+        .unwrap_or(45.0 - open_scad_sign(chamf2) * vang / 2.0);
+    let round1 = profile.rounding1.unwrap_or(0.0);
+    let round2 = profile.rounding2.unwrap_or(0.0);
+    let limit1 = 90.0 + open_scad_sign(chamf1) * vang;
+    let limit2 = 90.0 - open_scad_sign(chamf2) * vang;
+    if !(chang1 > 0.0 && chang1 < limit1) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{name}(): `chamfang1` is {chang1}; BOSL2 reads a chamfer angle on this end as \
+                 more than 0 and less than {limit1} degrees"
+            ),
+        ));
+    }
+    if !(chang2 > 0.0 && chang2 < limit2) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{name}(): `chamfang2` is {chang2}; BOSL2 reads a chamfer angle on this end as \
+                 more than 0 and less than {limit2} degrees"
+            ),
+        ));
+    }
+    let unscale = if profile.noscale { scale } else { 1.0 };
+    let chamf1r = if is_zero(chamf1) {
+        0.0
+    } else {
+        unscale * chamf1
     };
-    (fragments * ang / 360.0).ceil().max(1.0) as usize
+    let chamf2r = if is_zero(chamf2) {
+        0.0
+    } else {
+        unscale * chamf2
+    };
+    let chamf1l = if is_zero(chamf1) {
+        0.0
+    } else {
+        law_of_sines(
+            chamf1,
+            180.0 - chang1 - (90.0 - open_scad_sign(chamf1) * vang),
+            chang1,
+        )
+        .abs()
+    };
+    let chamf2l = if is_zero(chamf2) {
+        0.0
+    } else {
+        law_of_sines(
+            chamf2,
+            180.0 - chang2 - (90.0 + open_scad_sign(chamf2) * vang),
+            chang2,
+        )
+        .abs()
+    };
+    let facelen = length / vang.abs().to_radians().cos();
+    let roundlen1 = if round1 >= 0.0 {
+        round1 / (45.0 - vang / 2.0).to_radians().tan()
+    } else {
+        round1 / (45.0 + vang / 2.0).to_radians().tan()
+    };
+    let roundlen2 = if round2 >= 0.0 {
+        round2 / (45.0 + vang / 2.0).to_radians().tan()
+    } else {
+        round2 / (45.0 - vang / 2.0).to_radians().tan()
+    };
+    let reach1 = if !is_zero(chamf1) {
+        chamf1l.abs()
+    } else if !is_zero(round1) {
+        roundlen1.abs()
+    } else {
+        0.0
+    };
+    let reach2 = if !is_zero(chamf2) {
+        chamf2l.abs()
+    } else if !is_zero(round2) {
+        roundlen2.abs()
+    } else {
+        0.0
+    };
+    if exceeds(chamf1r / scale, r1) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{name}(): a `chamfer1` of {chamf1} does not fit the radius {r1} it has to cut"
+            ),
+        ));
+    }
+    if exceeds(chamf2r / scale, r2) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{name}(): a `chamfer2` of {chamf2} does not fit the radius {r2} it has to cut"
+            ),
+        ));
+    }
+    if exceeds(roundlen1 * unscale / scale, r1) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{name}(): a `rounding1` of {round1} does not fit the radius {r1} it has to cut"
+            ),
+        ));
+    }
+    if exceeds(roundlen2 * unscale / scale, r2) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{name}(): a `rounding2` of {round2} does not fit the radius {r2} it has to cut"
+            ),
+        ));
+    }
+    if exceeds(reach1 + reach2, facelen) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "{name}(): the chamfer or rounding on the two ends needs {:.4} of the {length} \
+                 length; it does not fit the cylinder face",
+                reach1 + reach2
+            ),
+        ));
+    }
+    let mut points = Vec::new();
+    if !is_zero(chamf1r) {
+        points.push([r1 - chamf1r / scale, -length / 2.0]);
+        let tip = polar(chamf1l, 90.0 + vang);
+        points.push([r1 + tip[0] / scale, -length / 2.0 + tip[1]]);
+    } else if !is_zero(round1) {
+        let corner = [
+            [r1 * scale - 2.0 * roundlen1, -length / 2.0],
+            [r1 * scale, -length / 2.0],
+            [r2 * scale, length / 2.0],
+        ];
+        for point in corner_arc(env, args, (round1 * unscale).abs(), corner, profile.arc_fn) {
+            points.push([point[0] / scale, point[1]]);
+        }
+    } else {
+        points.push([r1, -length / 2.0]);
+    }
+    if !is_zero(chamf2r) {
+        let tip = polar(chamf2l, 270.0 + vang);
+        points.push([r2 + tip[0] / scale, length / 2.0 + tip[1]]);
+        points.push([r2 - chamf2r / scale, length / 2.0]);
+    } else if !is_zero(round2) {
+        let corner = [
+            [r1 * scale, -length / 2.0],
+            [r2 * scale, length / 2.0],
+            [r2 * scale - 2.0 * roundlen2, length / 2.0],
+        ];
+        for point in corner_arc(env, args, (round2 * unscale).abs(), corner, profile.arc_fn) {
+            points.push([point[0] / scale, point[1]]);
+        }
+    } else {
+        points.push([r2, length / 2.0]);
+    }
+    Ok(points)
+}
+
+fn corner_arc(
+    env: &Env,
+    args: &EArgs,
+    radius: f64,
+    corner: [[f64; 2]; 3],
+    arc_fn: Option<f64>,
+) -> Vec<[f64; 2]> {
+    let first = unit2(sub2(corner[0], corner[1]));
+    let second = unit2(sub2(corner[2], corner[1]));
+    let middle = unit2(scale2(add2(first, second), 0.5));
+    let angle = vector_angle(first, second);
+    let hypotenuse = radius / (angle / 2.0).to_radians().sin();
+    let center = add2(corner[1], scale2(middle, hypotenuse));
+    let reach = hypotenuse * (angle / 2.0).to_radians().cos();
+    let tangent1 = add2(corner[1], scale2(first, reach));
+    let tangent2 = add2(corner[1], scale2(second, reach));
+    let counterclockwise = det2(sub2(corner[1], corner[0]), sub2(corner[2], corner[1])) > 0.0;
+    let (start_point, end_point) = if counterclockwise {
+        (tangent1, tangent2)
+    } else {
+        (tangent2, tangent1)
+    };
+    let start = angle_of(sub2(start_point, center));
+    let end = angle_of(sub2(end_point, center));
+    let sweep = posmod(end - start, 360.0);
+    let (from, turn) = if counterclockwise {
+        (start, sweep)
+    } else {
+        (start + sweep, -sweep)
+    };
+    let steps = (segment_count(env, args, radius, arc_fn) * turn.abs() / 360.0)
+        .ceil()
+        .max(3.0) as usize;
+    (0..steps)
+        .map(|i| {
+            let theta = from + i as f64 * turn / (steps as f64 - 1.0);
+            add2(center, polar(radius, theta))
+        })
+        .collect()
+}
+
+fn revolved_profile(points: Vec<[f64; 2]>, length: f64, bottom: f64) -> Vec<[f64; 2]> {
+    let shift = bottom + length / 2.0;
+    let mut closed = Vec::with_capacity(points.len() + 2);
+    closed.push([0.0, bottom]);
+    for point in points {
+        closed.push([point[0], point[1] + shift]);
+    }
+    closed.push([0.0, bottom + length]);
+    dedup(closed)
+}
+
+fn cutter_profile(points: Vec<[f64; 2]>, length: f64) -> Vec<[f64; 2]> {
+    let bottom = -length / 2.0 - 1.0;
+    let mut closed = vec![[0.0, bottom]];
+    if let Some(first) = points.first() {
+        closed.push([first[0], first[1] - 1.0]);
+    }
+    closed.extend(points.iter().copied());
+    if let Some(last) = points.last() {
+        closed.push([last[0], last[1] + 1.0]);
+    }
+    closed.push([0.0, bottom + length + 2.0]);
+    dedup(closed)
+}
+
+fn dedup(points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    for point in points {
+        if out
+            .last()
+            .is_some_and(|last| same(last[0], point[0]) && same(last[1], point[1]))
+        {
+            continue;
+        }
+        out.push(point);
+    }
+    out
+}
+
+fn is_zero(x: f64) -> bool {
+    x.abs() <= 1e-9
+}
+
+fn exceeds(value: f64, limit: f64) -> bool {
+    value - limit > 1e-9
+}
+
+fn open_scad_sign(x: f64) -> f64 {
+    if x > 0.0 {
+        1.0
+    } else if x < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+fn law_of_sines(a: f64, a_angle: f64, b_angle: f64) -> f64 {
+    a / a_angle.to_radians().sin() * b_angle.to_radians().sin()
+}
+
+fn polar(radius: f64, theta: f64) -> [f64; 2] {
+    let radians = theta.to_radians();
+    [radius * radians.cos(), radius * radians.sin()]
+}
+
+fn posmod(x: f64, modulus: f64) -> f64 {
+    ((x % modulus) + modulus) % modulus
+}
+
+fn angle_of(v: [f64; 2]) -> f64 {
+    v[1].atan2(v[0]).to_degrees()
+}
+
+fn vector_angle(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let denominator = norm2(a) * norm2(b);
+    (dot2(a, b) / denominator)
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
+}
+
+fn unit2(v: [f64; 2]) -> [f64; 2] {
+    scale2(v, 1.0 / norm2(v))
+}
+
+fn add2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn scale2(v: [f64; 2], k: f64) -> [f64; 2] {
+    [v[0] * k, v[1] * k]
+}
+
+fn dot2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn norm2(v: [f64; 2]) -> f64 {
+    dot2(v, v).sqrt()
+}
+
+fn det2(u: [f64; 2], v: [f64; 2]) -> f64 {
+    u[0] * v[1] - u[1] * v[0]
 }
 
 fn place(

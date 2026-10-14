@@ -355,7 +355,7 @@ fn linear_extrude_wraps_a_2d_child() {
             assert_eq!(height, 5.0);
             assert!(!center);
             assert_eq!(twist, 0.0);
-            assert_eq!(scale, 1.0);
+            assert_eq!(scale, [1.0, 1.0]);
             assert_eq!(slices, 0);
             match t.nodes.get(&child).expect("the child op") {
                 Op::Square { size, .. } => assert_eq!(*size, [10.0, 10.0]),
@@ -374,7 +374,7 @@ fn linear_extrude_passes_twist_scale_slices_through() {
     assert!(j.contains(r#""height":3.0"#), "{j}");
     assert!(j.contains(r#""center":true"#), "{j}");
     assert!(j.contains(r#""twist":90.0"#), "{j}");
-    assert!(j.contains(r#""scale":0.5"#), "{j}");
+    assert!(j.contains(r#""scale":[0.5,0.5]"#), "{j}");
     assert!(j.contains(r#""slices":12"#), "{j}");
 }
 

@@ -1,4 +1,4 @@
-use kernel_host::geometry::Op;
+use kernel_host::geometry::{OffsetJoin, Op};
 use scad_import::{import, tree, Diag, Phase};
 
 fn shape(src: &str) -> scad_import::Shape {
@@ -67,18 +67,119 @@ fn offset_delta_is_an_offset_inside_a_linear_extrude() {
 }
 
 #[test]
-fn offset_r_is_refused_by_name() {
-    let d = diag("offset(r=1) square(4);");
-    assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("`r=`"), "{}", d.message);
+fn offset_r_is_a_round_join() {
+    match root_op("offset(r=2) square(4);") {
+        Op::Offset {
+            delta,
+            segments,
+            join,
+            ..
+        } => {
+            assert_eq!(delta, 2.0);
+            assert_eq!(segments, 0, "an unset $fn stays analytic");
+            assert_eq!(join, OffsetJoin::Round);
+        }
+        other => panic!("expected an Offset, got {other:?}"),
+    }
 }
 
 #[test]
-fn offset_chamfer_and_solids_are_refused() {
-    let d = diag("offset(delta=1, chamfer=true) square(4);");
-    assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("chamfer"), "{}", d.message);
+fn a_positional_offset_is_the_same_round_join_as_r() {
+    let positional = root_op("offset(2) square(4);");
+    assert_eq!(positional, root_op("offset(r=2) square(4);"));
+    assert_eq!(
+        positional,
+        root_op("offset(2, chamfer=true) square(4);"),
+        "a chamfer only bites a `delta=` offset"
+    );
+}
 
+#[test]
+fn offset_with_no_arguments_is_a_round_grow_by_one() {
+    match root_op("offset() square(4);") {
+        Op::Offset { delta, join, .. } => {
+            assert_eq!(delta, 1.0, "OpenSCAD's default with no argument is r = 1");
+            assert_eq!(join, OffsetJoin::Round);
+        }
+        other => panic!("expected an Offset, got {other:?}"),
+    }
+}
+
+#[test]
+fn offset_chamfer_with_delta_is_a_chamfer_join() {
+    match root_op("offset(delta=1, chamfer=true) square(4);") {
+        Op::Offset { delta, join, .. } => {
+            assert_eq!(delta, 1.0);
+            assert_eq!(join, OffsetJoin::Chamfer);
+        }
+        other => panic!("expected an Offset, got {other:?}"),
+    }
+}
+
+#[test]
+fn offset_prefers_r_over_delta() {
+    match root_op("offset(r=2, delta=3) square(4);") {
+        Op::Offset { delta, join, .. } => {
+            assert_eq!(delta, 2.0, "`r` wins over `delta`, as OpenSCAD warns");
+            assert_eq!(join, OffsetJoin::Round);
+        }
+        other => panic!("expected an Offset, got {other:?}"),
+    }
+    match root_op("offset(delta=3, r=2) square(4);") {
+        Op::Offset { delta, join, .. } => {
+            assert_eq!(delta, 2.0);
+            assert_eq!(join, OffsetJoin::Round);
+        }
+        other => panic!("expected an Offset, got {other:?}"),
+    }
+    let imported = import("offset(r=2, delta=3) square(4);", ".").expect("import");
+    assert_eq!(imported.warnings.len(), 1, "{:?}", imported.warnings);
+    assert!(
+        imported.warnings[0].contains("`delta`"),
+        "dropping `delta` must not be silent: {:?}",
+        imported.warnings
+    );
+}
+
+#[test]
+fn offset_chamfer_that_is_not_a_boolean_keeps_a_sharp_join() {
+    let imported = import("offset(delta=1, chamfer=1) square(4);", ".").expect("import");
+    let t = tree::to_tree(&imported.shape);
+    match t.nodes.get(&t.root).cloned().expect("a root op") {
+        Op::Offset { join, .. } => assert_eq!(
+            join,
+            OffsetJoin::Sharp,
+            "OpenSCAD only chamfers when `chamfer` is the boolean `true`"
+        ),
+        other => panic!("expected an Offset, got {other:?}"),
+    }
+    assert_eq!(imported.warnings.len(), 1, "{:?}", imported.warnings);
+}
+
+#[test]
+fn offset_ignores_a_distance_that_is_not_a_number() {
+    let imported = import("offset(r=\"wide\") square(4);", ".").expect("import");
+    let t = tree::to_tree(&imported.shape);
+    match t.nodes.get(&t.root).cloned().expect("a root op") {
+        Op::Offset { delta, join, .. } => {
+            assert_eq!(
+                delta, 1.0,
+                "a non-number `r` leaves OpenSCAD's default r = 1"
+            );
+            assert_eq!(join, OffsetJoin::Round);
+        }
+        other => panic!("expected an Offset, got {other:?}"),
+    }
+    assert_eq!(imported.warnings.len(), 1, "{:?}", imported.warnings);
+    assert!(
+        imported.warnings[0].contains("`r`"),
+        "{:?}",
+        imported.warnings
+    );
+}
+
+#[test]
+fn offset_of_a_solid_is_refused() {
     let d = diag("offset(delta=1) cube(2);");
     assert_eq!(d.phase, Phase::Eval);
     assert!(d.message.contains("3D"), "{}", d.message);
@@ -226,4 +327,55 @@ fn minkowski_and_text_are_still_refused() {
     let d = diag("text(\"x\");");
     assert_eq!(d.phase, Phase::Eval);
     assert!(d.message.contains("text"), "{}", d.message);
+}
+
+#[test]
+fn linear_extrude_scale_takes_a_number_or_a_pair() {
+    match root_op("linear_extrude(10, scale=[0.5, 1.5]) square(4);") {
+        Op::LinearExtrude { scale, .. } => assert_eq!(scale, [0.5, 1.5]),
+        other => panic!("expected a LinearExtrude, got {other:?}"),
+    }
+    match root_op("linear_extrude(10, scale=0.5) square(4);") {
+        Op::LinearExtrude { scale, .. } => assert_eq!(scale, [0.5, 0.5]),
+        other => panic!("expected a LinearExtrude, got {other:?}"),
+    }
+    match root_op("linear_extrude(10) square(4);") {
+        Op::LinearExtrude { scale, .. } => assert_eq!(scale, [1.0, 1.0]),
+        other => panic!("expected a LinearExtrude, got {other:?}"),
+    }
+}
+
+#[test]
+fn linear_extrude_scale_pairs_reach_the_tree_verbatim() {
+    let j = tree::to_json(
+        &shape("linear_extrude(10, scale=[0.930987, 0.936434]) square(4);"),
+        15.0,
+    );
+    assert!(j.contains(r#""scale":[0.930987,0.936434]"#), "{j}");
+}
+
+#[test]
+fn linear_extrude_scale_clamps_each_axis_on_its_own() {
+    match root_op("linear_extrude(10, scale=[-1, 2]) square(4);") {
+        Op::LinearExtrude { scale, .. } => assert_eq!(scale, [0.0, 2.0]),
+        other => panic!("expected a LinearExtrude, got {other:?}"),
+    }
+    match root_op("linear_extrude(10, scale=[2, -0.5]) square(4);") {
+        Op::LinearExtrude { scale, .. } => assert_eq!(scale, [2.0, 0.0]),
+        other => panic!("expected a LinearExtrude, got {other:?}"),
+    }
+}
+
+#[test]
+fn linear_extrude_scale_of_another_shape_is_refused_by_name() {
+    for src in [
+        "linear_extrude(10, scale=[1, 2, 3]) square(4);",
+        "linear_extrude(10, scale=[1]) square(4);",
+        "linear_extrude(10, scale=\"wide\") square(4);",
+        "linear_extrude(10, scale=[1, [2]]) square(4);",
+    ] {
+        let d = diag(src);
+        assert_eq!(d.phase, Phase::Eval);
+        assert!(d.message.contains("`scale`"), "{src}: {}", d.message);
+    }
 }

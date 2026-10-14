@@ -1,3 +1,5 @@
+use std::f64::consts::SQRT_2;
+
 use kernel_host::geometry::{Op, Tree};
 use scad_import::{tree, Diag, Phase};
 
@@ -42,9 +44,23 @@ fn diag(src: &str) -> Diag {
 }
 
 fn polygon(src: &str) -> Vec<[f64; 2]> {
-    match root_op(src) {
+    polygon_at(&root_tree(src), root_tree(src).root)
+}
+
+fn polygon_at(t: &Tree, id: u64) -> Vec<[f64; 2]> {
+    match op(t, id) {
         Op::Polygon { points } => points,
         other => panic!("expected a Polygon, got {other:?}"),
+    }
+}
+
+fn assert_path(got: &[[f64; 2]], want: &[[f64; 2]]) {
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (g[0] - w[0]).abs() < 1e-9 && (g[1] - w[1]).abs() < 1e-9,
+            "point {i}: {g:?} != {w:?} in {got:?}"
+        );
     }
 }
 
@@ -144,10 +160,10 @@ fn rect_refuses_unknown_anchors_lengths_and_arguments() {
     let d = diag("rect(10, anchor=[0, 0, 1]);");
     assert!(d.message.contains("anchor"), "{}", d.message);
 
-    let d = diag("rect(10, rounding=2);");
+    let d = diag("rect(10, rounding=-2);");
     assert!(d.message.contains("rounding"), "{}", d.message);
 
-    let d = diag("rect(10, chamfer=2);");
+    let d = diag("rect(10, chamfer=-2);");
     assert!(d.message.contains("chamfer"), "{}", d.message);
 
     let d = diag("rect(10, fillet=2);");
@@ -155,6 +171,325 @@ fn rect_refuses_unknown_anchors_lengths_and_arguments() {
 
     let d = diag("rect([0, 10]);");
     assert!(d.message.contains("size"), "{}", d.message);
+}
+
+#[test]
+fn rect_rounds_the_corners_with_bosl2s_own_point_list() {
+    assert_path(
+        &polygon("rect([10, 10], rounding=1);"),
+        &[
+            [5.0, -4.0],
+            [4.0, -5.0],
+            [-4.0, -5.0],
+            [-5.0, -4.0],
+            [-5.0, 4.0],
+            [-4.0, 5.0],
+            [4.0, 5.0],
+            [5.0, 4.0],
+        ],
+    );
+    assert_path(
+        &polygon("rect([10, 20], rounding=[1, 0, 0, 1]);"),
+        &[
+            [5.0, -9.0],
+            [4.0, -10.0],
+            [-5.0, -10.0],
+            [-5.0, 10.0],
+            [4.0, 10.0],
+            [5.0, 9.0],
+        ],
+    );
+    assert_path(
+        &polygon("rect([10, 20], rounding=[0, 0, 5, 0]);"),
+        &[
+            [5.0, -10.0],
+            [0.0, -10.0],
+            [-1.913417161825, -9.619397662556],
+            [-3.535533905933, -8.535533905933],
+            [-4.619397662556, -6.913417161825],
+            [-5.0, -5.0],
+            [-5.0, 10.0],
+            [5.0, 10.0],
+        ],
+    );
+    assert_path(
+        &polygon("rect([10, 10], rounding=2, $fn=16);"),
+        &[
+            [5.0, -3.0],
+            [4.847759065023, -3.76536686473],
+            [4.414213562373, -4.414213562373],
+            [3.76536686473, -4.847759065023],
+            [3.0, -5.0],
+            [-3.0, -5.0],
+            [-3.76536686473, -4.847759065023],
+            [-4.414213562373, -4.414213562373],
+            [-4.847759065023, -3.76536686473],
+            [-5.0, -3.0],
+            [-5.0, 3.0],
+            [-4.847759065023, 3.76536686473],
+            [-4.414213562373, 4.414213562373],
+            [-3.76536686473, 4.847759065023],
+            [-3.0, 5.0],
+            [3.0, 5.0],
+            [3.76536686473, 4.847759065023],
+            [4.414213562373, 4.414213562373],
+            [4.847759065023, 3.76536686473],
+            [5.0, 3.0],
+        ],
+    );
+    assert_path(
+        &polygon("rect([4, 4], rounding=2);"),
+        &[
+            [2.0, 0.0],
+            [SQRT_2, -SQRT_2],
+            [0.0, -2.0],
+            [-SQRT_2, -SQRT_2],
+            [-2.0, 0.0],
+            [-SQRT_2, SQRT_2],
+            [0.0, 2.0],
+            [SQRT_2, SQRT_2],
+        ],
+    );
+}
+
+#[test]
+fn rect_chamfers_the_corners_with_bosl2s_own_point_list() {
+    assert_path(
+        &polygon("rect([10, 10], chamfer=1);"),
+        &[
+            [5.0, -4.0],
+            [4.0, -5.0],
+            [-4.0, -5.0],
+            [-5.0, -4.0],
+            [-5.0, 4.0],
+            [-4.0, 5.0],
+            [4.0, 5.0],
+            [5.0, 4.0],
+        ],
+    );
+    assert_path(
+        &polygon("rect([10, 10], chamfer=[1, 2, 3, 4]);"),
+        &[
+            [5.0, -1.0],
+            [1.0, -5.0],
+            [-2.0, -5.0],
+            [-5.0, -2.0],
+            [-5.0, 3.0],
+            [-3.0, 5.0],
+            [4.0, 5.0],
+            [5.0, 4.0],
+        ],
+    );
+}
+
+#[test]
+fn rect_selects_a_rounding_or_chamfer_at_each_corner() {
+    assert_path(
+        &polygon("rect([10, 10], rounding=[1, 0, 2, 0], chamfer=[0, 1, 0, 2]);"),
+        &[
+            [5.0, -3.0],
+            [3.0, -5.0],
+            [-3.0, -5.0],
+            [-4.414213562373, -4.414213562373],
+            [-5.0, -3.0],
+            [-5.0, 4.0],
+            [-4.0, 5.0],
+            [4.0, 5.0],
+            [5.0, 4.0],
+        ],
+    );
+    let mixed =
+        polygon("rect([40, 30], rounding=[5, 0, 10, 0], chamfer=[0, 8, 0, 15], $fa=1, $fs=1);");
+    assert_eq!(mixed.len(), 30, "{mixed:?}");
+    assert_path(
+        &mixed[..5],
+        &[
+            [20.0, 0.0],
+            [5.0, -15.0],
+            [-10.0, -15.0],
+            [-10.980171403296, -14.951847266722],
+            [-11.950903220161, -14.807852804032],
+        ],
+    );
+    assert_path(
+        &mixed[22..],
+        &[
+            [15.975451610081, 14.903926402016],
+            [16.913417161825, 14.619397662556],
+            [17.777851165098, 14.157348061513],
+            [18.535533905933, 13.535533905933],
+            [19.157348061513, 12.777851165098],
+            [19.619397662556, 11.913417161825],
+            [19.903926402016, 10.975451610081],
+            [20.0, 10.0],
+        ],
+    );
+    let deep = polygon("rect([10, 10], rounding=[6, 0, 0, 0]);");
+    assert_eq!(deep.len(), 9, "{deep:?}");
+    assert_path(&deep[..3], &[[5.0, -5.0], [-5.0, -5.0], [-5.0, 5.0]]);
+}
+
+#[test]
+fn rect_samples_rounded_corners_with_the_general_settings() {
+    assert_eq!(polygon("rect([10, 10], rounding=1);").len(), 8);
+    assert_eq!(polygon("rect([10, 10], rounding=1, $fn=3);").len(), 8);
+    assert_eq!(polygon("rect([10, 10], rounding=1, $fn=6);").len(), 12);
+    assert_eq!(polygon("rect([10, 10], rounding=2, $fn=16);").len(), 20);
+    assert_eq!(polygon("$fn = 16; rect([10, 10], rounding=2);").len(), 20);
+    assert_eq!(polygon("rect([10, 10], rounding=1, $fs=0.5);").len(), 16);
+    assert_eq!(polygon("rect([10, 10], rounding=1, $fa=30);").len(), 8);
+    assert_path(
+        &polygon("rect([10, 10], rounding=2, $fa=1, $fs=1);"),
+        &[
+            [5.0, -3.0],
+            [4.732050807569, -4.0],
+            [4.0, -4.732050807569],
+            [3.0, -5.0],
+            [-3.0, -5.0],
+            [-4.0, -4.732050807569],
+            [-4.732050807569, -4.0],
+            [-5.0, -3.0],
+            [-5.0, 3.0],
+            [-4.732050807569, 4.0],
+            [-4.0, 4.732050807569],
+            [-3.0, 5.0],
+            [3.0, 5.0],
+            [4.0, 4.732050807569],
+            [4.732050807569, 4.0],
+            [5.0, 3.0],
+        ],
+    );
+}
+
+#[test]
+fn rect_places_a_rounded_path_by_its_anchor_and_atype() {
+    let t = root_tree("rect([10, 10], rounding=1, anchor=[1, 1]);");
+    match op(&t, t.root) {
+        Op::Translate { child, offset } => {
+            assert_eq!(offset, [-5.0, -5.0, 0.0]);
+            assert_eq!(polygon_at(&t, child).len(), 8);
+        }
+        other => panic!("expected a Translate, got {other:?}"),
+    }
+
+    let t = root_tree("rect([10, 10], rounding=1, atype=\"perim\", anchor=[1, 1]);");
+    match op(&t, t.root) {
+        Op::Translate { offset, .. } => assert_eq!(offset, [-4.5, -4.5, 0.0]),
+        other => panic!("expected a Translate, got {other:?}"),
+    }
+
+    let t = root_tree("rect([10, 10], chamfer=[1, 2, 3, 4], atype=\"perim\", anchor=[1, 1]);");
+    match op(&t, t.root) {
+        Op::Translate { offset, .. } => assert_eq!(offset, [-4.5, -4.5, 0.0]),
+        other => panic!("expected a Translate, got {other:?}"),
+    }
+
+    let t = root_tree("rect([10, 10], rounding=2, atype=\"perim\", anchor=[1, 1], $fn=16);");
+    match op(&t, t.root) {
+        Op::Translate { offset, .. } => {
+            assert_eq!(offset, [-4.414213562373095, -4.414213562373095, 0.0])
+        }
+        other => panic!("expected a Translate, got {other:?}"),
+    }
+
+    let t = root_tree("rect([10, 20], rounding=[0, 0, 5, 0], atype=\"perim\", anchor=[-1, -1]);");
+    match op(&t, t.root) {
+        Op::Translate { offset, .. } => {
+            assert_eq!(offset, [3.5355339059327378, 8.535533905932738, 0.0])
+        }
+        other => panic!("expected a Translate, got {other:?}"),
+    }
+
+    let t = root_tree("rect([10, 10], rounding=1, atype=\"perim\", anchor=[1, 0]);");
+    match op(&t, t.root) {
+        Op::Translate { offset, .. } => assert_eq!(offset, [-5.0, 0.0, 0.0]),
+        other => panic!("expected a Translate, got {other:?}"),
+    }
+
+    let t = root_tree("rect([10, 10], rounding=1, anchor=[1, 1], spin=45);");
+    match op(&t, t.root) {
+        Op::Rotate { child, angles } => {
+            assert_eq!(angles, [0.0, 0.0, 45.0]);
+            match op(&t, child) {
+                Op::Translate { offset, .. } => assert_eq!(offset, [-5.0, -5.0, 0.0]),
+                other => panic!("expected a Translate, got {other:?}"),
+            }
+        }
+        other => panic!("expected a Rotate, got {other:?}"),
+    }
+
+    let j = json("rect([10, 10], rounding=1) circle(r=1);");
+    assert!(j.contains(r#""type":"Union""#), "{j}");
+    assert!(j.contains(r#""type":"Polygon""#), "{j}");
+    assert!(j.contains(r#""type":"Circle""#), "{j}");
+}
+
+#[test]
+fn rect_center_false_places_the_rounded_path_between_the_origin_and_size() {
+    let t = root_tree("rect([10, 10], rounding=1, center=false);");
+    match op(&t, t.root) {
+        Op::Translate { child, offset } => {
+            assert_eq!(offset, [5.0, 5.0, 0.0]);
+            assert_path(
+                &polygon_at(&t, child),
+                &[
+                    [5.0, -4.0],
+                    [4.0, -5.0],
+                    [-4.0, -5.0],
+                    [-5.0, -4.0],
+                    [-5.0, 4.0],
+                    [-4.0, 5.0],
+                    [4.0, 5.0],
+                    [5.0, 4.0],
+                ],
+            );
+        }
+        other => panic!("expected a Translate, got {other:?}"),
+    }
+
+    let d = diag("rect([10, 10], rounding=1, center=false, anchor=[0, -1]);");
+    assert!(d.message.contains("anchor"), "{}", d.message);
+}
+
+#[test]
+fn rect_refuses_what_bosl2_rejects() {
+    let d = diag("rect([10, 10], rounding=6);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("width"), "{}", d.message);
+
+    let d = diag("rect([20, 10], rounding=[6, 0, 0, 6]);");
+    assert!(d.message.contains("height"), "{}", d.message);
+
+    let d = diag("rect([10, 10], rounding=1, chamfer=1);");
+    assert!(
+        d.message
+            .contains("Cannot specify chamfer and rounding at the same corner"),
+        "{}",
+        d.message
+    );
+
+    let d = diag("rect([10, 10], rounding=[1, 0, 0]);");
+    assert!(d.message.contains("four-entry"), "{}", d.message);
+
+    let d = diag("rect([10, 10], rounding=[1, 2, 3, 4, 5]);");
+    assert!(d.message.contains("5 entries"), "{}", d.message);
+
+    let d = diag("rect([10, 10], rounding=1, edges=[TOP]);");
+    assert!(d.message.contains("edges"), "{}", d.message);
+    assert!(
+        d.message.contains("[X+Y+, X-Y+, X-Y-, X+Y-]"),
+        "{}",
+        d.message
+    );
+
+    let d = diag("rect([10, 10], rounding=1, except=[0, -1, 0]);");
+    assert!(d.message.contains("except"), "{}", d.message);
+
+    let d = diag("rect([10, 10], rounding=1, corner_flip=true);");
+    assert!(d.message.contains("corner_flip"), "{}", d.message);
+
+    let d = diag("rect([10, 10], rounding=1, atype=\"edge\");");
+    assert!(d.message.contains("atype"), "{}", d.message);
 }
 
 #[test]

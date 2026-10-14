@@ -59,18 +59,19 @@ defers true faceting for the curved 3D primitives.
 | 2D | `square` (scalar or `[w, d]`, `center=`), `circle` (`r`/`d`, `$fn` → `segments`), `polygon` (a single `points` outline, in order) |
 | extrusion | `linear_extrude` (`height=`, `center=`, `twist=`, `scale=`, `slices=`) over a 2D child; `rotate_extrude` (`angle=`, `$fn`) |
 | resolution | `projection(cut=true)` (a cross-section); `resize` (`newsize`, `auto=`) |
-| set ops | `hull` (2D and 3D convex hull); `offset(delta=)` — the sharp join only |
+| set ops | `hull` (2D and 3D convex hull); `offset` — the round join for the positional form and `r=`, the sharp (mitered) join for `delta=` |
 | transforms | `translate`, `rotate` (Euler and axis-angle), `scale`, `mirror`, `multmatrix` (any affine matrix, shear included) |
 | booleans | `union`, `difference`, `intersection`, `intersection_for` |
 | modifiers | `*` (disable), `%` (background), `#` (highlight), `!` (root) |
 | language | variables, `let`, `for`, `if`/`else`, list comprehensions (`for`/`if`/`each`/`let`), functions, function values, user `module`s with defaults and `children()`, `include`/`use` |
 | libraries | `include`/`use` of `<BOSL2/…>` is recognised and its API provided natively (below); any other `<…>` library resolves against `$OPENSCADPATH` and `~/Documents/OpenSCAD/libraries` as well as the model's directory |
 | functions | `abs sign floor ceil round sqrt exp ln log sin cos tan asin acos atan atan2 pow min max norm cross len concat str chr ord`, `is_*`, `version`, `version_num` |
+| polyhedron | `polyhedron(points=…, faces=…)` — polygon or triangle faces, either winding; `convexity` is accepted and dropped (OpenSCAD's own manual says it has no effect) |
 | pass-through | `color`, `render`, `group` (geometry kept, attributes dropped), `echo`, `assert` |
 
-Everything else — `text`, `polygon(paths=…)`, `minkowski`, `polyhedron`,
-`surface`, `import*`, `offset(r=)`/`offset(chamfer=)` (round joins), 3D `offset`,
-and `projection(cut=false)` — is **refused by name** with a source position,
+Everything else — `text`, `polygon(paths=…)`, `minkowski`, `surface`, `import*`,
+`offset(chamfer=)` (the Kernel has no chamfer join), 3D `offset`, and
+`projection(cut=false)` — is **refused by name** with a source position,
 because none has a Geometry-tree op (ADR-0005). That is deliberate: a silent drop
 is the bug ADR-0005's fidelity reporting exists to catch.
 

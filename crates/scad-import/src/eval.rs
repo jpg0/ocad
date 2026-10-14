@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -29,10 +30,25 @@ pub(crate) struct UserFunction {
     pub(crate) env: Env,
 }
 
+struct Definitions {
+    modules: RefCell<HashMap<String, Rc<UserModule>>>,
+    functions: RefCell<HashMap<String, Rc<UserFunction>>>,
+}
+
+impl Definitions {
+    fn new() -> Rc<Definitions> {
+        Rc::new(Definitions {
+            modules: RefCell::new(HashMap::new()),
+            functions: RefCell::new(HashMap::new()),
+        })
+    }
+}
+
 struct Frame {
     children: Vec<Stmt>,
     env: Env,
     parent: Option<Rc<Frame>>,
+    definitions: Vec<Rc<Definitions>>,
 }
 
 pub(crate) struct EArgs {
@@ -59,13 +75,12 @@ impl EArgs {
 }
 
 pub struct Evaluator {
-    pub(crate) modules: HashMap<String, Rc<UserModule>>,
-    pub(crate) functions: HashMap<String, Rc<UserFunction>>,
     base_dir: PathBuf,
     include_stack: Vec<PathBuf>,
     libraries: BTreeSet<Library>,
     pub(crate) warnings: Vec<String>,
     frames: Vec<Rc<Frame>>,
+    definitions: Vec<Rc<Definitions>>,
     root_override: Option<Shape>,
     depth: usize,
 }
@@ -73,13 +88,12 @@ pub struct Evaluator {
 impl Evaluator {
     pub fn new(base_dir: impl Into<PathBuf>) -> Self {
         Self {
-            modules: HashMap::new(),
-            functions: HashMap::new(),
             base_dir: base_dir.into(),
             include_stack: Vec::new(),
             libraries: BTreeSet::new(),
             warnings: Vec::new(),
             frames: Vec::new(),
+            definitions: vec![Definitions::new()],
             root_override: None,
             depth: 0,
         }
@@ -90,7 +104,8 @@ impl Evaluator {
         for (name, value) in default_special_vars() {
             env.set(&name, value);
         }
-        self.register_definitions(&program.stmts, &env);
+        let file = self.current_definitions();
+        self.register_definitions(&program.stmts, &env, &file);
         let shapes = self.eval_stmts(&program.stmts, &env)?;
         let shape = match self.root_override.take() {
             Some(root) => root,
@@ -125,31 +140,14 @@ impl Evaluator {
                 env.set(name, v);
                 Ok(None)
             }
-            StmtKind::ModuleDef { name, params, body } => {
-                self.modules.insert(
-                    name.clone(),
-                    Rc::new(UserModule {
-                        params: params.clone(),
-                        body: body.clone(),
-                        env: env.clone(),
-                    }),
-                );
-                Ok(None)
-            }
-            StmtKind::FunctionDef { name, params, body } => {
-                self.functions.insert(
-                    name.clone(),
-                    Rc::new(UserFunction {
-                        params: params.clone(),
-                        body: body.clone(),
-                        env: env.clone(),
-                    }),
-                );
+            StmtKind::ModuleDef { .. } | StmtKind::FunctionDef { .. } => {
+                let definitions = self.current_definitions();
+                self.register_definitions(std::slice::from_ref(stmt), env, &definitions);
                 Ok(None)
             }
             StmtKind::Block(body) => {
                 let scope = env.child();
-                Ok(shape::union_all(self.eval_stmts(body, &scope)?))
+                Ok(shape::union_all(self.eval_scoped(body, &scope)?))
             }
             StmtKind::If { cond, then, els } => {
                 let branch = if self.eval_expr(cond, env)?.truthy() {
@@ -160,7 +158,7 @@ impl Evaluator {
                 match branch {
                     Some(body) => {
                         let scope = env.child();
-                        Ok(shape::union_all(self.eval_stmts(body, &scope)?))
+                        Ok(shape::union_all(self.eval_scoped(body, &scope)?))
                     }
                     None => Ok(None),
                 }
@@ -173,7 +171,7 @@ impl Evaluator {
             StmtKind::Let { bindings, body } => {
                 let scope = env.child();
                 self.bind_let(bindings, &scope)?;
-                Ok(shape::union_all(self.eval_stmts(body, &scope)?))
+                Ok(shape::union_all(self.eval_scoped(body, &scope)?))
             }
             StmtKind::Include(path) => self.eval_include(path, stmt.pos, env, false),
             StmtKind::Use(path) => self.eval_include(path, stmt.pos, env, true),
@@ -220,7 +218,8 @@ impl Evaluator {
             file.parent().map(Path::to_path_buf).unwrap_or_default(),
         );
 
-        self.register_definitions(&program.stmts, env);
+        let definitions = self.current_definitions();
+        self.register_definitions(&program.stmts, env, &definitions);
         let result = if definitions_only {
             Ok(None)
         } else {
@@ -232,11 +231,28 @@ impl Evaluator {
         result
     }
 
-    fn register_definitions(&mut self, stmts: &[Stmt], env: &Env) {
+    fn eval_scoped(&mut self, stmts: &[Stmt], env: &Env) -> Result<Vec<Shape>, Diag> {
+        let definitions = Definitions::new();
+        self.register_definitions(stmts, env, &definitions);
+        self.definitions.push(definitions);
+        let result = self.eval_stmts(stmts, env);
+        self.definitions.pop();
+        result
+    }
+
+    fn current_definitions(&self) -> Rc<Definitions> {
+        Rc::clone(
+            self.definitions
+                .last()
+                .expect("the evaluator always has a definition scope"),
+        )
+    }
+
+    fn register_definitions(&mut self, stmts: &[Stmt], env: &Env, definitions: &Rc<Definitions>) {
         for stmt in stmts {
             match &stmt.node {
                 StmtKind::ModuleDef { name, params, body } => {
-                    self.modules.insert(
+                    definitions.modules.borrow_mut().insert(
                         name.clone(),
                         Rc::new(UserModule {
                             params: params.clone(),
@@ -246,7 +262,7 @@ impl Evaluator {
                     );
                 }
                 StmtKind::FunctionDef { name, params, body } => {
-                    self.functions.insert(
+                    definitions.functions.borrow_mut().insert(
                         name.clone(),
                         Rc::new(UserFunction {
                             params: params.clone(),
@@ -258,6 +274,36 @@ impl Evaluator {
                 _ => {}
             }
         }
+    }
+
+    fn find_module(&self, name: &str) -> Option<Rc<UserModule>> {
+        self.definitions
+            .iter()
+            .rev()
+            .find_map(|definitions| definitions.modules.borrow().get(name).cloned())
+    }
+
+    fn find_function(&self, name: &str) -> Option<Rc<UserFunction>> {
+        self.definitions
+            .iter()
+            .rev()
+            .find_map(|definitions| definitions.functions.borrow().get(name).cloned())
+    }
+
+    fn may_be_undefined(&self, name: &str) -> bool {
+        self.libraries.is_empty()
+            && !crate::bosl2::is_bosl2(name)
+            && !matches!(
+                name,
+                "text"
+                    | "minkowski"
+                    | "surface"
+                    | "import"
+                    | "import_stl"
+                    | "import_dxf"
+                    | "import_off"
+                    | "import_obj"
+            )
     }
 
     fn enable_library(&mut self, library: Library, env: &Env) {
@@ -281,7 +327,7 @@ impl Evaluator {
     ) -> Result<Shape, Diag> {
         let mut results: Vec<Shape> = Vec::new();
         self.for_product(bindings, 0, env, &mut |this, scope| {
-            if let Some(s) = shape::union_all(this.eval_stmts(body, scope)?) {
+            if let Some(s) = shape::union_all(this.eval_scoped(body, scope)?) {
                 results.push(s);
             }
             Ok(())
@@ -358,7 +404,7 @@ impl Evaluator {
             ExprKind::Unary { op, expr: inner } => {
                 let v = self.eval_expr(inner, env)?;
                 match op {
-                    UnOp::Neg => Ok(Value::Num(-self.expect_num_value(v, expr.pos)?)),
+                    UnOp::Neg => self.negate(&v, expr.pos),
                     UnOp::Not => Ok(Value::Bool(!v.truthy())),
                 }
             }
@@ -452,21 +498,12 @@ impl Evaluator {
         let a = self.eval_expr(lhs, env)?;
         let b = self.eval_expr(rhs, env)?;
         match op {
-            BinOp::Add => self.arith(&a, &b, pos, |x, y| x + y, "add"),
-            BinOp::Sub => self.arith(&a, &b, pos, |x, y| x - y, "subtract"),
-            BinOp::Mul => self.arith(&a, &b, pos, |x, y| x * y, "multiply"),
-            BinOp::Div => {
-                let (x, y) = self.two_nums(&a, &b, pos, "divide")?;
-                Ok(Value::Num(x / y))
-            }
-            BinOp::Mod => {
-                let (x, y) = self.two_nums(&a, &b, pos, "take the modulo of")?;
-                Ok(Value::Num(x % y))
-            }
-            BinOp::Pow => {
-                let (x, y) = self.two_nums(&a, &b, pos, "raise to a power")?;
-                Ok(Value::Num(x.powf(y)))
-            }
+            BinOp::Add => self.arith(&a, &b, pos, "add", add_values),
+            BinOp::Sub => self.arith(&a, &b, pos, "subtract", sub_values),
+            BinOp::Mul => self.arith(&a, &b, pos, "multiply", mul_values),
+            BinOp::Div => self.arith(&a, &b, pos, "divide", div_values),
+            BinOp::Mod => self.arith(&a, &b, pos, "take the modulo of", mod_values),
+            BinOp::Pow => self.arith(&a, &b, pos, "raise to a power", pow_values),
             BinOp::Eq => Ok(Value::Bool(value_eq(&a, &b))),
             BinOp::Ne => Ok(Value::Bool(!value_eq(&a, &b))),
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -487,36 +524,28 @@ impl Evaluator {
         a: &Value,
         b: &Value,
         pos: Pos,
-        f: fn(f64, f64) -> f64,
         verb: &str,
+        f: fn(&Value, &Value) -> Value,
     ) -> Result<Value, Diag> {
-        match (a.as_num(), b.as_num()) {
-            (Some(x), Some(y)) => Ok(Value::Num(f(x, y))),
-            _ => {
-                let (va, vb) = vectorise(a, b);
-                match (va, vb) {
-                    (Some(xs), Some(ys)) if xs.len() == ys.len() => Ok(Value::list(
-                        xs.iter()
-                            .zip(&ys)
-                            .map(|(x, y)| Value::Num(f(*x, *y)))
-                            .collect(),
-                    )),
-                    (Some(xs), None) => match b.as_num() {
-                        Some(y) => Ok(Value::list(
-                            xs.iter().map(|x| Value::Num(f(*x, y))).collect(),
-                        )),
-                        None => Err(arith_error(pos, a, b, verb)),
-                    },
-                    (None, Some(ys)) => match a.as_num() {
-                        Some(x) => Ok(Value::list(
-                            ys.iter().map(|y| Value::Num(f(x, *y))).collect(),
-                        )),
-                        None => Err(arith_error(pos, a, b, verb)),
-                    },
-                    _ => Err(arith_error(pos, a, b, verb)),
-                }
-            }
+        if a.is_undef() || b.is_undef() {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "cannot {verb} an undefined value (a variable may be misspelled or not defined)"
+                ),
+            ));
         }
+        Ok(f(a, b))
+    }
+
+    fn negate(&self, v: &Value, pos: Pos) -> Result<Value, Diag> {
+        if v.is_undef() {
+            return Err(Diag::eval(
+                pos,
+                "cannot negate an undefined value (a variable may be misspelled or not defined)",
+            ));
+        }
+        Ok(negate_value(v))
     }
 
     fn two_nums(&self, a: &Value, b: &Value, pos: Pos, verb: &str) -> Result<(f64, f64), Diag> {
@@ -537,11 +566,6 @@ impl Evaluator {
                 format!("{what} must be a number, got {}", v.type_name()),
             )
         })
-    }
-
-    pub(crate) fn expect_num_value(&self, v: Value, pos: Pos) -> Result<f64, Diag> {
-        v.as_num()
-            .ok_or_else(|| Diag::eval(pos, format!("expected a number, got {}", v.type_name())))
     }
 
     fn lookup(&mut self, env: &Env, name: &str, pos: Pos) -> Value {
@@ -648,7 +672,7 @@ impl Evaluator {
         env: &Env,
     ) -> Result<Value, Diag> {
         let eargs = self.eval_args(args, env)?;
-        if let Some(f) = self.functions.get(name).cloned() {
+        if let Some(f) = self.find_function(name) {
             let scope = self.bind_params(&f.params, eargs, &f.env, pos)?;
             return self.eval_expr_guarded(&f.body, &scope, pos);
         }
@@ -683,10 +707,18 @@ impl Evaluator {
     ) -> Result<Option<Shape>, Diag> {
         let eargs = self.eval_args(args, env)?;
 
-        if let Some(m) = self.modules.get(name).cloned() {
+        if let Some(m) = self.find_module(name) {
             return self.call_user_module(&m, eargs, children, pos, env);
         }
-        crate::builtins::call_module(self, name, &eargs, children, pos, env)
+        match crate::builtins::call_module(self, name, &eargs, children, pos, env) {
+            Err(d)
+                if d == crate::builtins::unsupported_module(name, pos)
+                    && self.may_be_undefined(name) =>
+            {
+                Err(undefined_module(name, pos))
+            }
+            other => other,
+        }
     }
 
     fn call_user_module(
@@ -712,8 +744,9 @@ impl Evaluator {
             children: children.to_vec(),
             env: env.clone(),
             parent,
+            definitions: self.definitions.clone(),
         }));
-        let result = self.eval_stmts(&m.body, &scope);
+        let result = self.eval_scoped(&m.body, &scope);
         self.frames.pop();
         self.depth -= 1;
         Ok(shape::union_all(result?))
@@ -736,9 +769,11 @@ impl Evaluator {
                 _ => Vec::new(),
             },
         };
-        let saved = std::mem::replace(&mut self.frames, frame_chain(frame.parent.as_ref()));
+        let saved_frames = std::mem::replace(&mut self.frames, frame_chain(frame.parent.as_ref()));
+        let saved_definitions = std::mem::replace(&mut self.definitions, frame.definitions.clone());
         let result = self.eval_stmts(&selected, &frame.env);
-        self.frames = saved;
+        self.frames = saved_frames;
+        self.definitions = saved_definitions;
         Ok(shape::union_all(result?))
     }
 
@@ -839,6 +874,16 @@ fn frame_chain(top: Option<&Rc<Frame>>) -> Vec<Rc<Frame>> {
     chain
 }
 
+fn undefined_module(name: &str, pos: Pos) -> Diag {
+    Diag::eval(
+        pos,
+        format!(
+            "`{name}()` is not defined; no module of that name is in scope here (OpenSCAD ignores \
+             an unknown module and renders nothing in its place)"
+        ),
+    )
+}
+
 fn default_special_vars() -> Vec<(String, Value)> {
     vec![
         ("$fn".to_string(), Value::Num(0.0)),
@@ -850,33 +895,222 @@ fn default_special_vars() -> Vec<(String, Value)> {
     ]
 }
 
-fn arith_error(pos: Pos, a: &Value, b: &Value, verb: &str) -> Diag {
-    if a.is_undef() || b.is_undef() {
-        Diag::eval(
-            pos,
-            format!(
-                "cannot {verb} an undefined value (a variable may be misspelled or not defined)"
-            ),
-        )
-    } else {
-        Diag::eval(
-            pos,
-            format!("cannot {verb} {} and {}", a.type_name(), b.type_name()),
-        )
+fn add_values(a: &Value, b: &Value) -> Value {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => Value::Num(x + y),
+        (Value::List(xs), Value::List(ys)) => Value::list(
+            xs.iter()
+                .zip(ys.iter())
+                .map(|(x, y)| add_values(x, y))
+                .collect(),
+        ),
+        _ => Value::Undef,
     }
 }
 
-fn vectorise(a: &Value, b: &Value) -> (Option<Vec<f64>>, Option<Vec<f64>>) {
-    (
-        match a {
-            Value::List(items) => items.iter().map(Value::as_num).collect(),
-            _ => None,
+fn sub_values(a: &Value, b: &Value) -> Value {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => Value::Num(x - y),
+        (Value::List(xs), Value::List(ys)) => Value::list(
+            xs.iter()
+                .zip(ys.iter())
+                .map(|(x, y)| sub_values(x, y))
+                .collect(),
+        ),
+        _ => Value::Undef,
+    }
+}
+
+fn mul_values(a: &Value, b: &Value) -> Value {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => Value::Num(x * y),
+        (Value::List(_), Value::Num(y)) => multiply_by_number(a, *y),
+        (Value::Num(x), Value::List(_)) => multiply_by_number(b, *x),
+        (Value::List(xs), Value::List(ys)) => vector_product(xs, ys),
+        _ => Value::Undef,
+    }
+}
+
+fn div_values(a: &Value, b: &Value) -> Value {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => Value::Num(x / y),
+        (Value::List(_), Value::Num(y)) => divide_by_number(a, *y),
+        (Value::Num(x), Value::List(_)) => number_divided_by(*x, b),
+        _ => Value::Undef,
+    }
+}
+
+fn mod_values(a: &Value, b: &Value) -> Value {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => Value::Num(x % y),
+        _ => Value::Undef,
+    }
+}
+
+fn pow_values(a: &Value, b: &Value) -> Value {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => Value::Num(x.powf(*y)),
+        _ => Value::Undef,
+    }
+}
+
+fn negate_value(v: &Value) -> Value {
+    match v {
+        Value::Num(n) => Value::Num(-n),
+        Value::List(items) => Value::list(items.iter().map(negate_value).collect()),
+        _ => Value::Undef,
+    }
+}
+
+fn multiply_by_number(v: &Value, k: f64) -> Value {
+    match v {
+        Value::Num(n) => Value::Num(n * k),
+        Value::List(items) => Value::list(items.iter().map(|i| multiply_by_number(i, k)).collect()),
+        _ => Value::Undef,
+    }
+}
+
+fn divide_by_number(v: &Value, k: f64) -> Value {
+    match v {
+        Value::Num(n) => Value::Num(n / k),
+        Value::List(items) => Value::list(items.iter().map(|i| divide_by_number(i, k)).collect()),
+        _ => Value::Undef,
+    }
+}
+
+fn number_divided_by(n: f64, v: &Value) -> Value {
+    match v {
+        Value::Num(d) => Value::Num(n / d),
+        Value::List(items) => Value::list(items.iter().map(|i| number_divided_by(n, i)).collect()),
+        _ => Value::Undef,
+    }
+}
+
+enum ElementKind {
+    Number,
+    Vector,
+    Other,
+}
+
+fn element_kind(v: &Value) -> ElementKind {
+    match v {
+        Value::Num(_) => ElementKind::Number,
+        Value::List(_) => ElementKind::Vector,
+        _ => ElementKind::Other,
+    }
+}
+
+fn row_of(v: &Value) -> Option<&[Value]> {
+    match v {
+        Value::List(items) => Some(items.as_slice()),
+        _ => None,
+    }
+}
+
+fn vector_product(xs: &[Value], ys: &[Value]) -> Value {
+    if xs.is_empty() || ys.is_empty() {
+        return Value::Undef;
+    }
+    match (element_kind(&xs[0]), element_kind(&ys[0])) {
+        (ElementKind::Number, ElementKind::Number) => {
+            if xs.len() == ys.len() {
+                dot_product(xs, ys)
+            } else {
+                Value::Undef
+            }
+        }
+        (ElementKind::Number, ElementKind::Vector) => {
+            if xs.len() == ys.len() {
+                vector_times_matrix(xs, ys)
+            } else {
+                Value::Undef
+            }
+        }
+        (ElementKind::Vector, ElementKind::Number) => match row_of(&xs[0]) {
+            Some(row) if row.len() == ys.len() => matrix_times_vector(xs, ys),
+            _ => Value::Undef,
         },
-        match b {
-            Value::List(items) => items.iter().map(Value::as_num).collect(),
-            _ => None,
+        (ElementKind::Vector, ElementKind::Vector) => match row_of(&xs[0]) {
+            Some(row) if row.len() == ys.len() => matrix_times_matrix(xs, ys),
+            _ => Value::Undef,
         },
-    )
+        _ => Value::Undef,
+    }
+}
+
+fn dot_product(xs: &[Value], ys: &[Value]) -> Value {
+    let mut total = 0.0;
+    for (x, y) in xs.iter().zip(ys.iter()) {
+        match (x.strict_num(), y.strict_num()) {
+            (Some(a), Some(b)) => total += a * b,
+            _ => return Value::Undef,
+        }
+    }
+    Value::Num(total)
+}
+
+fn matrix_times_vector(matrix: &[Value], vector: &[Value]) -> Value {
+    let mut out = Vec::with_capacity(matrix.len());
+    for row in matrix {
+        let Some(cells) = row_of(row) else {
+            return Value::Undef;
+        };
+        if cells.len() != vector.len() {
+            return Value::Undef;
+        }
+        let mut total = 0.0;
+        for (cell, v) in cells.iter().zip(vector.iter()) {
+            match (cell.strict_num(), v.strict_num()) {
+                (Some(c), Some(n)) => total += c * n,
+                _ => return Value::Undef,
+            }
+        }
+        out.push(Value::Num(total));
+    }
+    Value::list(out)
+}
+
+fn vector_times_matrix(vector: &[Value], matrix: &[Value]) -> Value {
+    let Some(first) = matrix.first().and_then(row_of) else {
+        return Value::Undef;
+    };
+    let width = first.len();
+    let mut out = Vec::with_capacity(width);
+    for i in 0..width {
+        let mut total = 0.0;
+        for (v, row) in vector.iter().zip(matrix.iter()) {
+            let Some(cells) = row_of(row) else {
+                return Value::Undef;
+            };
+            if cells.len() != width {
+                return Value::Undef;
+            }
+            match (v.strict_num(), cells[i].strict_num()) {
+                (Some(n), Some(c)) => total += n * c,
+                _ => return Value::Undef,
+            }
+        }
+        out.push(Value::Num(total));
+    }
+    Value::list(out)
+}
+
+fn matrix_times_matrix(matrix: &[Value], right: &[Value]) -> Value {
+    let mut out = Vec::with_capacity(matrix.len());
+    for row in matrix {
+        let Some(cells) = row_of(row) else {
+            return Value::Undef;
+        };
+        if cells.len() != right.len() {
+            return Value::Undef;
+        }
+        let product = vector_times_matrix(cells, right);
+        if product.is_undef() {
+            return Value::Undef;
+        }
+        out.push(product);
+    }
+    Value::list(out)
 }
 
 fn value_eq(a: &Value, b: &Value) -> bool {

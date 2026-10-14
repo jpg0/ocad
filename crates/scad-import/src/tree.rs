@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use kernel_host::geometry::{OffsetJoin, Op, Request, Tessellation, Tree};
+use kernel_host::geometry::{LoftLayer, Op, Request, Tessellation, Tree};
 
 use crate::shape::Shape;
 
@@ -158,20 +158,20 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
                 height: clean(*height),
                 center: *center,
                 twist: clean(*twist),
-                scale: clean(*scale),
+                scale: clean2(*scale),
                 slices: *slices,
             }
         }
         Shape::EdgeBlend {
             child,
-            radius,
-            chamfer,
+            treatments,
+            trimcorners,
         } => {
             let child = go(b, child);
             Op::EdgeBlend {
                 child,
-                radius: clean(*radius),
-                chamfer: *chamfer,
+                treatments: treatments.clone(),
+                trimcorners: *trimcorners,
             }
         }
         Shape::Hull(child) => {
@@ -182,13 +182,14 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
             child,
             delta,
             segments,
+            join,
         } => {
             let child = go(b, child);
             Op::Offset {
                 child,
                 delta: clean(*delta),
                 segments: *segments,
-                join: OffsetJoin::Sharp,
+                join: *join,
             }
         }
         Shape::RotateExtrude {
@@ -222,6 +223,38 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
                 matrix: *matrix,
             }
         }
+        Shape::Polyhedron { points, faces } => Op::Polyhedron {
+            points: points.iter().map(|point| clean3(*point)).collect(),
+            faces: faces.clone(),
+        },
+        Shape::Sweep {
+            profile,
+            spine,
+            closed,
+            caps,
+        } => Op::Sweep {
+            profile: profile.iter().map(|point| clean2(*point)).collect(),
+            spine: spine.iter().map(|point| clean3(*point)).collect(),
+            closed: *closed,
+            caps: *caps,
+        },
+        Shape::Loft {
+            profile,
+            layers,
+            join,
+            caps,
+        } => Op::Loft {
+            profile: profile.iter().map(|point| clean2(*point)).collect(),
+            layers: layers
+                .iter()
+                .map(|layer| LoftLayer {
+                    delta: clean(layer.delta),
+                    z: clean(layer.z),
+                })
+                .collect(),
+            join: *join,
+            caps: *caps,
+        },
     };
     b.intern(op)
 }

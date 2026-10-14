@@ -102,6 +102,7 @@ pub(crate) fn is_bosl2_function(name: &str) -> bool {
             | "zmove"
             | "sphere"
             | "os_circle"
+            | "offset"
     )
 }
 
@@ -119,7 +120,7 @@ pub(crate) fn call_function(
         "left" | "right" | "up" | "down" | "fwd" | "back" | "zmove" => {
             transforms::call_function(name, args, pos)
         }
-        "os_circle" => offset_sweep::call_function(ev, name, args, pos, env),
+        "os_circle" | "offset" => offset_sweep::call_function(ev, name, args, pos, env),
         "sphere" => Err(Diag::eval(
             pos,
             "`sphere()` as a BOSL2 function returns a VNF, a 3D mesh value (a point list plus \

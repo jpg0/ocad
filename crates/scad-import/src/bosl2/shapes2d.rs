@@ -798,6 +798,8 @@ fn rect(
             "chamfer",
             "atype",
             "corner_flip",
+            "edges",
+            "except",
         ],
     )?;
     if args.positional.len() > 7 {
@@ -806,6 +808,19 @@ fn rect(
             "rect() takes at most 7 positional arguments, in BOSL2's order \
 `size, rounding, atype, chamfer, anchor, spin, corner_flip`",
         ));
+    }
+    for name in ["edges", "except"] {
+        if args.named(name).is_some() {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "rect(): `{name}` is not an argument of BOSL2's rect(), which selects corners \
+with the four-entry `rounding` and `chamfer` lists, in the order [X+Y+, X-Y+, X-Y-, X+Y-]; \
+OpenSCAD warns that `{name}` is not a parameter and shapes all four corners, so the importer \
+refuses rather than shape the wrong ones"
+                ),
+            ));
+        }
     }
     let size = match pick(args, "size", 0) {
         Some(v) => v
@@ -820,18 +835,35 @@ fn rect(
 has no Geometry-tree op",
         ));
     }
-    refuse_rounding(pick(args, "rounding", 1), pos, "rounding")?;
-    refuse_rounding(pick(args, "chamfer", 3), pos, "chamfer")?;
-    if flag(args, "corner_flip", 6) {
+    let rounding = rect_sizes(pick(args, "rounding", 1), pos, "rounding")?;
+    let chamfer = rect_sizes(pick(args, "chamfer", 3), pos, "chamfer")?;
+    if let Some(corner) =
+        (0..4).find(|i| rounding[*i].abs() >= EPSILON && chamfer[*i].abs() >= EPSILON)
+    {
         return Err(Diag::eval(
             pos,
-            "rect(): `corner_flip` only redirects rounding and chamfer spikes, which the importer \
-does not build",
+            format!(
+                "rect(): `rounding` and `chamfer` are both given at corner {}, where BOSL2 asserts \
+\"Cannot specify chamfer and rounding at the same corner\"; give one of them per corner",
+                CORNER_NAMES[corner]
+            ),
         ));
     }
-    if let Some(v) = pick(args, "atype", 2) {
-        match v.as_str() {
-            Some("box") | Some("perim") => {}
+    if rect_flips(pick(args, "corner_flip", 6), pos)?
+        .iter()
+        .any(|f| *f)
+    {
+        return Err(Diag::eval(
+            pos,
+            "rect(): `corner_flip` turns a corner's rounding curve inside out and points a chamfer \
+spike the other way, which the importer does not build",
+        ));
+    }
+    let perim = match pick(args, "atype", 2) {
+        None => false,
+        Some(v) => match v.as_str() {
+            Some("box") => false,
+            Some("perim") => true,
             other => {
                 return Err(Diag::eval(
                     pos,
@@ -841,8 +873,8 @@ does not build",
                     ),
                 ))
             }
-        }
-    }
+        },
+    };
     let center = args.named("center").map(Value::truthy).unwrap_or(true);
     let anchor = anchor2(pick(args, "anchor", 4), pos, "rect()")?;
     if !center && anchor != [0.0, 0.0] {
@@ -853,14 +885,226 @@ so it cannot also be anchored",
         ));
     }
     let spin = spin(args, pos, "rect()", 5)?;
-    let mut s = Shape::Square { size, center };
+    let rounded = rounding
+        .iter()
+        .chain(chamfer.iter())
+        .any(|value| *value != 0.0);
+    let mut s;
+    let mut shift = [0.0, 0.0];
+    if rounded {
+        let path = rect_path(size, rounding, chamfer, perim, &segs_of(args, env), pos)?;
+        shift = if center {
+            let corner = [anchor[0] * size[0] / 2.0, anchor[1] * size[1] / 2.0];
+            let point = rect_anchor_point(anchor, path.anchors).unwrap_or(corner);
+            [-point[0], -point[1]]
+        } else {
+            [size[0] / 2.0, size[1] / 2.0]
+        };
+        s = Shape::Polygon(path.points);
+    } else {
+        s = Shape::Square { size, center };
+        if center {
+            shift = [-anchor[0] * size[0] / 2.0, -anchor[1] * size[1] / 2.0];
+        }
+    }
     if let Some(c) = children_union(ev, children, env)? {
         s = s.union(c);
     }
-    if center {
-        s = s.translate([-anchor[0] * size[0] / 2.0, -anchor[1] * size[1] / 2.0, 0.0]);
+    if shift != [0.0, 0.0] {
+        s = s.translate([shift[0], shift[1], 0.0]);
     }
     Ok(Some(s.rotate([0.0, 0.0, spin])))
+}
+
+const QUADPOS: [[f64; 2]; 4] = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
+
+const QUADORDER: [usize; 4] = [3, 2, 1, 0];
+
+const CORNER_NAMES: [&str; 4] = ["X+Y+", "X-Y+", "X-Y-", "X+Y-"];
+
+fn rect_sizes(v: Option<&Value>, pos: Pos, name: &str) -> Result<[f64; 4], Diag> {
+    let Some(v) = v else {
+        return Ok([0.0; 4]);
+    };
+    let sizes = match v {
+        Value::List(items) => {
+            if items.len() != 4 {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
+                        "rect(): `{name}` must be a number or a four-entry list, one per corner in \
+BOSL2's order [X+Y+, X-Y+, X-Y-, X+Y-], got {} entries",
+                        items.len()
+                    ),
+                ));
+            }
+            let mut out = [0.0; 4];
+            for (i, item) in items.iter().enumerate() {
+                out[i] = number(item, pos, "rect()", name)?;
+            }
+            out
+        }
+        other => [number(other, pos, "rect()", name)?; 4],
+    };
+    if let Some((i, size)) = sizes.iter().enumerate().find(|(_, size)| **size < 0.0) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "rect(): `{name}` is {size} at corner {}, and a negative value grows an external \
+spike there, which the importer does not build",
+                CORNER_NAMES[i]
+            ),
+        ));
+    }
+    Ok(sizes)
+}
+
+fn rect_flips(v: Option<&Value>, pos: Pos) -> Result<[bool; 4], Diag> {
+    let Some(v) = v else {
+        return Ok([false; 4]);
+    };
+    match v {
+        Value::List(items) => {
+            if items.len() != 4 {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
+                        "rect(): `corner_flip` must be a boolean or a four-entry list, one per \
+corner in BOSL2's order [X+Y+, X-Y+, X-Y-, X+Y-], got {} entries",
+                        items.len()
+                    ),
+                ));
+            }
+            Ok(std::array::from_fn(|i| items[i].truthy()))
+        }
+        other => Ok([other.truthy(); 4]),
+    }
+}
+
+struct RectPath {
+    points: Vec<[f64; 2]>,
+    anchors: [Option<[f64; 2]>; 4],
+}
+
+fn rect_path(
+    size: [f64; 2],
+    rounding: [f64; 4],
+    chamfer: [f64; 4],
+    perim: bool,
+    segs: &Segs,
+    pos: Pos,
+) -> Result<RectPath, Diag> {
+    let insets: [f64; 4] = std::array::from_fn(|i| {
+        if chamfer[i].abs() >= EPSILON {
+            chamfer[i]
+        } else if rounding[i].abs() >= EPSILON {
+            rounding[i]
+        } else {
+            0.0
+        }
+    });
+    if insets[0] + insets[1] > size[0] || insets[2] + insets[3] > size[0] {
+        return Err(Diag::eval(
+            pos,
+            "rect(): the roundings and chamfers exceed the rectangle's width, where BOSL2 asserts \
+\"Requested roundings and/or chamfers exceed the rect width.\"",
+        ));
+    }
+    if insets[0] + insets[3] > size[1] || insets[1] + insets[2] > size[1] {
+        return Err(Diag::eval(
+            pos,
+            "rect(): the roundings and chamfers exceed the rectangle's height, where BOSL2 asserts \
+\"Requested roundings and/or chamfers exceed the rect height.\"",
+        ));
+    }
+    let mut points = Vec::new();
+    let mut overrides = [None; 4];
+    for quad in QUADORDER {
+        let qpos = QUADPOS[quad];
+        let inset = insets[quad];
+        let center = [
+            (size[0] / 2.0 - inset) * qpos[0],
+            (size[1] / 2.0 - inset) * qpos[1],
+        ];
+        let corner: Vec<[f64; 2]> = if chamfer[quad].abs() >= EPSILON {
+            vec![[0.0, inset], [inset, 0.0]]
+        } else if rounding[quad].abs() >= EPSILON {
+            let verts = (segs.of(inset) / 4.0).round().max(1.0);
+            let step = 90.0 / verts;
+            (0..=verts as usize)
+                .map(|j| {
+                    let a = (90.0 - j as f64 * step).to_radians();
+                    [inset * a.cos(), inset * a.sin()]
+                })
+                .collect()
+        } else {
+            vec![[0.0, 0.0]]
+        };
+        let placed: Vec<[f64; 2]> = corner
+            .iter()
+            .map(|p| [p[0] * qpos[0], p[1] * qpos[1]])
+            .collect();
+        let placed = if qpos[0] * qpos[1] < 0.0 {
+            placed.into_iter().rev().collect()
+        } else {
+            placed
+        };
+        points.extend(placed.iter().map(|p| add2(center, *p)));
+        if perim && inset != 0.0 {
+            overrides[quad] = Some(add2(center, corner_anchor(&placed, qpos, pos)?));
+        }
+    }
+    Ok(RectPath {
+        points: dedup_closed(points),
+        anchors: overrides,
+    })
+}
+
+fn corner_anchor(corner: &[[f64; 2]], qpos: [f64; 2], pos: Pos) -> Result<[f64; 2], Diag> {
+    let line = [-qpos[0], -qpos[1]];
+    let mut found = Vec::new();
+    for pair in corner.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        let denominator = det2(sub2(start, end), line);
+        if denominator.abs() < EPSILON {
+            continue;
+        }
+        let t = det2(start, line) / denominator;
+        if !(-EPSILON..=1.0 + EPSILON).contains(&t) {
+            continue;
+        }
+        let isect = add2(start, scale2(sub2(end, start), t));
+        if !approx2(isect, start) {
+            found.push(isect);
+        }
+    }
+    match found.len() {
+        1 => Ok(found[0]),
+        _ => Err(Diag::eval(
+            pos,
+            "rect(): `atype=\"perim\"` places the corner anchors on the rounded or chamfered \
+perimeter, and this corner has no single point there, where BOSL2 asserts \"Cannot find corner \
+point to anchor\"",
+        )),
+    }
+}
+
+fn rect_anchor_point(anchor: [f64; 2], overrides: [Option<[f64; 2]>; 4]) -> Option<[f64; 2]> {
+    if anchor[0] == 0.0 || anchor[1] == 0.0 {
+        return None;
+    }
+    let quad = QUADPOS
+        .iter()
+        .position(|qpos| qpos[0] == anchor[0] && qpos[1] == anchor[1])?;
+    overrides[quad]
+}
+
+fn dedup_closed(points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let last = points.len();
+    (0..last)
+        .filter(|i| !approx2(points[*i], points[(i + 1) % last]))
+        .map(|i| points[i])
+        .collect()
 }
 
 fn ring(
@@ -1477,28 +1721,6 @@ fn refuse_named(args: &EArgs, pos: Pos, refusals: &[(&str, &str)]) -> Result<(),
         }
     }
     Ok(())
-}
-
-fn refuse_rounding(v: Option<&Value>, pos: Pos, name: &str) -> Result<(), Diag> {
-    let Some(v) = v else {
-        return Ok(());
-    };
-    let zero = match v {
-        Value::List(items) => items
-            .iter()
-            .all(|item| item.as_num().is_some_and(|n| n.abs() < EPSILON)),
-        other => other.as_num().is_some_and(|n| n.abs() < EPSILON),
-    };
-    if zero {
-        Ok(())
-    } else {
-        Err(Diag::eval(
-            pos,
-            format!(
-                "rect(): `{name}` rounds or chamfers the corners, which the importer does not build"
-            ),
-        ))
-    }
 }
 
 fn radius_arg(args: &EArgs, pos: Pos, ctx: &str, spec: &RadiusSpec) -> Result<Option<f64>, Diag> {

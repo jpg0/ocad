@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use kernel_host::geometry::OffsetJoin;
+
 use crate::ast::{Pos, Stmt};
 use crate::diag::Diag;
 use crate::eval::{EArgs, Evaluator};
@@ -173,13 +175,12 @@ pub(crate) fn call_function(
                 )
             })
     };
-    let deg = |x: f64| x.to_radians();
     let un = |x: f64| x.to_degrees();
 
     Ok(match name {
         "version_num" => Value::Num(20210100.0),
         "abs" => Value::Num(n(0)?.abs()),
-        "sign" => Value::Num(n(0)?.signum()),
+        "sign" => Value::Num(sign_of(n(0)?)),
         "floor" => Value::Num(n(0)?.floor()),
         "ceil" => Value::Num(n(0)?.ceil()),
         "round" => Value::Num(n(0)?.round()),
@@ -187,9 +188,9 @@ pub(crate) fn call_function(
         "exp" => Value::Num(n(0)?.exp()),
         "ln" => Value::Num(n(0)?.ln()),
         "log" => Value::Num(n(0)?.log10()),
-        "sin" => Value::Num(deg(n(0)?).sin()),
-        "cos" => Value::Num(deg(n(0)?).cos()),
-        "tan" => Value::Num(deg(n(0)?).tan()),
+        "sin" => Value::Num(sin_degrees(n(0)?)),
+        "cos" => Value::Num(cos_degrees(n(0)?)),
+        "tan" => Value::Num(tan_degrees(n(0)?)),
         "asin" => Value::Num(un(n(0)?.asin())),
         "acos" => Value::Num(un(n(0)?.acos())),
         "atan" => Value::Num(un(n(0)?.atan())),
@@ -283,6 +284,63 @@ pub(crate) fn call_function(
             ))
         }
     })
+}
+
+enum RightAngle {
+    Zero,
+    Quarter,
+    Half,
+    ThreeQuarter,
+}
+
+fn right_angle(x: f64) -> Option<RightAngle> {
+    let turn = x % 360.0;
+    if turn % 90.0 != 0.0 {
+        return None;
+    }
+    Some(match ((turn / 90.0) as i64).rem_euclid(4) {
+        0 => RightAngle::Zero,
+        1 => RightAngle::Quarter,
+        2 => RightAngle::Half,
+        _ => RightAngle::ThreeQuarter,
+    })
+}
+
+fn sin_degrees(x: f64) -> f64 {
+    match right_angle(x) {
+        Some(RightAngle::Zero) | Some(RightAngle::Half) => 0.0,
+        Some(RightAngle::Quarter) => 1.0,
+        Some(RightAngle::ThreeQuarter) => -1.0,
+        None => x.to_radians().sin(),
+    }
+}
+
+fn cos_degrees(x: f64) -> f64 {
+    match right_angle(x) {
+        Some(RightAngle::Zero) => 1.0,
+        Some(RightAngle::Half) => -1.0,
+        Some(RightAngle::Quarter) | Some(RightAngle::ThreeQuarter) => 0.0,
+        None => x.to_radians().cos(),
+    }
+}
+
+fn tan_degrees(x: f64) -> f64 {
+    match right_angle(x) {
+        Some(RightAngle::Zero) | Some(RightAngle::Half) => 0.0,
+        Some(RightAngle::Quarter) => f64::INFINITY,
+        Some(RightAngle::ThreeQuarter) => f64::NEG_INFINITY,
+        None => x.to_radians().tan(),
+    }
+}
+
+fn sign_of(x: f64) -> f64 {
+    if x > 0.0 {
+        1.0
+    } else if x < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
 }
 
 fn prim_cube(args: &EArgs) -> Result<Option<Shape>, Diag> {
@@ -502,14 +560,18 @@ fn linear_extrude(
         })?,
     };
     let scale = match args.get("scale", 5) {
-        None => 1.0,
-        Some(v) => v.as_num().ok_or_else(|| {
+        None => [1.0, 1.0],
+        Some(v) => v.as_vec2(true).map_err(|e| {
             Diag::eval(
                 pos,
-                "linear_extrude(): `scale` must be a number (a 2-vector is not supported)",
+                format!("linear_extrude(): `scale` must be a number or a 2-vector [x, y]; {e}"),
             )
         })?,
     };
+    let scale = [
+        if scale[0] < 0.0 { 0.0 } else { scale[0] },
+        if scale[1] < 0.0 { 0.0 } else { scale[1] },
+    ];
     let slices = args
         .num("slices", 4)
         .unwrap_or(0.0)
@@ -552,34 +614,24 @@ fn offset(
         "offset()",
         &["r", "delta", "chamfer", "convexity"],
     )?;
-    let number = |name: &str, idx: usize| match args.get(name, idx) {
-        None => Ok(None),
-        Some(v) => v.as_num().map(Some).ok_or_else(|| {
-            Diag::eval(
-                pos,
-                format!("offset(): `{name}` must be a number, got {}", v.type_name()),
-            )
-        }),
+    let r = offset_number(ev, args, "r", 0);
+    let delta = offset_number(ev, args, "delta", 1);
+    let chamfer = offset_chamfer(ev, args);
+    let (delta, join) = match (r, delta) {
+        (Some(r), delta) => {
+            if delta.is_some() {
+                ev.warn(
+                    "offset(): `delta` is ignored because `r` is defined too, as OpenSCAD does; `r` \
+                     grows the outline with a round join and `delta` with a sharp one"
+                        .to_string(),
+                );
+            }
+            (r, OffsetJoin::Round)
+        }
+        (None, Some(delta)) if chamfer => (delta, OffsetJoin::Chamfer),
+        (None, Some(delta)) => (delta, OffsetJoin::Sharp),
+        (None, None) => (1.0, OffsetJoin::Round),
     };
-    let r = number("r", 0)?.unwrap_or(0.0);
-    if r != 0.0 {
-        return Err(Diag::eval(
-            pos,
-            "offset(): `r=` sweeps a circle around the outline, which rounds the corners; the \
-             Kernel's offset op models only the sharp (mitered) join, so the importer refuses `r=` \
-             instead of silently returning a mitered outline — use `delta=` for the sharp offset the \
-             Geometry tree can carry",
-        ));
-    }
-    if args.get("chamfer", 2).map(Value::truthy).unwrap_or(false) {
-        return Err(Diag::eval(
-            pos,
-            "offset(): `chamfer=true` cuts the corners of a `delta=` offset with a straight line; the \
-             Kernel's offset op models only the sharp (mitered) join, so the importer refuses \
-             `chamfer=` instead of silently returning an unchamfered outline",
-        ));
-    }
-    let delta = number("delta", 1)?.unwrap_or(0.0);
     let child = children_union(ev, children, env)?
         .ok_or_else(|| Diag::eval(pos, "offset() needs a 2D child"))?;
     if !is_2d(&child) {
@@ -594,7 +646,40 @@ fn offset(
         child: Box::new(child),
         delta,
         segments: circle_segments(args, env),
+        join,
     }))
+}
+
+fn offset_number(ev: &mut Evaluator, args: &EArgs, name: &str, idx: usize) -> Option<f64> {
+    let value = args.get(name, idx)?;
+    match value.strict_num() {
+        Some(n) => Some(n),
+        None => {
+            if !value.is_undef() {
+                ev.warn(format!(
+                    "offset(): `{name}` is {}, which OpenSCAD does not read as a distance and so \
+                     ignores; the importer reads it the same way, so `{name}` has no effect",
+                    value.type_name()
+                ));
+            }
+            None
+        }
+    }
+}
+
+fn offset_chamfer(ev: &mut Evaluator, args: &EArgs) -> bool {
+    match args.get("chamfer", 2) {
+        None | Some(Value::Undef) | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(other) => {
+            ev.warn(format!(
+                "offset(): `chamfer` is {}, not a boolean, and OpenSCAD only chamfers when it is \
+                 `true`; the importer reads it the same way, so the offset keeps a sharp join",
+                other.type_name()
+            ));
+            false
+        }
+    }
 }
 
 fn rotate_extrude(
