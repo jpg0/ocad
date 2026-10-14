@@ -2,10 +2,13 @@
 
 Status: analysis of 90 `.scad` files (65 excluding `backups/` and `_unsaved-backups/`).
 
-Current: **16 of 65 import, 14 render**, measured by importing and then rendering
+Current: **39 of 65 import, 33 render**, measured by importing and then rendering
 every Model through the OCCT backend. The Shell needs `--backend occt` (or
-View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The two
-`roof-wall-clamshell` Models import but do not render — see Known issues.
+View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The six that import
+but do not render are the two `roof-wall-clamshell` Models (thin-wall boolean),
+the two `iphone-wall-cradle` Models (an empty union of two valid solids,
+unexplained), `magnifica tray.scad` (a boolean result with nine zero-length edges)
+and `magnifica/v2_render_check.scad` (correctly empty — the Model has a bug).
 
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by
@@ -148,7 +151,12 @@ every other 2D feature consumes or produces a planar face.
 | importer: `hull`/`offset`/`rotate_extrude`/`projection`/`resize` | `crates/scad-import` | done |
 | BOSL2 modules | `crates/scad-import/src/bosl2/` | see `bosl2-equivalents.md` |
 | BOSL2 **function** forms | `crates/scad-import/src/bosl2/` | done: `circle`, `ellipse`, `ring`, `round_corners`, `arc` (point paths) and `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove` (4×4 matrices) |
-| boolean robustness | `occt/mod.rs` | fails loudly; thin-wall cut still unsupported (see Known issues) |
+| `offset` (2D) | `occt/offset.rs` | done, both joins (round and sharp); chamfer refused by name |
+| `polyhedron` | `occt/polyhedron.rs` | done |
+| `path_sweep` | `occt/sweep.rs` | done (`Op::Sweep`, `SweepCap::{None, Flat, Rounded}`) |
+| `offset_sweep` | `occt/loft.rs` | done (`Op::Loft`: the tree carries the profile and the per-layer offsets, the backend offsets analytically) |
+| edge selection | `occt/edge_blend.rs` | done (`EdgeBlend { treatments, trimcorners }`); `trimcorners=false` refused |
+| per-axis `scale` | `occt/extrude.rs` | done (`scale: [f64; 2]`) |
 | hull shell topology | `occt/hull.rs` | done: faces share edges and vertices |
 
 Out of reach with the current FFI bindings, and left as loud refusals: `text`
@@ -157,25 +165,26 @@ Out of reach with the current FFI bindings, and left as loud refusals: `text`
 (silhouette needs hidden-line removal), and every Model that pulls in BOSL2 or
 Round-Anything.
 
-### `offset` join semantics (follow-up)
+### `offset` join semantics (done)
 
-`Op::Offset` currently carries only `delta`, which is OpenSCAD's **sharp
-(mitered)** offset. But the corpus mostly writes the positional form
-`offset(1)` / `offset(-1)` / `offset(THICKNESS)`, which OpenSCAD reads as
-`offset(r = …)` — the **round** form. Counts across the corpus:
+`Op::Offset` carries a join kind (`OffsetJoin::{Round, Sharp, Chamfer}`), and the
+importer picks it the way OpenSCAD's `OffsetNode.cc` does: the positional form and
+`r=` are the **round** join, `delta=` the **sharp (mitered)** join, and
+`chamfer=true` — only meaningful with `delta=` — the **chamfer** join. `r` wins
+over `delta` with a warning, `chamfer` is ignored without `delta`, a `chamfer` that
+is not a bool leaves the join sharp, and a bare `offset()` defaults to round r=1.
+The backend maps Round to `GeomAbs_Arc` and Sharp to `GeomAbs_Intersection`, and
+**refuses Chamfer by name**: `BRepOffsetAPI_MakeOffset` has no chamfer join —
+`target/OCCT/include/GeomAbs_JoinType.hxx` declares only `Arc`, `Tangent` and
+`Intersection`.
 
-| form | calls | join |
-|---|---|---|
-| `offset(1)`, `offset(-1)`, `offset(THICKNESS)`, `offset($THICKNESS)` … | ~45 | `r` → round |
-| `offset(delta = …)` | 11 | `delta` → sharp (mitered) |
-| `offset(chamfer = …)` | 0 | chamfer |
-
-So the tree needs a join kind (`Round` / `Sharp` / `Chamfer`) on `Op::Offset`,
-and the backend must pick `GeomAbs_Arc` for round and `GeomAbs_Intersection` for
-sharp. The backend module already takes a join internally; only the `Op` field
-and the importer mapping are missing. The current tests pin the sharp case
-(area 196 on a 10×10 square grown by 2); the round case is
-196 − (4 − π)·2² = 192.53.
+Two corrections to what this section used to claim. The refusal blocked **13**
+Models, not 8. And the analytic round-join area of a 10×10 square grown by 2 is
+`180 + 4π = 192.566371`; the earlier figure of 192.53 is what the OCCT backend
+produces at `deg: 5`, while OpenSCAD's own default sampling (`$fa=12`, `$fs=2` →
+n=7) gives the coarser **191.242570**. `$fn`/`$fa`/`$fs` change only the faceting
+of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
+`$fn=128`.
 
 ## Known issues found while wiring
 
@@ -205,12 +214,54 @@ and the importer mapping are missing. The current tests pin the sharp case
   or writing our own bridge — and note a fuzzy value targets sub-micron
   coincidence, so it is unlikely to be the cure for a genuine 2 mm wall; the
   credible fix is OCCT 7.9+, whose boolean algorithm is substantially more robust.
-- **`offset` join kind.** `Op::Offset` carries only `delta` (sharp/mitered), so
-  the round form `offset(r = …)` — which the corpus mostly writes positionally —
-  is refused. See the follow-up section above; 8 Models.
-- **Inner forward references.** Only file-level definitions are pre-registered, so
-  a module defined inside another module and called above its definition still
-  fails (`magnifica tray+collector*.scad`).
+- **A negative `offset()` of a region with a hole poisons the next boolean.**
+  `rc-battery-cover/rc_battery_cover.scad` fails to render: a negative offset
+  leaves a bogus vertex tolerance (≈ 0.75 × the region's bounding-box diagonal) on
+  the hole's seam vertex — 1e-7 for a positive offset, 106.066 on a 100×100 region.
+  OCCT then treats anything within ~0.75 × the part size as coincident and the
+  boolean collapses to a zero-volume compound. Removing the hole removes the
+  failure, and it is distance-driven: a 20-side region fails at gap 42 and works at
+  43 (2 × 21.2132 = 42.43). The fix belongs in `occt/offset.rs`; the FFI bridges no
+  vertex-tolerance accessor, no `ShapeFix_*` and no `BRepBuilderAPI_Copy`, so
+  `boolean()` can neither detect nor repair it.
+- **A Sharp negative offset of a region with a hole segfaults.** A **Sharp**
+  (mitered) negative offset of a region *with a hole* crashes inside
+  `BRepOffsetAPI_MakeOffset::Perform` — SIGSEGV, exit 139. Positive+Sharp,
+  negative+Round and negative+Sharp-without-a-hole all work, and at `HEAD` this
+  call bailed with "does not implement offset() of a region with holes yet", so the
+  hole support introduced it. No corpus Model reaches it, but the corpus does use
+  Sharp negative offsets, so it is reachable over the wire protocol. The fix is
+  either to refuse Sharp offsets of holed regions or to rework the hole path; a
+  crash is the one outcome that is never acceptable, so the refusal is the safe
+  first move.
+- **A boolean result with repeated vertices stops the mesher.**
+  `magnifica/magnifica tray.scad` fails with `OCCT left a face untriangulated (face
+  51 of the shape)`. Face 51 is a planar 42-vertex single-wire face whose wire
+  repeats 9 vertices — nine zero-length edges — produced by the boolean that made
+  it. It has no slivers and a minimum edge of 0.47, so the polyhedron-level fix
+  cannot reach it: it needs cleanup where the boolean result is produced, or a
+  meshing-level fallback.
+- **An empty union of two valid solids.** Both `iphone-wall-cradle` Models fail
+  with `union of nodes 39 and 42 produced an empty shape with no faces`, although
+  each operand renders correctly on its own. Unexplained.
+- **A statement-level `for` that produces no geometry is an error.** OpenSCAD
+  treats an empty loop as empty geometry and continues; we refuse at `eval.rs:341`
+  and abandon the rest of the enclosing block — and the rest of the file. Twelve
+  Models have a statement-level `for` followed by more code, but none hits the
+  guard today, so it is latent rather than load-bearing.
+- **2D/3D mixing in a boolean.** OpenSCAD warns and drops the child whose
+  dimensionality does not match the operation's. The *first child* sets the
+  dimensionality, and an ignored child behaves as empty geometry — so
+  `intersection(){ cube(10); square(5); }` renders nothing while
+  `union(){ cube(10); square(5); }` renders the cube. We refuse instead. The one
+  Model this blocked was fixed at the source (see below), so no importer change is
+  needed.
+- **OpenSCAD is non-deterministic when `minkowski()` is involved.** BOSL2's
+  `rounding=`/`chamfer=` expand to `minkowski`, and OpenSCAD 2026.03.01 then
+  produces different STLs across runs — `minkowski(){cube([48,18,0.75],
+  center=true); sphere(0.5,$fn=5);}` gives 3 distinct STLs in 8 runs, and no backend
+  or flag fixes it. Compare CSG trees, not STL fingerprints, for any Model using
+  those arguments.
 
 ### Fixed while wiring
 
@@ -227,3 +278,41 @@ and the importer mapping are missing. The current tests pin the sharp case
   field (`p.w`) and a member of a scalar (`(5).x`) still error loudly.
 - **A 2-vector `translate`.** OpenSCAD treats `translate([5,7])` as
   `translate([5,7,0])`; we rejected it. Several Models use it.
+- **Inner forward references.** Definitions are now held per lexical scope rather
+  than file-globally, so a module defined inside another module and called above
+  its definition resolves (`magnifica tray+collector*.scad`), and `children()`
+  restores the definition stack captured at its call site. A genuinely undefined
+  module now reports that it is undefined rather than claiming the importer lacks
+  an equivalent.
+- **Vector and scalar arithmetic.** `+`/`-`/`*`/`/`/`%` and unary minus now follow
+  OpenSCAD's `Value.cc`: `+`/`-` are elementwise between two lists only (a list and
+  a scalar is `undef`), `*` is a dot or matrix product rather than elementwise, `/`
+  is elementwise list÷scalar and scalar÷list but **not** list÷list, mismatched
+  lengths truncate for `+`/`-`, and division by zero is IEEE. One deliberate
+  divergence remains: `undef` in arithmetic stays a loud error, because
+  `cube(undef)` is silently a unit cube here, so propagating it would turn a typo
+  into wrong geometry.
+- **`sign(0)` returned 1.** OpenSCAD's `sign(0)` is 0; Rust's `f64::signum()` is
+  1.0 for `+0.0`. That displaced an offset point by 0.02 mm inside Round-Anything's
+  `polyround.scad`, pushing a near-degenerate `acos` out of domain and surfacing
+  three files away as a refused `cos()`. `sin`/`cos`/`tan` are now exact at exact
+  multiples of 90°, as OpenSCAD's are.
+- **The corpus itself is warning-free except two files.** Ten of the twelve Models
+  that made OpenSCAD warn were fixed at the source, with their rendered output
+  unchanged and the original line recorded in a comment beside it. Two cannot be
+  fixed that way: one whose syntax error means it renders nothing today (so any fix
+  changes the output from nothing to geometry), and one whose warnings mark
+  geometry it is already silently dropping.
+- **A planar face that crosses itself no longer stops the mesher.**
+  `treadmill-clip/treadmill_ipad_clip_new_v2.scad` imported but failed with `OCCT
+  left a face untriangulated`. The cause was *not* the coincident points
+  Round-Anything's zero-radius arc emits — a first diagnosis measured that as a
+  near-miss. It was two 54-gon caps that are **planar but genuinely
+  self-intersecting**, one proper edge crossing each, confirmed with exact rational
+  arithmetic; OCCT meshes the slivers happily once they are split. `polyhedron.rs`
+  now keeps a planar face whole only when it is also **simple**, and
+  fan-triangulates it otherwise, so every face stays in the B-rep and every triangle
+  in the mesh. Worth recording for the next such case: OCCT's refusal threshold for
+  tiny edges is an **absolute** ~1e-5 mm — radius 1e-5 fails and 1.1e-5 passes, and
+  scaling the model 100× behaves identically — so a scale-relative area threshold is
+  not the right companion to the weld, and no faces are dropped for being small.

@@ -118,6 +118,45 @@ addresses sub-micron coincidence, so it is unlikely to be the cure for a genuine
 2 mm wall; OCCT 7.9+, whose boolean algorithm is substantially more robust, is the
 credible route — currently blocked by the `TopoDS` namespace change.
 
+### Same-domain faces and a lost-union guard
+
+OCCT's 2D boolean leaves coplanar faces unmerged: `BRepAlgoAPI_Fuse` of a 10×10
+planar face at (0,0) with a 10×10 at (5,5) returns **3 faces** where it should
+return 1 — right area (175), broken topology. `ShapeUpgrade_UnifySameDomain` **is**
+bridged (`shape_upgrade.rs`) and merges them, but applying it to *every* boolean is
+harmful: it took the thin-wall clamshell cut from 13 s to over 300 s. So it is
+scoped by a predicate — unify only when the result **encloses no volume**
+(`BRepGProp::VolumeProperties(only_closed = true)` sums only closed solids) **and
+every face is a `Geom_Plane`**. A solid result is therefore never touched, and a
+zero-volume *non-planar* result (an open shell) is excluded too. Pinned by a test
+that a 3D cube union keeps the boolean's own 20 vertices / 36 triangles.
+
+A second, independent guard: if both operands enclose a volume, their union must
+too — otherwise the boolean is refused, naming the operation and both nodes. That
+turns a silently wrong zero-volume union, which previously only failed later and by
+luck during meshing, into an accurate refusal at the boolean.
+
+### What is still not fixed
+
+- **A negative offset of a region with a hole poisons the next boolean** — a bogus
+  vertex tolerance on the hole's seam vertex, ~0.75 × the part's bounding-box
+  diagonal. The fix belongs in `offset.rs`; `boolean()` can neither detect nor
+  repair it, because the FFI bridges no vertex-tolerance accessor and no
+  `ShapeFix_*`. See `openscad-corpus.md` for the measurements.
+- **Degenerate slivers stop the mesher.** `BRepMesh_IncrementalMesh` refuses a face
+  it cannot triangulate on a B-rep that is geometrically right but carries ~2.1e-6
+  mm² sliver faces and 4-gons deviating up to 9 % from planarity. Real OpenSCAD
+  emits the same coincident points and tolerates it.
+- **An empty union of two valid solids** (`iphone-wall-cradle`, both files): each
+  operand meshes correctly alone, but their union returns no faces. Unexplained.
+- **The thin-wall cut** (`roof-wall-clamshell`), as described above.
+
+### A crash that was fixed
+
+`Shape()` on a not-done maker throws `StdFail_NotDone`, which **aborted the
+process** (`libc++abi: terminating…`, exit 134). `IsDone()` is now checked first,
+so an OCCT refusal is an error rather than a hard abort.
+
 ## Known gaps (deliberate, for the next pass)
 
 1. **No validity reporting beyond emptiness.** `degradations` / `why_not_brep` are

@@ -143,18 +143,47 @@ modules now reject BOSL2-only arguments by name (`anchor`, `spin`, `orient`,
 
 `attach`, `position` and `align` are refused: every corpus use positions a child
 against an enclosing parent, which BOSL2 resolves from `$parent` state the
-importer does not track, and inventing a parent would be worse than failing.
-Also refused, rather than approximated: `cuboid(edges=…)` and the other
-edge-subset selectors, the chamfer/rounding variants on `cyl`/`tube`, `os_circle`
-and `offset_stroke`, the `points=`/`corner=` forms of the path functions,
-`polygon(paths=)`,
-`grid_copies(stagger=…/inside=…)`, and `round_corners` given children (BOSL2's
-module there is `no_module()` and renders nothing).
+importer does not track, and inventing a parent would be worse than failing. Seven
+Models are blocked on this — the largest remaining bucket, and it *grew* as other
+blockers cleared.
 
-Still to do: `path_sweep`/`offset_sweep` (one more Kernel op), the edge-subset
-selectors, and everything in "Out of reach" above. Two function forms are refused
-by name rather than approximated: `sphere()`, which returns a VNF the tree cannot
-carry, and `ring()` with no `angle`, which returns a region of two paths.
+Refused rather than approximated, with the reason:
+
+- `sphere()` as a **function** (it returns a VNF) and `ring()` with no `angle` (a
+  region of two paths) — the tree carries neither;
+- the `edge_mask` family, including `rounding_edge_mask` (a VNF mesh) and
+  `chamfer_edge_mask`: they need `$parent_geom`, `$edge_length` and tag state the
+  importer does not track;
+- `diff()`, which is BOSL2's tag-aware `difference()`. A `$tag` binding inside a
+  *called module body* changes the answer — measured 999 mm³ against 1000 for the
+  plain union — so lowering it to `union(children)` would be silently wrong;
+- `cuboid(…, trimcorners=false)`. OCCT always builds a corner patch where blends
+  meet, so the untrimmed solid cannot be produced, and emitting the trimmed one
+  silently would be wrong (measured 946.634365 untrimmed against 945.637671
+  trimmed, and 911.655741 against 907.668964 with every edge treated);
+- a fillet and a chamfer meeting at the same corner, which OCCT returns `NotDone`
+  for in either order;
+- `offset_sweep`'s chamfer and `top_hole`/`bot_hole` forms, `path_sweep`'s
+  `twist`/`scale`/`normal`/`method`, `offset()`'s `chamfer`, `return_faces` and
+  `same_length`, the `points=`/`corner=` forms of the path functions,
+  `polygon(paths=)`, and `round_corners` given children (BOSL2's module there is
+  `no_module()` and renders nothing).
+
+### Landed since
+
+`cuboid(edges=…, except=…)` lowers to a tree op carrying BOSL2's canonical 3×4 edge
+array (`EdgeBlend { treatments, trimcorners }`); `grid_copies` honours
+`stagger`/`inside`/`nonzero`/`axes`; `rect` honours `rounding`/`chamfer` per
+corner; `cyl` and `tube` lower their rounded and chamfered ends to a solid of
+revolution; `path_sweep` and `offset_sweep` are implemented on two new Kernel ops
+(`Op::Sweep`, `Op::Loft`); and `offset()` and `os_circle` exist as functions, with
+`offset()` matching BOSL2's point list to ≤1e-12.
+
+`offset_sweep` is worth its own note: the tree carries the profile and BOSL2's
+per-layer `[delta, z]` list, and the **backend** offsets each layer analytically,
+so no tessellation enters the tree (CONTEXT.md requires that). A plain prism is not
+a substitute — measured 391.752 against 400 for one corpus call and 719.695 against
+753.255 for another — so it is implemented properly or refused, never approximated.
 
 ## Update: the include, children, and shear
 
