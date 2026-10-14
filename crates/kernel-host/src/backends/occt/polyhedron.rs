@@ -291,9 +291,10 @@ fn build(points: &[[f64; 3]], faces: &[Vec<u32>]) -> Result<Shape> {
     let mut shell_shape = ffi::topo_ds::TopoDS_Shell_as_shape(shell);
 
     let mut edges: HashMap<(u32, u32), cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>> = HashMap::new();
+    let mut vertices: HashMap<u32, cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex>> = HashMap::new();
     for (index, face) in faces.iter().enumerate() {
         for piece in face_pieces(points, face) {
-            let shape = piece_face(points, &piece, index, &mut edges)?;
+            let shape = piece_face(points, &piece, index, &mut edges, &mut vertices)?;
             topods.Add(shell_shape.pin_mut(), &shape);
         }
     }
@@ -464,13 +465,15 @@ fn piece_face(
     piece: &[u32],
     index: usize,
     edges: &mut HashMap<(u32, u32), cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>>,
+    vertices: &mut HashMap<u32, cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex>>,
 ) -> Result<Shape> {
+    let piece = forward_piece(piece);
     let mut wire = ffi::b_rep_builder_api::BRepBuilderAPI_MakeWire_new();
     for i in 0..piece.len() {
         let from = piece[i];
         let to = piece[(i + 1) % piece.len()];
         wire.pin_mut()
-            .add_edge(shared_edge(points, from, to, edges)?);
+            .add_edge(shared_edge(points, from, to, edges, vertices)?);
     }
     if !wire.IsDone() {
         bail!("OCCT could not build a wire for polyhedron face {index}");
@@ -483,30 +486,57 @@ fn piece_face(
     Ok(clone_shape(face.pin_mut().Shape()))
 }
 
+fn forward_piece(piece: &[u32]) -> Vec<u32> {
+    let start = (0..piece.len()).find(|i| piece[*i] < piece[(*i + 1) % piece.len()]);
+    match start {
+        Some(start) => piece
+            .iter()
+            .cycle()
+            .skip(start)
+            .take(piece.len())
+            .copied()
+            .collect(),
+        None => piece.to_vec(),
+    }
+}
+
 fn shared_edge<'a>(
     points: &[[f64; 3]],
     from: u32,
     to: u32,
     edges: &'a mut HashMap<(u32, u32), cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>>,
+    vertices: &mut HashMap<u32, cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex>>,
 ) -> Result<&'a ffi::topo_ds::TopoDS_Edge> {
-    if let std::collections::hash_map::Entry::Vacant(slot) = edges.entry((from, to)) {
-        let start = ffi::gp::new_point(
-            points[from as usize][0],
-            points[from as usize][1],
-            points[from as usize][2],
-        );
-        let end = ffi::gp::new_point(
-            points[to as usize][0],
-            points[to as usize][1],
-            points[to as usize][2],
-        );
-        let mut edge = ffi::b_rep_builder_api::BRepBuilderAPI_MakeEdge_gp_Pnt_gp_Pnt(&start, &end);
+    let key = (from.min(to), from.max(to));
+    if let std::collections::hash_map::Entry::Vacant(slot) = edges.entry(key) {
+        let start = shared_vertex(points, key.0, vertices);
+        let end = shared_vertex(points, key.1, vertices);
+        let mut edge = ffi::b_rep_builder_api::BRepBuilderAPI_MakeEdge_vertex_vertex(&start, &end);
         if !edge.IsDone() {
             bail!("OCCT could not build the polyhedron edge between points {from} and {to}");
         }
         slot.insert(ffi::topo_ds::TopoDS_Edge_to_owned(edge.pin_mut().Edge()));
     }
-    Ok(&edges[&(from, to)])
+    Ok(&edges[&key])
+}
+
+fn shared_vertex(
+    points: &[[f64; 3]],
+    index: u32,
+    vertices: &mut HashMap<u32, cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex>>,
+) -> cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex> {
+    if let std::collections::hash_map::Entry::Vacant(slot) = vertices.entry(index) {
+        let at = ffi::gp::new_point(
+            points[index as usize][0],
+            points[index as usize][1],
+            points[index as usize][2],
+        );
+        let mut vertex = ffi::b_rep_builder_api::BRepBuilderAPI_MakeVertex_gp_Pnt(&at);
+        slot.insert(ffi::topo_ds::TopoDS_Vertex_to_owned(
+            vertex.pin_mut().Vertex(),
+        ));
+    }
+    ffi::topo_ds::TopoDS_Vertex_to_owned(&vertices[&index])
 }
 
 fn verify(
@@ -551,4 +581,61 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
+}
+
+#[cfg(test)]
+mod topology_tests {
+    use super::*;
+    use crate::backends::occt::{open_edges, shape_count};
+
+    fn prism() -> (Vec<[f64; 3]>, Vec<Vec<u32>>) {
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [0.0, 4.0, 0.0],
+            [0.0, 0.0, 4.0],
+            [4.0, 0.0, 4.0],
+            [4.0, 4.0, 4.0],
+            [0.0, 4.0, 4.0],
+        ];
+        let faces = vec![
+            vec![3, 2, 1, 0],
+            vec![4, 5, 6, 7],
+            vec![0, 1, 5, 4],
+            vec![1, 2, 6, 5],
+            vec![2, 3, 7, 6],
+            vec![3, 0, 4, 7],
+        ];
+        (points, faces)
+    }
+
+    fn closed_volume(shape: &ffi::topo_ds::TopoDS_Shape) -> f64 {
+        let mut props = ffi::g_prop::GProps_new();
+        ffi::b_rep_g_prop::BRepGProp::VolumeProperties(shape, props.pin_mut(), true, false, false);
+        props.Mass()
+    }
+
+    #[test]
+    fn the_polyhedron_of_a_prism_is_a_connected_shell() {
+        let (points, faces) = prism();
+        let solid = polyhedron(&points, &faces).expect("the polyhedron of a 4-gon prism");
+        let (open, edges) = open_edges(&solid);
+        let face_count = shape_count(&solid, ffi::top_abs::TopAbs_ShapeEnum::TopAbs_FACE);
+        let vertices = shape_count(&solid, ffi::top_abs::TopAbs_ShapeEnum::TopAbs_VERTEX);
+
+        assert_eq!(
+            (face_count, edges, vertices, open),
+            (6, 12, 8, 0),
+            "a 4-gon prism is six quads over twelve edges and eight corners, with every edge shared \
+             by exactly two faces. Anything else is a face soup, and a soup poisons every boolean \
+             downstream."
+        );
+        let volume = closed_volume(&solid);
+        assert!(
+            (volume - 64.0).abs() < 1e-9,
+            "the prism's shell encloses {volume}, not the 64 of a 4x4x4 prism; a shell whose faces \
+             share no edges bounds nothing, and OCCT reports 0 for it"
+        );
+    }
 }

@@ -248,28 +248,36 @@ fn a_boolean_that_leaves_nothing_is_refused_loudly() {
 }
 
 #[test]
-#[ignore = "OCCT 7.8 needs minutes to give up on the clamshell cut; run with --ignored to confirm the refusal"]
-fn the_clamshell_cut_is_refused_rather_than_silently_empty() {
+fn the_clamshell_cut_removes_the_part_of_the_inner_hull_it_contains() {
     let mut nodes = clamshell_nodes();
     nodes.insert(100, Op::Difference { left: 5, right: 13 });
+    nodes.insert(101, Op::Intersection { left: 5, right: 13 });
     let started = Instant::now();
-    let result = kernel_host::realize_with(
-        Backend::Occt,
-        &Tree { nodes, root: 100 },
-        Tessellation { deg: 5.0 },
-    );
+    let outer = realize(&Tree {
+        nodes: nodes.clone(),
+        root: 5,
+    });
+    let common = realize(&Tree {
+        nodes: nodes.clone(),
+        root: 101,
+    });
+    let cut = realize(&Tree { nodes, root: 100 });
     let elapsed = started.elapsed();
 
-    let message = result
-        .expect_err("the clamshell cut must not come back as an analytic evaluation")
-        .to_string();
+    assert!(!cut.mesh.triangles.is_empty(), "the clamshell cut is empty");
+    assert!(is_closed(&cut.mesh), "the clamshell cut is not closed");
+    let outer_volume = signed_volume(&outer.mesh);
+    let common_volume = signed_volume(&common.mesh);
+    let got = signed_volume(&cut.mesh);
+    let expected = outer_volume - common_volume;
     assert!(
-        message.contains("difference of nodes 5 and 13"),
-        "the refusal does not locate the operation: {message}"
+        (got - expected).abs() / expected < 0.001,
+        "the clamshell cut encloses {got}, not the {expected} of the {outer_volume} outer hull \
+         minus the {common_volume} of the inner shape that lies inside it"
     );
     assert!(
-        elapsed < Duration::from_secs(600),
-        "the refusal took {elapsed:?}"
+        elapsed < BUDGET,
+        "the clamshell cut took {elapsed:?}, over the {BUDGET:?} budget"
     );
 }
 
@@ -682,4 +690,214 @@ fn the_anchored_spout_bevel_cut_matches_openscad() {
          magnifica drip tray v2's spout() with the bevel cuboid anchored at BOTTOM"
     );
     assert_eq!(evaluation.fidelity.as_str(), "analytic");
+}
+
+fn plate_with_a_polyhedron_standing_on_it(bottom: f64) -> Tree {
+    Tree {
+        nodes: BTreeMap::from([
+            (
+                1,
+                Op::Cube {
+                    size: [10.0, 10.0, 2.0],
+                },
+            ),
+            (
+                2,
+                Op::Polyhedron {
+                    points: vec![
+                        [8.0, 5.0, bottom],
+                        [5.0, 8.0, bottom],
+                        [2.0, 5.0, bottom],
+                        [5.0, 2.0, bottom],
+                        [8.0, 5.0, 4.0],
+                        [5.0, 8.0, 4.0],
+                        [2.0, 5.0, 4.0],
+                        [5.0, 2.0, 4.0],
+                    ],
+                    faces: vec![
+                        vec![3, 2, 1, 0],
+                        vec![4, 5, 6, 7],
+                        vec![0, 1, 5, 4],
+                        vec![1, 2, 6, 5],
+                        vec![2, 3, 7, 6],
+                        vec![3, 0, 4, 7],
+                    ],
+                },
+            ),
+            (3, Op::Union { left: 1, right: 2 }),
+        ]),
+        root: 3,
+    }
+}
+
+#[test]
+fn a_union_of_a_coplanar_polyhedron_keeps_its_volume() {
+    let mesh = realize(&plate_with_a_polyhedron_standing_on_it(2.0)).mesh;
+
+    assert!(is_closed(&mesh), "the coplanar union is not closed");
+    let expected = 236.0;
+    let got = signed_volume(&mesh);
+    assert!(
+        (got - expected).abs() / expected < 1e-9,
+        "the union of a 10x10x2 plate and an 18-area polyhedron standing exactly on its top face \
+         is {got}, not the {expected} of 200 plus the polyhedron's 36; a polyhedron whose faces \
+         share edges fuses through an exactly-touching contact like any other solid, so sinking it \
+         half a millimetre into the plate is no longer needed"
+    );
+}
+
+#[test]
+fn the_same_union_keeps_its_volume_when_the_polyhedron_is_embedded() {
+    let mesh = realize(&plate_with_a_polyhedron_standing_on_it(1.5)).mesh;
+
+    assert!(is_closed(&mesh), "the embedded union is not closed");
+    let expected = 236.0;
+    let got = signed_volume(&mesh);
+    assert!(
+        (got - expected).abs() / expected < 1e-9,
+        "the embedded union is {got}, not the {expected} of a 10x10x2 plate with an 18-area \
+         polyhedron standing 2 deep on it; sinking the polyhedron half a millimetre into the \
+         plate fuses the same two shapes correctly, so what the coplanar case hits is the \
+         exactly-touching contact with a polyhedron, not the union itself"
+    );
+}
+
+#[test]
+fn a_coplanar_contact_between_two_proper_solids_still_fuses() {
+    let nodes = BTreeMap::from([
+        (
+            1,
+            Op::Cube {
+                size: [10.0, 10.0, 2.0],
+            },
+        ),
+        (
+            2,
+            Op::Cube {
+                size: [2.0, 2.0, 2.0],
+            },
+        ),
+        (
+            3,
+            Op::Translate {
+                child: 2,
+                offset: [4.0, 4.0, 2.0],
+            },
+        ),
+        (4, Op::Union { left: 1, right: 3 }),
+    ]);
+    let mesh = realize(&Tree { nodes, root: 4 }).mesh;
+
+    assert!(is_closed(&mesh), "the standing cube's union is not closed");
+    let expected = 208.0;
+    let got = signed_volume(&mesh);
+    assert!(
+        (got - expected).abs() / expected < 1e-9,
+        "the union of a plate and a cube resting exactly on its top face is {got}, not the \
+         {expected} of 200 plus the cube's 8; two proper solids at an exactly-touching contact \
+         fuse fine, which is why the coplanar Polyhedron above is the suspect and not the contact"
+    );
+}
+
+fn a_hull_standing_on_a_plate() -> BTreeMap<NodeId, Op> {
+    BTreeMap::from([
+        (
+            1,
+            Op::Cube {
+                size: [20.0, 20.0, 2.0],
+            },
+        ),
+        (
+            2,
+            Op::Cube {
+                size: [6.0, 6.0, 4.0],
+            },
+        ),
+        (
+            3,
+            Op::Translate {
+                child: 2,
+                offset: [0.0, 0.0, 6.0],
+            },
+        ),
+        (4, Op::Union { left: 2, right: 3 }),
+        (5, Op::Hull { child: 4 }),
+        (
+            6,
+            Op::Translate {
+                child: 5,
+                offset: [7.0, 7.0, 1.5],
+            },
+        ),
+        (7, Op::Union { left: 1, right: 6 }),
+        (
+            8,
+            Op::Cube {
+                size: [4.0, 4.0, 2.0],
+            },
+        ),
+        (
+            9,
+            Op::Translate {
+                child: 8,
+                offset: [2.0, 2.0, -2.0],
+            },
+        ),
+    ])
+}
+
+#[test]
+fn a_union_of_a_hull_on_a_plate_keeps_both_volumes() {
+    let nodes = a_hull_standing_on_a_plate();
+
+    let plate_and_hull = realize(&Tree {
+        nodes: nodes.clone(),
+        root: 7,
+    })
+    .mesh;
+    assert!(
+        !plate_and_hull.triangles.is_empty() && is_closed(&plate_and_hull),
+        "node 7 is a closed mesh on its own"
+    );
+    let expected = 1142.0;
+    let got = signed_volume(&plate_and_hull);
+    assert!(
+        (got - expected).abs() / expected < 1e-9,
+        "node 7 encloses {got}, not the {expected} of an 800 plate and a 360 hull overlapping in \
+         a 6x6x0.5 block"
+    );
+
+    let clip = realize(&Tree {
+        nodes: nodes.clone(),
+        root: 9,
+    })
+    .mesh;
+    assert!(
+        !clip.triangles.is_empty() && is_closed(&clip),
+        "node 9 is a closed mesh on its own"
+    );
+    assert!(
+        (signed_volume(&clip) - 32.0).abs() < 1e-9,
+        "node 9 encloses {}, not the 32 of a 4x4x2 clip",
+        signed_volume(&clip)
+    );
+
+    let mut nodes = nodes;
+    nodes.insert(10, Op::Union { left: 7, right: 9 });
+    let mesh = realize(&Tree { nodes, root: 10 }).mesh;
+
+    assert!(
+        !mesh.triangles.is_empty(),
+        "the union of the plate-and-hull with the clip is empty"
+    );
+    assert!(is_closed(&mesh), "the union is not closed");
+    let expected = 1142.0 + 32.0;
+    let got = signed_volume(&mesh);
+    assert!(
+        (got - expected).abs() / expected < 1e-9,
+        "the union of a closed 1142 plate-and-hull and a 32 clip resting exactly on the plate's \
+         underside is {got}, not {expected}; the clip touches the plate's bottom face without \
+         overlapping it, and the hull's faces now share edges, so the fuse of two solids that each \
+         bound a volume keeps both"
+    );
 }

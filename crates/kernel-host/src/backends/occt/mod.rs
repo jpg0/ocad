@@ -214,6 +214,7 @@ fn boolean(
         bail!("OCCT {name} of nodes {left} and {right} produced an empty shape with no faces");
     }
     refuse_a_lost_union(op, &a, &b, &shape, name, left, right)?;
+    refuse_a_fused_union_that_dropped_an_operand(op, &a, &b, &shape, name, left, right)?;
     Ok(unify_coplanar_result(shape))
 }
 
@@ -238,6 +239,84 @@ fn refuse_a_lost_union(
          faces that bounds nothing, so it is refused rather than meshed into a wrong region.",
         faces = face_count(shape)
     );
+}
+
+fn refuse_a_fused_union_that_dropped_an_operand(
+    op: Bool,
+    a: &ffi::topo_ds::TopoDS_Shape,
+    b: &ffi::topo_ds::TopoDS_Shape,
+    shape: &ffi::topo_ds::TopoDS_Shape,
+    name: &str,
+    left: NodeId,
+    right: NodeId,
+) -> Result<()> {
+    if !matches!(op, Bool::Union) || !has_volume(shape) {
+        return Ok(());
+    }
+    let (open, edges) = open_edges(shape);
+    if open == 0 {
+        return Ok(());
+    }
+    let mut common =
+        ffi::b_rep_algo_api::BRepAlgoAPI_Common_new(&deep_copied_shape(a), &deep_copied_shape(b));
+    if !common.IsDone() {
+        return Ok(());
+    }
+    let common = clone_shape(common.pin_mut().Shape());
+    let fused = enclosed_volume(shape);
+    let shared = enclosed_volume(&common);
+    let operands = enclosed_volume(a) + enclosed_volume(b);
+    let dropped = operands - fused - shared;
+    if dropped.abs() <= UNION_VOLUME_TOLERANCE * operands.abs().max(1.0) {
+        return Ok(());
+    }
+    bail!(
+        "OCCT {name} of nodes {left} and {right} dropped an operand: the result encloses {fused} \
+         and the operands share {shared}, but the operands enclose {operands}, so {dropped} went \
+         missing. The result is not a closed shell either - {open} of its {edges} edges are not \
+         shared by exactly two faces - so it is refused rather than meshed into a solid with a \
+         hole in it."
+    );
+}
+
+const UNION_VOLUME_TOLERANCE: f64 = 1e-4;
+
+fn deep_copied_shape(shape: &ffi::topo_ds::TopoDS_Shape) -> Shape {
+    apply_transform(shape, &ffi::gp::new_transform())
+}
+
+fn enclosed_volume(shape: &ffi::topo_ds::TopoDS_Shape) -> f64 {
+    let mut props = ffi::g_prop::GProps_new();
+    ffi::b_rep_g_prop::BRepGProp::VolumeProperties(shape, props.pin_mut(), false, false, false);
+    props.Mass()
+}
+
+#[cfg(test)]
+pub(crate) fn shape_count(
+    shape: &ffi::topo_ds::TopoDS_Shape,
+    kind: ffi::top_abs::TopAbs_ShapeEnum,
+) -> usize {
+    let mut map = ffi::top_tools::new_indexed_map_of_shape();
+    ffi::top_exp::TopExp::MapShapes(shape, kind, map.pin_mut());
+    map.Extent() as usize
+}
+
+pub(crate) fn open_edges(shape: &ffi::topo_ds::TopoDS_Shape) -> (usize, usize) {
+    let mut map = ffi::top_tools::new_indexed_data_map_of_shape_list_of_shape();
+    ffi::top_exp::TopExp::MapShapesAndUniqueAncestors(
+        shape,
+        ffi::top_abs::TopAbs_ShapeEnum::TopAbs_EDGE,
+        ffi::top_abs::TopAbs_ShapeEnum::TopAbs_FACE,
+        map.pin_mut(),
+        false,
+    );
+    let mut open = 0usize;
+    for index in 1..=map.Extent() {
+        if map.FindFromIndex(index).Size() != 2 {
+            open += 1;
+        }
+    }
+    (open, map.Extent() as usize)
 }
 
 fn unify_coplanar_result(shape: Shape) -> Shape {

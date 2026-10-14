@@ -277,8 +277,9 @@ fn build_solid(points: &[[f64; 3]], triangles: &[[usize; 3]]) -> Result<Shape> {
     let mut shell_shape = ffi::topo_ds::TopoDS_Shell_as_shape(shell);
     let mut edges: HashMap<(usize, usize), cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>> =
         HashMap::new();
+    let mut vertices: HashMap<usize, cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex>> = HashMap::new();
     for triangle in triangles {
-        let face = triangle_face(points, *triangle, &mut edges)?;
+        let face = triangle_face(points, *triangle, &mut edges, &mut vertices)?;
         topods.Add(shell_shape.pin_mut(), &face);
     }
     let mut solid = ffi::b_rep_builder_api::BRepBuilderAPI_MakeSolid_new(
@@ -294,11 +295,12 @@ fn triangle_face(
     points: &[[f64; 3]],
     triangle: [usize; 3],
     edges: &mut HashMap<(usize, usize), cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>>,
+    vertices: &mut HashMap<usize, cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex>>,
 ) -> Result<Shape> {
     let mut wire = ffi::b_rep_builder_api::BRepBuilderAPI_MakeWire_new();
     for (from, to) in triangle_edges(triangle) {
         wire.pin_mut()
-            .add_edge(shared_edge(points, from, to, edges)?);
+            .add_edge(shared_edge(points, from, to, edges, vertices)?);
     }
     if !wire.IsDone() {
         bail!("OCCT could not build a hull triangle wire");
@@ -316,18 +318,34 @@ fn shared_edge<'a>(
     from: usize,
     to: usize,
     edges: &'a mut HashMap<(usize, usize), cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>>,
+    vertices: &mut HashMap<usize, cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex>>,
 ) -> Result<&'a ffi::topo_ds::TopoDS_Edge> {
     let key = (from.min(to), from.max(to));
     if let std::collections::hash_map::Entry::Vacant(slot) = edges.entry(key) {
-        let start = point(points[key.0]);
-        let end = point(points[key.1]);
-        let mut edge = ffi::b_rep_builder_api::BRepBuilderAPI_MakeEdge_gp_Pnt_gp_Pnt(&start, &end);
+        let start = shared_vertex(points, key.0, vertices);
+        let end = shared_vertex(points, key.1, vertices);
+        let mut edge = ffi::b_rep_builder_api::BRepBuilderAPI_MakeEdge_vertex_vertex(&start, &end);
         if !edge.IsDone() {
             bail!("OCCT could not build a hull triangle edge");
         }
         slot.insert(ffi::topo_ds::TopoDS_Edge_to_owned(edge.pin_mut().Edge()));
     }
     Ok(&edges[&key])
+}
+
+fn shared_vertex(
+    points: &[[f64; 3]],
+    index: usize,
+    vertices: &mut HashMap<usize, cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex>>,
+) -> cxx::UniquePtr<ffi::topo_ds::TopoDS_Vertex> {
+    if let std::collections::hash_map::Entry::Vacant(slot) = vertices.entry(index) {
+        let at = point(points[index]);
+        let mut vertex = ffi::b_rep_builder_api::BRepBuilderAPI_MakeVertex_gp_Pnt(&at);
+        slot.insert(ffi::topo_ds::TopoDS_Vertex_to_owned(
+            vertex.pin_mut().Vertex(),
+        ));
+    }
+    ffi::topo_ds::TopoDS_Vertex_to_owned(&vertices[&index])
 }
 
 fn point(at: [f64; 3]) -> cxx::UniquePtr<ffi::gp::gp_Pnt> {
@@ -378,4 +396,44 @@ fn norm(a: [f64; 3]) -> f64 {
 
 fn d2(a: [f64; 3], b: [f64; 3]) -> f64 {
     dot(sub(a, b), sub(a, b))
+}
+
+#[cfg(test)]
+mod topology_tests {
+    use super::*;
+    use crate::backends::occt::{open_edges, shape_count};
+
+    fn cube(size: f64) -> Shape {
+        let corner = ffi::gp::new_point(0.0, 0.0, 0.0);
+        let mut maker = ffi::b_rep_prim_api::BRepPrimAPI_MakeBox_new(&corner, size, size, size);
+        clone_shape(maker.pin_mut().Shape())
+    }
+
+    fn closed_volume(shape: &ffi::topo_ds::TopoDS_Shape) -> f64 {
+        let mut props = ffi::g_prop::GProps_new();
+        ffi::b_rep_g_prop::BRepGProp::VolumeProperties(shape, props.pin_mut(), true, false, false);
+        props.Mass()
+    }
+
+    #[test]
+    fn the_hull_of_a_cube_is_a_connected_shell() {
+        let solid = hull(&cube(4.0)).expect("the hull of a cube");
+        let (open, edges) = open_edges(&solid);
+        let faces = shape_count(&solid, ffi::top_abs::TopAbs_ShapeEnum::TopAbs_FACE);
+        let vertices = shape_count(&solid, ffi::top_abs::TopAbs_ShapeEnum::TopAbs_VERTEX);
+
+        assert_eq!(
+            (faces, edges, vertices, open),
+            (12, 18, 8, 0),
+            "the hull of a 4x4x4 cube is a triangulation of its six square faces: twelve triangles \
+             over eighteen edges and eight corners, with every edge shared by exactly two faces. \
+             Anything else is a face soup, and a soup poisons every boolean downstream."
+        );
+        let volume = closed_volume(&solid);
+        assert!(
+            (volume - 64.0).abs() < 1e-9,
+            "the hull's shell encloses {volume}, not the 64 of a 4x4x4 cube; a shell whose faces \
+             share no edges bounds nothing, and OCCT reports 0 for it"
+        );
+    }
 }
