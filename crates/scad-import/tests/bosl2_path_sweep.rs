@@ -256,6 +256,66 @@ fn texture_is_refused_by_name() {
     );
 }
 
+const V2_PATHS: &str = r#"
+function s_offset(t, off) = off * (1 - cos(180 * t)) / 2;
+curve_steps = 24;
+smooth_len = 110;
+offset_distance = 10;
+overlap = 0.05;
+mid_path = [
+    for (i = [0:curve_steps])
+        let(t = i / curve_steps, x = s_offset(t, offset_distance),
+            z = (-smooth_len/2 - overlap) + t * (smooth_len + 2 * overlap))
+        [x, 0, z]
+];
+bore_path = [
+    [0, 0, -(smooth_len/2 + 22)],
+    [0, 0, -smooth_len/2],
+    for (i = [1:curve_steps-1])
+        let(t = i / curve_steps, x = s_offset(t, offset_distance), z = -smooth_len/2 + t * smooth_len)
+        [x, 0, z],
+    [offset_distance, 0, smooth_len/2],
+    [offset_distance, 0, (smooth_len/2 + 22)]
+];
+"#;
+
+#[test]
+fn the_corpus_shape_argument_is_bosl2s_circle_function_path() {
+    let (profile, spine, closed, caps) = sweep(&format!(
+        "$fn=64;\n{V2_PATHS}\npath_sweep(circle(d=62), mid_path, caps=true);"
+    ));
+    assert_eq!(
+        profile.len(),
+        64,
+        "`circle(d=62)` in an argument is BOSL2's circle() function, which returns a 64-point path \
+         at $fn=64, not the circle() module"
+    );
+    assert!((profile[0][0] - 31.0).abs() < 1e-12 && profile[0][1].abs() < 1e-12);
+    assert_eq!(spine.len(), 25, "the S-curve path has 25 points");
+    assert_eq!(spine[0], [0.0, 0.0, -55.05]);
+    assert_eq!(spine[24], [10.0, 0.0, 55.05]);
+    assert!(!closed);
+    assert_eq!(caps, SweepCap::Flat);
+}
+
+#[test]
+fn the_corpus_bore_call_lowers_to_a_sweep() {
+    let (profile, spine, _, caps) = sweep(&format!(
+        "$fn=64;\n{V2_PATHS}\npath_sweep(circle(d=55), bore_path, caps=true);"
+    ));
+    assert_eq!(profile.len(), 64);
+    assert!((profile[0][0] - 27.5).abs() < 1e-12);
+    assert_eq!(spine.len(), 27, "the bore path has 27 points");
+    assert_eq!(spine[0], [0.0, 0.0, -77.0]);
+    assert_eq!(spine[26], [10.0, 0.0, 77.0]);
+    assert_eq!(caps, SweepCap::Flat);
+}
+
+#[test]
+fn a_square_argument_is_refused_as_a_function_the_importer_lacks() {
+    refused("path_sweep(square(10), [[0,0,0],[0,0,10]]);", "square");
+}
+
 #[test]
 fn the_whole_corpus_model_lowers_with_both_cap_kinds() {
     let source = std::fs::read_to_string(

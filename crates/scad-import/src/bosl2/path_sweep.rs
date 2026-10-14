@@ -122,14 +122,16 @@ uniform, relaxed, caps, style, convexity, anchor, cp, spin, orient, atype, profi
     if let Some(v) = given(args, "method", 2) {
         match v.as_str() {
             Some("incremental") => {}
-            other => return Err(Diag::eval(
-                pos,
-                format!(
+            other => {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
                     "{ctx}: `method` must be \"incremental\" (BOSL2's default), got {}; the other \
 methods frame the profile differently and the importer does not build them",
                     other.unwrap_or(v.type_name())
                 ),
-            )),
+                ))
+            }
         }
     }
     if let Some(v) = given(args, "style", 15) {
@@ -150,40 +152,46 @@ styles re-triangulate the swept surface, which the Geometry tree does not carry"
     if let Some(v) = given(args, "anchor", 17) {
         match v.as_str() {
             Some("origin") => {}
-            other => return Err(Diag::eval(
-                pos,
-                format!(
+            other => {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
                     "{ctx}: `anchor` must be \"origin\" (BOSL2's default), got {}; another anchor \
 moves the finished sweep, so wrap it in `translate()` instead",
                     other.unwrap_or(v.type_name())
                 ),
-            )),
+                ))
+            }
         }
     }
     if let Some(v) = given(args, "cp", 18) {
         match v.as_str() {
             Some("centroid") => {}
-            other => return Err(Diag::eval(
-                pos,
-                format!(
+            other => {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
                     "{ctx}: `cp` must be \"centroid\" (BOSL2's default), got {}; another centre \
 point only moves an anchor, so wrap the sweep in `translate()` instead",
                     other.unwrap_or(v.type_name())
                 ),
-            )),
+                ))
+            }
         }
     }
     if let Some(v) = given(args, "atype", 21) {
         match v.as_str() {
             Some("hull") => {}
-            other => return Err(Diag::eval(
-                pos,
-                format!(
+            other => {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
                     "{ctx}: `atype` must be \"hull\" (BOSL2's default), got {}; it only sizes the \
 attachment bounds of the finished sweep, which the importer does not track",
                     other.unwrap_or(v.type_name())
                 ),
-            )),
+                ))
+            }
         }
     }
     if let Some(v) = given(args, "orient", 20) {
