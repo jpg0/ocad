@@ -471,3 +471,28 @@ fn a_negative_offset_of_a_region_with_a_hole_leaves_the_hole_seam_vertex_sharp()
          it treat them as coincident, collapsing the union to a shell that bounds nothing"
     );
 }
+
+#[test]
+fn a_sharp_inward_offset_of_a_region_with_a_hole_is_refused_rather_than_crashing() {
+    let tree = offset_with_hole(-0.2, OffsetJoin::Sharp);
+    match kernel_host::realize_with(Backend::Occt, &tree, Tessellation { deg: 5.0 }) {
+        Err(error) => assert!(
+            format!("{error}").contains("sharp (mitered) inward offset of a region with a hole"),
+            "the refusal has to name the construct, but said: {error}"
+        ),
+        Ok(_) => panic!(
+            "OCCT segfaults inside BRepOffsetAPI_MakeOffset::Perform on a sharp inward offset of a \
+             region with a hole, so this has to be refused before the call"
+        ),
+    }
+}
+
+#[test]
+fn a_round_inward_offset_of_a_region_with_a_hole_is_still_worked_out() {
+    let evaluation = realize(&offset_with_hole(-0.2, OffsetJoin::Round));
+    assert!(
+        !evaluation.mesh.triangles.is_empty(),
+        "the round join is the one OCCT handles for an inward offset of a region with a hole, so \
+         it must keep working"
+    );
+}

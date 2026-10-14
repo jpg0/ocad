@@ -224,16 +224,6 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
   43 (2 × 21.2132 = 42.43). The fix belongs in `occt/offset.rs`; the FFI bridges no
   vertex-tolerance accessor, no `ShapeFix_*` and no `BRepBuilderAPI_Copy`, so
   `boolean()` can neither detect nor repair it.
-- **A Sharp negative offset of a region with a hole segfaults.** A **Sharp**
-  (mitered) negative offset of a region *with a hole* crashes inside
-  `BRepOffsetAPI_MakeOffset::Perform` — SIGSEGV, exit 139. Positive+Sharp,
-  negative+Round and negative+Sharp-without-a-hole all work, and at `HEAD` this
-  call bailed with "does not implement offset() of a region with holes yet", so the
-  hole support introduced it. No corpus Model reaches it, but the corpus does use
-  Sharp negative offsets, so it is reachable over the wire protocol. The fix is
-  either to refuse Sharp offsets of holed regions or to rework the hole path; a
-  crash is the one outcome that is never acceptable, so the refusal is the safe
-  first move.
 - **A boolean result with repeated vertices stops the mesher.**
   `magnifica/magnifica tray.scad` fails with `OCCT left a face untriangulated (face
   51 of the shape)`. Face 51 is a planar 42-vertex single-wire face whose wire
@@ -303,6 +293,14 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
   fixed that way: one whose syntax error means it renders nothing today (so any fix
   changes the output from nothing to geometry), and one whose warnings mark
   geometry it is already silently dropping.
+- **A Sharp negative offset of a region with a hole segfaulted.** OCCT crashes
+  inside `BRepOffsetAPI_MakeOffset::Perform` — SIGSEGV, exit 139 — for a **sharp
+  (mitered) inward** offset of a region with a hole. Positive+Sharp,
+  negative+Round and negative+Sharp-without-a-hole all work, and at the previous
+  `HEAD` the call bailed instead, so the hole support introduced it. It is now
+  **refused by name** rather than taken to the process: a crash is the one outcome
+  that is never acceptable, and no Model loses a capability it actually had. The
+  round join is the join OCCT handles here, and a test pins that it still works.
 - **A planar face that crosses itself no longer stops the mesher.**
   `treadmill-clip/treadmill_ipad_clip_new_v2.scad` imported but failed with `OCCT
   left a face untriangulated`. The cause was *not* the coincident points

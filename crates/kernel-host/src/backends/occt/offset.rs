@@ -16,6 +16,7 @@ pub(crate) fn offset_2d(
     if delta == 0.0 {
         return Ok(clone_shape(shape));
     }
+    let sharp = matches!(join, OffsetJoin::Sharp);
     let join = match join {
         OffsetJoin::Sharp => ffi::geom_abs::GeomAbs_JoinType::GeomAbs_Intersection,
         OffsetJoin::Round => ffi::geom_abs::GeomAbs_JoinType::GeomAbs_Arc,
@@ -27,6 +28,13 @@ pub(crate) fn offset_2d(
     };
     if first_face(shape).is_none() && wires(shape).is_empty() {
         bail!("offset() needs a planar face or wire to offset");
+    }
+    if sharp && delta < 0.0 && wires(shape).len() > 1 {
+        bail!(
+            "OCCT crashes on a sharp (mitered) inward offset of a region with a hole, so the \
+             Kernel refuses it rather than taking the process down; use the round join for an \
+             inward offset of a region with a hole"
+        );
     }
     let region = region(shape)?;
     let outline = offset_outline(&region, delta, join)?;
