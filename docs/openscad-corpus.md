@@ -2,23 +2,50 @@
 
 Status: analysis of 90 `.scad` files (65 excluding `backups/` and `_unsaved-backups/`).
 
-Current: **44 of 65 import, 43 render**, measured by importing and then rendering
+Current: **47 of 65 import, 46 render**, measured by importing and then rendering
 every Model through the OCCT backend. The Shell needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The one that imports
-but does not render is `magnifica/v2_render_check.scad` — correctly empty, because
-the Model has a bug. Seven Models render that did not before:
+but does not render is `magnifica/v2_render_check.scad`: our difference of nodes
+60 and 68 comes back empty. It is **not** correctly empty — OpenSCAD renders it at
+182239.98 mm³ deterministically — so this is a real gap, and the only Model
+separating import from render.
+
+This pass gained three Models and changed one Model's geometry:
+
+- `experiments/Untitled.scad` and `shower-door-limiter/shower_door_limiter.scad`
+  import and render now that BOSL2's anchored `cube`/`sphere`/`cylinder` are
+  implemented, at **−0.0893%** and **−0.1261%** volume against OpenSCAD;
+- `powder-doser/powder_doser.scad` imports and renders now that `ring(angle=…)`
+  builds a partial ring as a region. It renders watertight at **+1.4186%**, and
+  that residual is **not** this feature: the partial ring alone renders
+  bit-identically to OpenSCAD (934.8617) and `third_ring` at `$fn=256` and
+  `$fn=1024` is exact. It is the kernel's **fusion at coincident faces** — the
+  fused render is +29.03 mm³ (+1.0%) above the sum of its own three parts rendered
+  separately, and one shared face alone accounts for +13.56 mm³, where OpenSCAD's
+  fused render equals its parts' sum exactly; against OpenSCAD's converged
+  `$fn=400` value the error is +0.7855%. The `$fn`/`segments` deferral (ADR-0009)
+  contributes too — full ring +0.33%, `tube()` +0.33%, `cylinder()` −0.05% — but
+  it is not the dominant term;
+- `shower-door-limiter/cat_shower_door_limiter.scad` is the one Model whose
+  geometry changed: the shared-anchor fix moves its two `align(RIGHT+TOP) peg()`
+  cylinders by exactly +2.5 in x (the peg's LEFT face, not its axis, now sits on
+  the parent's corner), improving its volume error from +0.5748% to **+0.5526%**.
+
+Nothing else moved. The `$fn` deferral is **loud** (ADR-0009): the importer warns
+when a Model's requested facet count would move a curved surface by more than ~1%
+of its radius, so **59 of the 65 Models are warning-free**, with
+`bulkhead-connector`, `bulkhead-connector-v2`, `iphone_wall_cradle`,
+`iphone-wall-cradle/.build/test_notch_clip`, `secateurs clip` and
+`v2_render_check` warning.
+
+The previous reconciliation had gained seven Models that did not render before:
 `bulkhead-connector.scad`, `bulkhead-connector-v2.scad`,
 `iphone-wall-cradle/iphone_wall_cradle.scad`, `iphone-wall-cradle/.build/test_notch_clip.scad`,
 `magnifica/magnifica tray.scad`, `roof-wall-clamshell/roof-wall-clamshell.scad`
-and `roof-wall-clamshell/roof-wall-clamshell-v2.scad`. Nothing was lost: 34 of the
-36 Models that rendered before are **bit-identical** in volume, and the two that
-changed moved *toward* OpenSCAD (`magnifica drip tray v2` 0.2994% → 0.0002% and
-`v3` 0.3043% → 0.0007%). The `$fn` deferral is now **loud** (ADR-0009): the
-importer warns when a Model's requested facet count would move a curved surface by
-more than ~1% of its radius, so **59 of the 65 Models are warning-free, down from
-62**, with `bulkhead-connector`, `bulkhead-connector-v2` and `secateurs clip` newly
-warning. Geometry is unchanged — all 44 importing Models still produce
-byte-identical tree JSON.
+and `roof-wall-clamshell/roof-wall-clamshell-v2.scad`. Nothing was lost then: 34 of
+the 36 Models that rendered before are **bit-identical** in volume, and the two
+that changed moved *toward* OpenSCAD (`magnifica drip tray v2` 0.2994% → 0.0002%
+and `v3` 0.3043% → 0.0007%).
 
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by
@@ -228,7 +255,12 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
   failure, and it is distance-driven: a 20-side region fails at gap 42 and works at
   43 (2 × 21.2132 = 42.43). The fix belongs in `occt/offset.rs`; the FFI bridges no
   vertex-tolerance accessor, no `ShapeFix_*` and no `BRepBuilderAPI_Copy`, so
-  `boolean()` can neither detect nor repair it.
+  `boolean()` can neither detect nor repair it. **This no longer reproduces**: on
+  the current tree the Model imports and renders (44516 triangles, 5653.5985
+  against OpenSCAD's 5655.0151, −0.0250%), and it uses none of the constructs the
+  anchored built-ins and the partial ring touch, so the two are unrelated. The
+  mechanism is left here because it was measured; the entry is stale and the fix
+  may already have landed.
 - **A union that silently dropped an operand.** `magnifica/magnifica tray.scad`
   used to fail with `OCCT left a face untriangulated (face 51 of the shape)`.
   Face 51 is a planar 42-vertex single-wire face, and the earlier diagnosis — that
@@ -278,6 +310,21 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
 
 ### Fixed while wiring
 
+- **The conoid anchor used a bounding-box shortcut.** `conoid_anchor_position`
+  returned the bounding-box corner whenever `anchor.x == 0 || anchor.y == 0`,
+  which is wrong for a cone: `cyl(h=10, r1=5, r2=2, anchor=RIGHT+TOP)` was
+  **3.0 mm** off, `anchor=RIGHT` 1.5 mm and `anchor=FRONT` about 1.5 mm. Equal-radii
+  cases were unaffected, which is why the earlier 82-probe verification missed it.
+  It now intersects the anchor direction with the cone's bottom and top ellipses
+  and lerps by height, as BOSL2's `_find_anchor` does. `anchor=RIGHT` on the same
+  cone is the case that proves it: BOSL2 puts the mid-height surface point (radius
+  3.5) at the origin, and the bounding box put the widest point (the bottom radius,
+  5) there instead.
+- **A native built-in used as an `align()` child ignored `$attach_alignment`.**
+  `align(TOP, FRONT) cube([30,1,1])` was **15 mm** off and `align(LEFT, BOT)`
+  **30 mm**: the built-in never read the alignment `align()` publishes, so it was
+  placed by its own default anchor rather than by the face or corner the call
+  names. This is the change that moved `cat_shower_door_limiter.scad` above.
 - **`children()` frame resolution.** `call_children` used to resolve against the
   innermost frame rather than the frame active when the child was captured, so
   `module a(){ b() children(0); }` recursed forever. `Frame` now records the

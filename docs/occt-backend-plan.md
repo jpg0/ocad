@@ -125,9 +125,10 @@ edge — removes the copy path entirely:
 
 Each is pinned by a test asserting the connected topology *and* the enclosed
 volume. Hull meshes stayed identical, and the clamshell now renders: corpus render
-went **36/65 → 43/65** with nothing lost (see `openscad-corpus.md`). The boolean
-test that was `#[ignore]`d because the cut came back empty now passes and asserts
-the successful cut — the node that was refused now renders at 19712.7128.
+went **36/65 → 43/65** with nothing lost (see `openscad-corpus.md`; it is 46/65
+today, after BOSL2's anchored built-ins and the partial `ring(angle=…)`). The
+boolean test that was `#[ignore]`d because the cut came back empty now passes and
+asserts the successful cut — the node that was refused now renders at 19712.7128.
 
 The FFI layer is no longer the wall either. The robustness knobs the earlier
 analysis reached for — `SetFuzzyValue`, `SetRunParallel`, `SetNonDestructive`,
@@ -171,7 +172,9 @@ themselves do not, because `clone_shape` is a shallow
   vertex tolerance on the hole's seam vertex, ~0.75 × the part's bounding-box
   diagonal. The fix belongs in `offset.rs`; `boolean()` can neither detect nor
   repair it, because the FFI bridges no vertex-tolerance accessor and no
-  `ShapeFix_*`. See `openscad-corpus.md` for the measurements.
+  `ShapeFix_*`. See `openscad-corpus.md` for the measurements — though the Model
+  that used to show it, `rc-battery-cover/rc_battery_cover.scad`, now renders
+  (−0.0250%), so the entry is stale there too.
 - **Degenerate slivers stop the mesher.** `BRepMesh_IncrementalMesh` refuses a face
   it cannot triangulate on a B-rep that is geometrically right but carries ~2.1e-6
   mm² sliver faces and 4-gons deviating up to 9 % from planarity. Real OpenSCAD

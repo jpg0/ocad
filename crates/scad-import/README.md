@@ -98,10 +98,25 @@ and the anchor constants (`TOP`, `BOTTOM`, `LEFT`, `RIGHT`, `FRONT`/`FWD`, `BACK
 `CENTER`, `UP`, `DOWN`), which exist only when the include is present. The rest of
 BOSL2's 1428 exported names are refused by name.
 
-Built-in modules additionally reject BOSL2-only arguments (`anchor`, `spin`,
-`orient`, `rounding`, `edges`, `atype`, …) rather than ignoring them — ignoring
-them silently mis-positions the shape, which is the failure ADR-0006 exists to
-prevent. Where a BOSL2 form cannot be honoured it is refused by name rather than
+BOSL2's `attachable()`-wrapped `cube`, `sphere` and `cylinder` are provided too:
+they take `anchor`, `spin` and `orient` and go through the same placement path as
+the rest of the family, publishing their own geometry as the parent so
+`cylinder(anchor=TOP) { …children… }` positions children against the anchored
+primitive. `center=` overrides `anchor=` exactly as BOSL2's `get_anchor` does.
+Those three arguments are honoured on those three built-ins **only**:
+`polyhedron` (which BOSL2 does not override), `square`, `circle`,
+`linear_extrude`, `translate`, `rotate` and `union` still refuse them, and
+`atype`/`cp`/`rounding`/`chamfer`/`edges`/`except`/`realign`/`teardrop`/`trim` are
+still refused on the three as well.
+
+`ring(angle=…)` builds a partial ring as a filled region: the module hands BOSL2's
+open path to `region()`, so the importer emits the same `Polygon` that
+`polygon(ring(…))` does.
+
+Built-in modules reject the BOSL2-only arguments they cannot honour (`rounding`,
+`edges`, `atype`, …) rather than ignoring them — ignoring them silently
+mis-positions the shape, which is the failure ADR-0006 exists to prevent.
+Where a BOSL2 form cannot be honoured it is refused by name rather than
 approximated: the two-anchor `attach(parent, child)` and its `align=`/`inside=`/
 `inset=`/`shiftout=` (they need the child anchor BOSL2 reads from `$attach_to`),
 `attachable()`'s `axis=`/`offset=`/`cp=`, `thread_helix`, and any BOSL2-only
@@ -122,6 +137,9 @@ subtree rather than an approximation. The Geometry tree is the faithful output.
   would move the surface by more than ~1% of the radius the importer warns and
   names the primitive and the facet count, so the loss of fidelity is never
   silent.
+- BOSL2's partial `ring(angle=…)` refuses a scalar `angle > 360`, a non-default
+  `anchor` and `cp`, and errors on `ring(angle=undef)` where BOSL2 treats it as
+  absent; its tiny-angle cutover is slightly more permissive than BOSL2's.
 - A model that instantiates no geometry is an error.
 
 ## Layout

@@ -25,10 +25,12 @@ Crucially, many of the 66 are **overrides of OpenSCAD built-ins** —
 `translate`, `rotate`, `union`, `difference`, `intersection`, `cube`, `circle`,
 `square`, `cylinder`, `sphere`, `hull`, `offset`, `scale`, `multmatrix`. BOSL2
 redefines them to accept `anchor=`/`spin=`/`orient=`/`rounding=`/`edges=` and to
-return an "attachable". Our importer already handles those names with plain
-OpenSCAD semantics, so a BOSL2 call with `anchor=` would currently be **silently
+return an "attachable". Our importer handles those names with plain OpenSCAD
+semantics, so before this work a BOSL2 call with `anchor=` was **silently
 ignored** — exactly the failure ADR-0006 exists to prevent. Any compatibility
-layer must therefore either honour those arguments or refuse them by name.
+layer must therefore either honour those arguments or refuse them by name, and
+that is what it does: `cube`, `sphere` and `cylinder` honour the three placement
+arguments, and every other override refuses them by name.
 
 ## What is worth implementing
 
@@ -97,14 +99,15 @@ single new `Op` plus its OCCT implementation.
 
 ## Status
 
-Implemented (each with its own test suite; `cargo test -p scad-import` is 465
+Implemented (each with its own test suite; `cargo test -p scad-import` is 486
 tests, `cargo test -p kernel-host --features occt-builtin` is 149):
 
 | group | tests | notes |
 |---|---|---|
 | directional/axis transforms | 13 | exact BOSL2 sign conventions; `rot(from,to)`; `cp=` centring |
-| 2D shapes | 14 | `rect`, `ring`, `ellipse`, `round_corners` — point-for-point identical to BOSL2's echoed output |
+| 2D shapes | 19 | `rect`, `ring` (full and partial), `ellipse`, `round_corners` — point-for-point identical to BOSL2's echoed output |
 | 3D shapes | 24 | `cuboid` (anchored, rounded, chamfered), `cyl`, `tube`, `wedge`, `pie_slice` |
+| anchored built-ins | 16 | `cube`/`sphere`/`cylinder` with `anchor`/`spin`/`orient`, through the shared placement path |
 | partitions/distributors | 14 | `top_half`, `bottom_half`, `grid_copies`, `yflip_copy` |
 | `edge_blend` (Kernel) | 4 | the fillet/chamfer the `cuboid` rounding lowers to |
 | attachments | 29 | `attach`/`position`/`align`/`attachable`, with the parent geometry published through a thread-local scope stack |
@@ -135,10 +138,11 @@ three became renderable, because the rest were gated by a further construct
 ### The silent-argument trap is closed
 
 BOSL2 overrides OpenSCAD built-ins, so before this work a call like
-`cylinder(5, 25, 25, anchor=TOP)` imported **silently mis-positioned**. Built-in
-modules now reject BOSL2-only arguments by name (`anchor`, `spin`, `orient`,
-`atype`, `cp`, `rounding`, `chamfer`, `edges`, `except`, `realign`, `teardrop`,
-`trim`), while genuine OpenSCAD arguments are untouched.
+`cylinder(5, 25, 25, anchor=TOP)` imported **silently mis-positioned**. `cube`,
+`sphere` and `cylinder` now honour `anchor`, `spin` and `orient` (below); every
+other built-in still rejects the BOSL2-only arguments by name (`anchor`, `spin`,
+`orient`, `atype`, `cp`, `rounding`, `chamfer`, `edges`, `except`, `realign`,
+`teardrop`, `trim`), while genuine OpenSCAD arguments are untouched.
 
 ### Attachments (landed)
 
@@ -164,12 +168,88 @@ What is still refused *inside* them, by name rather than approximated:
 - `position`/`align` against a parent it does not measure — a `ring`,
   `rect(atype="perim")`, or a union with no single measured parent.
 
+### Anchored built-ins (landed)
+
+BOSL2's `attachable()`-wrapped `cube`, `sphere` and `cylinder` are implemented.
+The three accept `anchor`, `spin` and `orient` and are placed through the **same
+single placement path** the rest of the BOSL2 family uses, so a built-in and its
+own children cannot disagree; each publishes its own geometry as the parent, so
+`cylinder(anchor=TOP) { …children… }` positions children against the anchored
+primitive. BOSL2's `get_anchor` defaults are reproduced — cube `-[1,1,1]`,
+cylinder `BOTTOM`, sphere `CENTER` — with `center=` overriding `anchor=` exactly
+as BOSL2 does.
+
+`polyhedron` is **not** overridden by BOSL2, so it keeps refusing. `square` and
+`circle` *are* overridden by BOSL2, but the importer does not place them, so
+`circle(anchor=…)` and `square(anchor=…)` are a known gap: they still refuse
+`anchor`/`spin` by name. On the three built-ins that do place, `atype`, `cp`,
+`rounding`, `chamfer`, `edges`, `except`, `realign`, `teardrop` and `trim` are
+still refused by name, and `polyhedron`, `square`, `circle`, `linear_extrude`,
+`translate`, `rotate` and `union` refuse BOSL2 placement outright.
+
+The other gap to record: `attachable(r=5)` without `l=` still refuses even though
+the spheroid geometry now exists.
+
+Verified against real OpenSCAD on **167 probes with 0 mismatches**. Corpus Models
+gained: `experiments/Untitled.scad` (−0.0893% volume against OpenSCAD) and
+`shower-door-limiter/shower_door_limiter.scad` (−0.1261%).
+
+Two pre-existing bugs in the shared anchor machinery were found while verifying,
+and both are worth recording because they explain earlier numbers:
+
+- `conoid_anchor_position` used a bounding-box shortcut whenever
+  `anchor.x == 0 || anchor.y == 0`, which is wrong for a cone:
+  `cyl(h=10, r1=5, r2=2, anchor=RIGHT+TOP)` was **3.0 mm** off, `anchor=RIGHT`
+  1.5 mm and `anchor=FRONT` about 1.5 mm. Equal-radii cases were unaffected, which
+  is why the earlier 82-probe verification missed it.
+- A native built-in used as an `align()` child ignored `$attach_alignment`:
+  `align(TOP, FRONT) cube([30,1,1])` was **15 mm** off, `align(LEFT, BOT)` 30 mm,
+  and the nested `shower_door_limiter` chain's `cube(1)` child shifts 0.5 mm.
+
+The second is why `shower-door-limiter/cat_shower_door_limiter.scad` is the one
+corpus Model whose geometry changed: its two `align(RIGHT+TOP) peg()` cylinders
+move by exactly +2.5 in x (the peg's LEFT face, not its axis, now sits on the
+parent's corner), and its volume error against OpenSCAD improves from +0.5748% to
+about +0.5526%.
+
+### `ring(angle=…)` is a region, not a path
+
+A partial ring is now supported as a **region** (a partial annulus). BOSL2's
+`ring()` *function* with `angle` returns an open path, but the `ring()` *module*
+hands that path to `region()`, which fills it — confirmed against OpenSCAD, where
+`linear_extrude(1) ring(r=10, ring_width=-4, angle=90)` renders 50.260275 against
+the analytic sector area 50.2655. Region support was therefore the correct
+feature, not path support.
+
+It needed **no new tree op and no kernel change**: it emits the existing
+`Shape::Polygon`, and `polygon(ring(…))` and `ring(…)` produce byte-identical tree
+JSON. Verified against real OpenSCAD's own `ring()` output and by rendered volume
+across eight cases at `$fn=256` — seven exactly 0.0000% and one 0.0007%, which is
+mesh-vs-polyhedron noise. Corpus Model gained:
+`powder-doser/powder_doser.scad`.
+
+The refusals, all deliberate rather than silent: a scalar `angle > 360` is refused
+where BOSL2 renders a self-overlapping polygon; our tiny-angle cutover is slightly
+*more* permissive than BOSL2's (at r=10 we build a correct sliver at 0.05° where
+BOSL2 errors); a non-default `anchor` on a partial ring is refused because the
+importer does not intersect the anchor ray with the ring outline; `cp` on a module
+`ring()` is still refused; and `ring(angle=undef)` errors where BOSL2 treats it as
+absent.
+
+`powder_doser` renders watertight (0 open edges, 1 body) at **+1.42%** volume,
+which is **not** from this feature — it is the pre-existing `$fn`/`segments`
+deferral (ADR-0009) on the analytic `Circle`/`Cylinder`, amplified by a union. The
+partial ring alone renders at 0.0000%, and `third_ring` at `$fn=256` and `$fn=1024`
+is exact; the same gap appears in constructs containing no partial ring (a full
+ring is +0.33%, `tube()` +0.33%, `cylinder()` −0.05%). It is the same known
+ADR-0009 gap, not a new one.
+
 ### Refused by design
 
 Refused rather than approximated, with the reason:
 
-- `sphere()` as a **function** (it returns a VNF) and `ring()` with no `angle` (a
-  region of two paths) — the tree carries neither;
+- `sphere()` as a **function** (it returns a VNF) and the `ring()` **function**
+  with no `angle` (a region of two paths) — the tree carries neither;
 - the `edge_mask` family, including `rounding_edge_mask` (a VNF mesh) and
   `chamfer_edge_mask`: they need `$parent_geom`, `$edge_length` and tag state the
   importer does not track;
@@ -186,9 +266,15 @@ Refused rather than approximated, with the reason:
   `twist`/`scale`/`normal`/`method`, `offset()`'s `chamfer`, `return_faces` and
   `same_length`, the `points=`/`corner=` forms of the path functions,
   `polygon(paths=)`, and `round_corners` given children (BOSL2's module there is
-  `no_module()` and renders nothing).
+  `no_module()` and renders nothing);
+- the `ring(angle=…)` divergences listed above: a scalar `angle > 360`, a
+  non-default `anchor` on a partial ring, and `cp` on the module form.
 
 ### Landed since
+
+`cube`/`sphere`/`cylinder` honour BOSL2's `anchor`/`spin`/`orient` and publish
+their geometry to their children, and `ring(angle=…)` builds a partial ring as a
+filled region — both above.
 
 `cuboid(edges=…, except=…)` lowers to a tree op carrying BOSL2's canonical 3×4 edge
 array (`EdgeBlend { treatments, trimcorners }`); `grid_copies` honours
