@@ -172,7 +172,7 @@ pub(crate) fn publishing_parent<T>(parent: Parent, body: impl FnOnce() -> T) -> 
             alignment: None,
             alignment2: None,
         },
-        body,
+        || super::tags::for_attached_children(body),
     )
 }
 
@@ -286,6 +286,20 @@ fn parent_geom(pos: Pos, name: &str) -> Result<Geom, Diag> {
                  anchors from `$parent_geom`, which a BOSL2 shape publishes to its own children. \
                  There is no such parent here, so the importer refuses `{name}()` rather than invent \
                  a parent to place the child against"
+            ),
+        )),
+    }
+}
+
+pub(crate) fn parent_prismoid(pos: Pos, name: &str) -> Result<[f64; 3], Diag> {
+    match parent_geom(pos, name)? {
+        Geom::Prismoid { size } => Ok(size),
+        _ => Err(Diag::eval(
+            pos,
+            format!(
+                "`{name}()` places a mask on the edges of a prismoid parent (a `cuboid()`, `cube()` \
+                 or `attachable(size=)`), and this parent is a curved or two-dimensional shape; the \
+                 importer refuses it rather than mask edges it cannot locate"
             ),
         )),
     }
@@ -784,7 +798,7 @@ fn attachable(
     env: &Env,
 ) -> Result<Option<Shape>, Diag> {
     check_named(args, "attachable", ATTACHABLE_ARGS, pos)?;
-    check_positional(args, "attachable", 0, pos)?;
+    check_positional(args, "attachable", 3, pos)?;
     if children.len() != 2 {
         return Err(Diag::eval(
             pos,
@@ -871,7 +885,7 @@ fn attachable(
     let declared_two_d = args.named("two_d").is_some_and(Value::truthy);
     let geom = attachable_geom(args, declared_two_d, pos)?;
     let two_d = geom.two_d();
-    let anchor = match args.named("anchor") {
+    let anchor = match args.named("anchor").or_else(|| args.pos(0)) {
         None => CENTER,
         Some(v) if v.is_undef() => CENTER,
         Some(v) => anchor_vectors(v, two_d, pos, "attachable()", "anchor")?
@@ -879,8 +893,14 @@ fn attachable(
             .copied()
             .ok_or_else(|| Diag::eval(pos, "attachable(): `anchor` names no anchor"))?,
     };
-    let spin = finite(args.named("spin"), pos, "attachable()", "spin")?.unwrap_or(0.0);
-    let orient = match args.named("orient") {
+    let spin = finite(
+        args.named("spin").or_else(|| args.pos(1)),
+        pos,
+        "attachable()",
+        "spin",
+    )?
+    .unwrap_or(0.0);
+    let orient = match args.named("orient").or_else(|| args.pos(2)) {
         None => UP,
         Some(v) if v.is_undef() => UP,
         Some(v) => {

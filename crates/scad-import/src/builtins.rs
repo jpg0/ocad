@@ -125,6 +125,8 @@ pub(crate) fn call_module(
         "resize" => resize(ev, args, children, pos, env),
         "polyhedron" => crate::polyhedron::polyhedron(args, pos),
 
+        "text" if text_renders_nothing(args) => Ok(None),
+
         "color" => Ok(children_union(ev, children, env)?),
         "render" => Ok(children_union(ev, children, env)?),
         "group" => Ok(children_union(ev, children, env)?),
@@ -380,7 +382,7 @@ fn prim_cube(
         [-1.0, -1.0, -1.0],
         attachments::AnchorKind::Prismoid,
     )?;
-    Ok(Some(shapes3d::place_anchored(
+    shapes3d::place_anchored(
         ev,
         args,
         children,
@@ -393,7 +395,7 @@ fn prim_cube(
             geom: attachments::prismoid(size),
             anchor,
         },
-    )?))
+    )
 }
 
 fn cube_size(v: &Value) -> [f64; 3] {
@@ -437,7 +439,7 @@ fn prim_sphere(
         [0.0, 0.0, 0.0],
         attachments::AnchorKind::Spheroid,
     )?;
-    Ok(Some(shapes3d::place_anchored(
+    shapes3d::place_anchored(
         ev,
         args,
         children,
@@ -450,7 +452,7 @@ fn prim_sphere(
             geom: attachments::spheroid(r),
             anchor,
         },
-    )?))
+    )
 }
 
 fn prim_cylinder(
@@ -519,7 +521,7 @@ fn prim_cylinder(
         [0.0, 0.0, -1.0],
         attachments::AnchorKind::Conoid,
     )?;
-    Ok(Some(shapes3d::place_anchored(
+    shapes3d::place_anchored(
         ev,
         args,
         children,
@@ -532,7 +534,7 @@ fn prim_cylinder(
             geom: attachments::conoid(r1, r2, h),
             anchor,
         },
-    )?))
+    )
 }
 
 fn prim_square(args: &EArgs) -> Result<Option<Shape>, Diag> {
@@ -661,8 +663,9 @@ fn linear_extrude(
         .num("slices", 4)
         .unwrap_or(0.0)
         .clamp(0.0, u32::MAX as f64) as u32;
-    let child = children_union(ev, children, env)?
-        .ok_or_else(|| Diag::eval(pos, "linear_extrude() needs a 2D child"))?;
+    let Some(child) = children_union(ev, children, env)? else {
+        return Ok(None);
+    };
     Ok(Some(Shape::LinearExtrude {
         child: Box::new(child),
         height,
@@ -1091,6 +1094,13 @@ fn intersection(
     shape::intersection_all(shapes)
         .map(Some)
         .ok_or_else(|| Diag::eval(pos, "intersection() needs at least one child"))
+}
+
+fn text_renders_nothing(args: &EArgs) -> bool {
+    match args.named("text").or_else(|| args.pos(0)) {
+        None | Some(Value::Undef) => true,
+        Some(value) => value.as_str().is_some_and(str::is_empty),
+    }
 }
 
 fn children_union(

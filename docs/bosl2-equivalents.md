@@ -250,12 +250,12 @@ Refused rather than approximated, with the reason:
 
 - `sphere()` as a **function** (it returns a VNF) and the `ring()` **function**
   with no `angle` (a region of two paths) — the tree carries neither;
-- the `edge_mask` family, including `rounding_edge_mask` (a VNF mesh) and
-  `chamfer_edge_mask`: they need `$parent_geom`, `$edge_length` and tag state the
-  importer does not track;
-- `diff()`, which is BOSL2's tag-aware `difference()`. A `$tag` binding inside a
-  *called module body* changes the answer — measured 999 mm³ against 1000 for the
-  plain union — so lowering it to `union(children)` would be silently wrong;
+- the rest of the tag family — `tag_diff`, `intersect`, `tag_intersect`,
+  `tag_conv_hull`, `tag_scope`, `recolor`, `hide_this` — and `face_mask`,
+  `corner_mask`, `face_profile`, `edge_profile`;
+- `rounding_edge_mask` with a tapered radius (`r1` differing from `r2`), an
+  `ang` other than 90, or `anchor`/`spin`/`orient`; and `edge_mask` on a parent
+  that is not a prismoid;
 - `cuboid(…, trimcorners=false)`. OCCT always builds a corner patch where blends
   meet, so the untrimmed solid cannot be produced, and emitting the trimmed one
   silently would be wrong (measured 946.634365 untrimmed against 945.637671
@@ -271,6 +271,26 @@ Refused rather than approximated, with the reason:
   non-default `anchor` on a partial ring, and `cp` on the module form.
 
 ### Landed since
+
+`diff()` and the tag family (`tag`, `tag_this`, `default_tag`, `force_tag`,
+`hide`, `show_only`, `show_all`, `show_int`) follow BOSL2's own definition, read
+from `attachments.scad`: `diff()` evaluates its children three times, with the
+`remove` and `keep` tags hidden, with only `remove` shown, and with only `keep`
+shown, and returns `(first - second) + third`. A tag is a dynamically scoped
+state like BOSL2's `$tag`, and only the shape's *body* is hidden: the children
+attached to a hidden shape are still evaluated, under the tag `tag_this()` saved.
+Every BOSL2 shape the importer provides, `cube`/`sphere`/`cylinder` included, is
+tag-aware; plain OpenSCAD modules such as `linear_extrude` are not, exactly as in
+BOSL2.
+
+`edge_mask()` places its children on the selected edges of a prismoid parent with
+BOSL2's own rotation table and tags them `remove` unless a tag is already set;
+`rounding_edge_mask()` and `chamfer_edge_mask()` build the mask as an extruded
+2D section, so it is exact rather than faceted, and read `$edge_length` from the
+edge they sit on. `rounding=`/`chamfer=` (and the `1`/`2` end forms) add a
+revolved flare at the end of the mask. Measured against OpenSCAD at `$fn=128`
+the removed volume agrees to about 1.5% for the flares and 0.4% for the whole
+treadmill model, the gap being OpenSCAD's facets.
 
 `cube`/`sphere`/`cylinder` honour BOSL2's `anchor`/`spin`/`orient` and publish
 their geometry to their children, and `ring(angle=…)` builds a partial ring as a

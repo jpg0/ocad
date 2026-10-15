@@ -97,6 +97,9 @@ uses is provided natively: the directional and single-axis transforms
 `zmove`, `zscale`, `skew`), `rect`/`ring`/`ellipse`/`round_corners`,
 `cuboid`/`cyl`/`tube`/`wedge`/`pie_slice` (with `anchor`/`spin`/`orient` and
 `rounding`/`chamfer`), `top_half`/`bottom_half`/`grid_copies`/`yflip_copy`,
+`diff` and the tag modules (`tag`, `tag_this`, `default_tag`, `force_tag`, `hide`,
+`show_only`, `show_all`, `show_int`), `edge_mask` with `rounding_edge_mask` and
+`chamfer_edge_mask`,
 `attach`/`position`/`align`/`attachable` (each shape publishes its own measured
 geometry through a thread-local scope stack as it evaluates its children, which is
 the `$parent_geom` those modules read), `trapezoidal_threaded_rod`/`threaded_rod`,

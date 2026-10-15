@@ -156,7 +156,9 @@ fn emit(s: &Shape, out: &mut String) {
             treatments,
             trimcorners,
         } => {
-            out.push_str(&format!("(edge_blend ~trimcorners:{trimcorners} ~treatments:["));
+            out.push_str(&format!(
+                "(edge_blend ~trimcorners:{trimcorners} ~treatments:["
+            ));
             for (i, treatment) in treatments.iter().enumerate() {
                 if i > 0 {
                     out.push_str("; ");

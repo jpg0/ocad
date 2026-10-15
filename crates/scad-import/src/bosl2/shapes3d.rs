@@ -9,6 +9,7 @@ use crate::shape::{self, Shape};
 use crate::value::{Env, Value};
 
 use super::attachments;
+use super::tags;
 
 const CUBOID_ARGS: &[&str] = &[
     "size",
@@ -161,15 +162,17 @@ pub(crate) fn with_children(
     body: Shape,
     center_shift: [f64; 3],
     geom: attachments::Geom,
-) -> Result<Shape, Diag> {
+) -> Result<Option<Shape>, Diag> {
+    let body = tags::is_shown().then_some(body);
     if children.is_empty() {
         return Ok(body);
     }
     let shapes = attachments::publishing(geom, || ev.child_shapes(children, env))?;
-    match shape::union_all(shapes) {
-        Some(child) => Ok(body.union(child.translate(neg(center_shift)))),
-        None => Ok(body),
-    }
+    let attached = shape::union_all(shapes).map(|child| child.translate(neg(center_shift)));
+    Ok(match (body, attached) {
+        (Some(body), Some(attached)) => Some(body.union(attached)),
+        (body, attached) => body.or(attached),
+    })
 }
 
 pub(crate) struct Anchored {
@@ -187,7 +190,7 @@ pub(crate) fn place_anchored(
     pos: Pos,
     name: &str,
     anchored: Anchored,
-) -> Result<Shape, Diag> {
+) -> Result<Option<Shape>, Diag> {
     let Anchored {
         body,
         center_shift,
@@ -197,8 +200,10 @@ pub(crate) fn place_anchored(
     let spin = spin_arg(args, pos, name)?;
     let orient = orient_arg(args, pos, name)?;
     let anchor_pos = attachments::anchor_position(&geom, anchor).map_err(|e| Diag::eval(pos, e))?;
-    let body = with_children(ev, children, env, body, center_shift, geom)?;
-    Ok(place(body, center_shift, anchor_pos, spin, orient))
+    let Some(body) = with_children(ev, children, env, body, center_shift, geom)? else {
+        return Ok(None);
+    };
+    Ok(Some(place(body, center_shift, anchor_pos, spin, orient)))
 }
 
 fn cuboid(
@@ -304,6 +309,9 @@ fn cuboid(
         center_shift,
         attachments::prismoid(size),
     )?;
+    let Some(body) = body else {
+        return Ok(None);
+    };
     Ok(Some(place(
         body,
         center_shift,
@@ -343,23 +351,39 @@ fn refuse_cuboid(args: &EArgs, pos: Pos) -> Result<(), Diag> {
 
 fn edge_selection(args: &EArgs, pos: Pos) -> Result<EdgeSet, Diag> {
     let included = match args.named("edges") {
-        Some(value) => edge_set(value, "edges", pos)?,
+        Some(value) => edge_set("cuboid", value, "edges", pos)?,
         None => EdgeSet::ALL,
     };
     let excluded = match (args.named("except_edges"), args.named("except")) {
-        (Some(value), _) => edge_set(value, "except_edges", pos)?,
-        (None, Some(value)) => edge_set(value, "except", pos)?,
+        (Some(value), _) => edge_set("cuboid", value, "except_edges", pos)?,
+        (None, Some(value)) => edge_set("cuboid", value, "except", pos)?,
         (None, None) => EdgeSet::NONE,
     };
     Ok(included.difference(excluded))
 }
 
-fn edge_set(value: &Value, key: &str, pos: Pos) -> Result<EdgeSet, Diag> {
+pub(crate) fn edge_mask_selection(
+    included: Option<&Value>,
+    excluded: Option<&Value>,
+    pos: Pos,
+) -> Result<EdgeSet, Diag> {
+    let included = match included {
+        Some(value) => edge_set("edge_mask", value, "edges", pos)?,
+        None => EdgeSet::ALL,
+    };
+    let excluded = match excluded {
+        Some(value) => edge_set("edge_mask", value, "except", pos)?,
+        None => EdgeSet::NONE,
+    };
+    Ok(included.difference(excluded))
+}
+
+fn edge_set(who: &str, value: &Value, key: &str, pos: Pos) -> Result<EdgeSet, Diag> {
     if value.is_undef() {
         return Err(Diag::eval(
             pos,
             format!(
-                "cuboid(): `{key}=` is `undef`; the importer cannot tell which edges it names (a \
+                "{who}(): `{key}=` is `undef`; the importer cannot tell which edges it names (a \
                  variable may be misspelled or not defined), so it refuses rather than round the \
                  wrong ones"
             ),
@@ -370,7 +394,7 @@ fn edge_set(value: &Value, key: &str, pos: Pos) -> Result<EdgeSet, Diag> {
             Diag::eval(
                 pos,
                 format!(
-                    "cuboid(): `{key}=\"{text}\"` is not one of BOSL2's edge sets: \"X\", \"Y\", \
+                    "{who}(): `{key}=\"{text}\"` is not one of BOSL2's edge sets: \"X\", \"Y\", \
                      \"Z\", \"ALL\" or \"NONE\""
                 ),
             )
@@ -380,7 +404,7 @@ fn edge_set(value: &Value, key: &str, pos: Pos) -> Result<EdgeSet, Diag> {
         Diag::eval(
             pos,
             format!(
-                "cuboid(): `{key}=` must name BOSL2 edges: a direction vector such as TOP+RIGHT, a \
+                "{who}(): `{key}=` must name BOSL2 edges: a direction vector such as TOP+RIGHT, a \
                  list of them, one of \"X\", \"Y\", \"Z\", \"ALL\" or \"NONE\", or a 3x4 edge array"
             ),
         )
@@ -393,20 +417,20 @@ fn edge_set(value: &Value, key: &str, pos: Pos) -> Result<EdgeSet, Diag> {
             return Err(Diag::eval(
                 pos,
                 format!(
-                    "cuboid(): `{key}=` is a {}-number vector; a BOSL2 edge direction has three \
+                    "{who}(): `{key}=` is a {}-number vector; a BOSL2 edge direction has three \
                      components",
                     items.len()
                 ),
             ));
         }
-        return direction_edge_set(&items, key, pos);
+        return direction_edge_set(who, &items, key, pos);
     }
     if is_edge_array(&items) {
         return Ok(edge_array(&items));
     }
     let mut set = EdgeSet::NONE;
     for item in &items {
-        set = set.union(edge_set(item, key, pos)?);
+        set = set.union(edge_set(who, item, key, pos)?);
     }
     Ok(set)
 }
@@ -449,7 +473,7 @@ fn edge_array(rows: &[Value]) -> EdgeSet {
     set
 }
 
-fn direction_edge_set(items: &[Value], key: &str, pos: Pos) -> Result<EdgeSet, Diag> {
+fn direction_edge_set(who: &str, items: &[Value], key: &str, pos: Pos) -> Result<EdgeSet, Diag> {
     let mut direction = [0i8; 3];
     for (axis, item) in items.iter().enumerate() {
         let component = item.as_num().expect("every component is a number");
@@ -460,7 +484,7 @@ fn direction_edge_set(items: &[Value], key: &str, pos: Pos) -> Result<EdgeSet, D
             return Err(Diag::eval(
                 pos,
                 format!(
-                    "cuboid(): `{key}=` direction component {} is {component}; BOSL2 edge \
+                    "{who}(): `{key}=` direction component {} is {component}; BOSL2 edge \
                      directions are sums of the -1, 0 and 1 direction vectors",
                     axis + 1
                 ),
@@ -630,6 +654,9 @@ fn cyl(
         center_shift,
         attachments::conoid(bottom, top, height),
     )?;
+    let Some(body) = body else {
+        return Ok(None);
+    };
     Ok(Some(place(
         body,
         center_shift,
@@ -834,6 +861,9 @@ fn tube(
         [0.0, 0.0, 0.0],
         attachments::conoid(outer, outer, height),
     )?;
+    let Some(body) = body else {
+        return Ok(None);
+    };
     Ok(Some(place(
         body,
         [0.0, 0.0, 0.0],
@@ -1204,6 +1234,9 @@ fn wedge(
         center_shift,
         attachments::prismoid(size),
     )?;
+    let Some(body) = body else {
+        return Ok(None);
+    };
     Ok(Some(place(
         body,
         center_shift,
@@ -1301,6 +1334,9 @@ fn pie_slice(
         center_shift,
         attachments::conoid(r1, r2, height),
     )?;
+    let Some(body) = body else {
+        return Ok(None);
+    };
     Ok(Some(place(
         body,
         center_shift,
