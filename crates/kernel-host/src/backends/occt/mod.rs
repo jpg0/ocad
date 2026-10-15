@@ -645,3 +645,114 @@ fn bounding_diagonal(shape: &ffi::topo_ds::TopoDS_Shape) -> f64 {
         None => 0.0,
     }
 }
+
+#[cfg(test)]
+mod coincident_face_tests {
+    use super::*;
+    use crate::geometry::{Op, Tree};
+    use std::collections::BTreeMap;
+
+    fn mesh_volume(mesh: &Mesh) -> f64 {
+        mesh.triangles
+            .iter()
+            .map(|t| {
+                let a = mesh.vertices[t[0] as usize];
+                let b = mesh.vertices[t[1] as usize];
+                let c = mesh.vertices[t[2] as usize];
+                (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                    / 6.0
+            })
+            .sum()
+    }
+
+    fn realize(tree: &Tree, deg: f64) -> (f64, f64) {
+        let mut memo: HashMap<NodeId, Shape> = HashMap::new();
+        let shape = eval(tree, tree.root, &mut memo).expect("evaluate");
+        let mesh = mesh_shape(&shape, deg).expect("mesh");
+        (enclosed_volume(&shape), mesh_volume(&mesh))
+    }
+
+    fn tube(inner_radius: f64, outer_radius: f64, height: f64) -> BTreeMap<NodeId, Op> {
+        BTreeMap::from([
+            (
+                1,
+                Op::Cylinder {
+                    radius: outer_radius,
+                    height,
+                    segments: 0,
+                },
+            ),
+            (
+                2,
+                Op::Translate {
+                    child: 1,
+                    offset: [0.0, 0.0, -height / 2.0],
+                },
+            ),
+            (
+                3,
+                Op::Cylinder {
+                    radius: inner_radius,
+                    height: height + 2.0,
+                    segments: 0,
+                },
+            ),
+            (
+                4,
+                Op::Translate {
+                    child: 3,
+                    offset: [0.0, 0.0, -height / 2.0 - 1.0],
+                },
+            ),
+            (5, Op::Difference { left: 2, right: 4 }),
+        ])
+    }
+
+    fn stacked_tubes() -> Tree {
+        let mut nodes = tube(14.0, 15.0, 10.0);
+        nodes.insert(
+            6,
+            Op::Translate {
+                child: 5,
+                offset: [0.0, 0.0, 10.0],
+            },
+        );
+        nodes.insert(7, Op::Union { left: 5, right: 6 });
+        Tree { nodes, root: 7 }
+    }
+
+    #[test]
+    fn a_fuse_at_a_coincident_face_adds_no_material() {
+        let tree = stacked_tubes();
+        let mut memo: HashMap<NodeId, Shape> = HashMap::new();
+        let tube = eval(&tree, 5, &mut memo).expect("the tube");
+        let (fused, _) = realize(&tree, 1.0);
+        let parts = 2.0 * enclosed_volume(&tube);
+
+        assert!(
+            (fused - parts).abs() <= parts * 1e-9,
+            "the fused tube encloses {fused} and the two halves enclose {parts} between them. Two \
+             solids that meet on a coincident face overlap in nothing, so a fuse must not enclose \
+             any material the operands do not - an excess here is a boolean that added volume \
+             rather than a meshing artifact."
+        );
+    }
+
+    #[test]
+    fn the_mesh_of_a_coincident_face_fuse_converges_on_its_brep() {
+        let tree = stacked_tubes();
+        let (brep, _) = realize(&tree, 15.0);
+        let (_, fine) = realize(&tree, 1.0);
+
+        assert!(
+            (fine - brep).abs() <= brep * 1e-4,
+            "at deg 1 the fused mesh encloses {fine}, not the {brep} its B-rep encloses. A fused \
+             mesh is not the operands' meshes stuck together: the fuse merges the faces that share \
+             a surface across the seam and re-tessellates the merged face, so the fused mesh's \
+             volume answers to the request's `deg`. Whatever it reads at a coarse request, it has \
+             to refine onto the B-rep's own volume - an error that survives refinement is geometry, \
+             not tessellation."
+        );
+    }
+}
