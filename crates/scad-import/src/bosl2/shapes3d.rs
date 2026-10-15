@@ -154,7 +154,7 @@ pub(crate) fn call(
     }
 }
 
-fn with_children(
+pub(crate) fn with_children(
     ev: &mut Evaluator,
     children: &[Stmt],
     env: &Env,
@@ -170,6 +170,35 @@ fn with_children(
         Some(child) => Ok(body.union(child.translate(neg(center_shift)))),
         None => Ok(body),
     }
+}
+
+pub(crate) struct Anchored {
+    pub(crate) body: Shape,
+    pub(crate) center_shift: [f64; 3],
+    pub(crate) geom: attachments::Geom,
+    pub(crate) anchor: [f64; 3],
+}
+
+pub(crate) fn place_anchored(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    env: &Env,
+    pos: Pos,
+    name: &str,
+    anchored: Anchored,
+) -> Result<Shape, Diag> {
+    let Anchored {
+        body,
+        center_shift,
+        geom,
+        anchor,
+    } = anchored;
+    let spin = spin_arg(args, pos, name)?;
+    let orient = orient_arg(args, pos, name)?;
+    let anchor_pos = attachments::anchor_position(&geom, anchor).map_err(|e| Diag::eval(pos, e))?;
+    let body = with_children(ev, children, env, body, center_shift, geom)?;
+    Ok(place(body, center_shift, anchor_pos, spin, orient))
 }
 
 fn cuboid(
@@ -581,7 +610,6 @@ fn cyl(
             }
         }
     };
-    let maxr = bottom.max(top);
     let anchor = anchor_arg(
         args,
         pos,
@@ -605,13 +633,8 @@ fn cyl(
     Ok(Some(place(
         body,
         center_shift,
-        attachments::conoid_anchor_position(
-            bottom,
-            top,
-            height,
-            anchor,
-            [2.0 * maxr, 2.0 * maxr, height],
-        ),
+        attachments::conoid_anchor_position(bottom, top, height, anchor)
+            .map_err(|e| Diag::eval(pos, e))?,
         spin,
         orient,
     )))
@@ -814,13 +837,8 @@ fn tube(
     Ok(Some(place(
         body,
         [0.0, 0.0, 0.0],
-        attachments::conoid_anchor_position(
-            outer,
-            outer,
-            height,
-            anchor,
-            [2.0 * outer, 2.0 * outer, height],
-        ),
+        attachments::conoid_anchor_position(outer, outer, height, anchor)
+            .map_err(|e| Diag::eval(pos, e))?,
         spin,
         orient,
     )))
@@ -1286,13 +1304,8 @@ fn pie_slice(
     Ok(Some(place(
         body,
         center_shift,
-        attachments::conoid_anchor_position(
-            r1,
-            r2,
-            height,
-            anchor,
-            [2.0 * maxr, 2.0 * maxr, height],
-        ),
+        attachments::conoid_anchor_position(r1, r2, height, anchor)
+            .map_err(|e| Diag::eval(pos, e))?,
         spin,
         orient,
     )))
@@ -1717,7 +1730,7 @@ fn det2(u: [f64; 2], v: [f64; 2]) -> f64 {
     u[0] * v[1] - u[1] * v[0]
 }
 
-fn place(
+pub(crate) fn place(
     body: Shape,
     center_shift: [f64; 3],
     anchor_pos: [f64; 3],
@@ -1751,7 +1764,7 @@ pub(crate) fn orient_shape(s: Shape, orient: [f64; 3]) -> Shape {
     ))
 }
 
-fn anchor_arg(
+pub(crate) fn anchor_arg(
     args: &EArgs,
     pos: Pos,
     name: &str,
@@ -1825,7 +1838,7 @@ fn anchor_components(v: &Value, pos: Pos, name: &str) -> Result<[f64; 3], Diag> 
     Ok(out)
 }
 
-fn spin_arg(args: &EArgs, pos: Pos, name: &str) -> Result<f64, Diag> {
+pub(crate) fn spin_arg(args: &EArgs, pos: Pos, name: &str) -> Result<f64, Diag> {
     match args.named("spin") {
         None => Ok(0.0),
         Some(v) if v.is_undef() => Err(Diag::eval(
@@ -1848,7 +1861,7 @@ fn spin_arg(args: &EArgs, pos: Pos, name: &str) -> Result<f64, Diag> {
     }
 }
 
-fn orient_arg(args: &EArgs, pos: Pos, name: &str) -> Result<[f64; 3], Diag> {
+pub(crate) fn orient_arg(args: &EArgs, pos: Pos, name: &str) -> Result<[f64; 3], Diag> {
     match args.named("orient") {
         None => Ok([0.0, 0.0, 1.0]),
         Some(v) if v.is_undef() => Err(Diag::eval(
@@ -1872,7 +1885,7 @@ fn orient_arg(args: &EArgs, pos: Pos, name: &str) -> Result<[f64; 3], Diag> {
     }
 }
 
-fn center_arg(args: &EArgs, index: usize) -> Option<bool> {
+pub(crate) fn center_arg(args: &EArgs, index: usize) -> Option<bool> {
     match args.named("center") {
         Some(v) if !v.is_undef() => Some(v.truthy()),
         Some(_) => None,

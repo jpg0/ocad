@@ -3,6 +3,7 @@ use std::rc::Rc;
 use kernel_host::geometry::OffsetJoin;
 
 use crate::ast::{Pos, Stmt};
+use crate::bosl2::{attachments, shapes3d};
 use crate::diag::Diag;
 use crate::eval::{EArgs, Evaluator};
 use crate::shape::{self, matrix_from_axis_angle, Shape};
@@ -12,6 +13,14 @@ const BOSL2_ONLY_ARGS: &[&str] = &[
     "anchor", "spin", "orient", "atype", "cp", "rounding", "chamfer", "edges", "except", "realign",
     "teardrop", "trim",
 ];
+
+const ANCHORED_BUILTINS: &[&str] = &["cube", "sphere", "cylinder"];
+
+const ANCHORED_BUILTIN_ARGS: &[&str] = &["anchor", "spin", "orient"];
+
+fn is_anchored_builtin(name: &str) -> bool {
+    ANCHORED_BUILTINS.contains(&name)
+}
 
 fn is_builtin_module(name: &str) -> bool {
     matches!(
@@ -45,6 +54,7 @@ fn reject_bosl2_args(name: &str, args: &EArgs, pos: Pos) -> Result<(), Diag> {
         .keys()
         .map(String::as_str)
         .filter(|arg| BOSL2_ONLY_ARGS.contains(arg))
+        .filter(|arg| !(is_anchored_builtin(name) && ANCHORED_BUILTIN_ARGS.contains(arg)))
         .collect();
     if found.is_empty() {
         return Ok(());
@@ -59,8 +69,9 @@ fn reject_bosl2_args(name: &str, args: &EArgs, pos: Pos) -> Result<(), Diag> {
         pos,
         format!(
             "`{name}()` was given the BOSL2-only named argument(s) {list}; the OpenSCAD importer \
-             does not implement BOSL2's anchored built-ins, so it refuses them instead of silently \
-             ignoring them"
+             implements BOSL2's placement arguments `anchor`, `spin` and `orient` on `cube()`, \
+             `sphere()` and `cylinder()` only, and refuses the rest instead of silently ignoring \
+             them"
         ),
     ))
 }
@@ -77,9 +88,9 @@ pub(crate) fn call_module(
         reject_bosl2_args(name, args, pos)?;
     }
     match name {
-        "cube" => prim_cube(args),
-        "sphere" => prim_sphere(ev, args, env, pos),
-        "cylinder" => prim_cylinder(ev, args, env, pos),
+        "cube" => prim_cube(ev, args, children, pos, env),
+        "sphere" => prim_sphere(ev, args, children, pos, env),
+        "cylinder" => prim_cylinder(ev, args, children, pos, env),
         "square" => prim_square(args),
         "circle" => prim_circle(args, env),
         "polygon" => prim_polygon(args, pos),
@@ -343,7 +354,13 @@ fn sign_of(x: f64) -> f64 {
     }
 }
 
-fn prim_cube(args: &EArgs) -> Result<Option<Shape>, Diag> {
+fn prim_cube(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    env: &crate::value::Env,
+) -> Result<Option<Shape>, Diag> {
     let size = match args.named("size").or_else(|| args.pos(0)) {
         None | Some(Value::Undef) => [1.0; 3],
         Some(v) => match v.strict_num() {
@@ -354,15 +371,29 @@ fn prim_cube(args: &EArgs) -> Result<Option<Shape>, Diag> {
     if size.iter().any(|s| !(s.is_finite() && *s > 0.0)) {
         return Ok(None);
     }
-    let center = args
-        .named("center")
-        .map(Value::truthy)
-        .unwrap_or_else(|| args.pos(1).map(Value::truthy).unwrap_or(false));
-    let mut s = Shape::Cube(size);
-    if center {
-        s = s.translate([-size[0] / 2.0, -size[1] / 2.0, -size[2] / 2.0]);
-    }
-    Ok(Some(s))
+    let anchor = shapes3d::anchor_arg(
+        args,
+        pos,
+        "cube",
+        shapes3d::center_arg(args, 1),
+        [-1.0, -1.0, -1.0],
+        [-1.0, -1.0, -1.0],
+        attachments::AnchorKind::Prismoid,
+    )?;
+    Ok(Some(shapes3d::place_anchored(
+        ev,
+        args,
+        children,
+        env,
+        pos,
+        "cube",
+        shapes3d::Anchored {
+            body: Shape::Cube(size),
+            center_shift: [-size[0] / 2.0, -size[1] / 2.0, -size[2] / 2.0],
+            geom: attachments::prismoid(size),
+            anchor,
+        },
+    )?))
 }
 
 fn cube_size(v: &Value) -> [f64; 3] {
@@ -381,8 +412,9 @@ fn cube_size(v: &Value) -> [f64; 3] {
 fn prim_sphere(
     ev: &mut Evaluator,
     args: &EArgs,
-    env: &crate::value::Env,
+    children: &[Stmt],
     pos: Pos,
+    env: &crate::value::Env,
 ) -> Result<Option<Shape>, Diag> {
     let r = args
         .named("r")
@@ -396,14 +428,37 @@ fn prim_sphere(
     if let Some(facets) = crate::facets::of(args, env, Some(r)) {
         crate::facets::warn_deferred(ev, pos, "sphere()", &facets);
     }
-    Ok(Some(Shape::Sphere(r)))
+    let anchor = shapes3d::anchor_arg(
+        args,
+        pos,
+        "sphere",
+        None,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        attachments::AnchorKind::Spheroid,
+    )?;
+    Ok(Some(shapes3d::place_anchored(
+        ev,
+        args,
+        children,
+        env,
+        pos,
+        "sphere",
+        shapes3d::Anchored {
+            body: Shape::Sphere(r),
+            center_shift: [0.0, 0.0, 0.0],
+            geom: attachments::spheroid(r),
+            anchor,
+        },
+    )?))
 }
 
 fn prim_cylinder(
     ev: &mut Evaluator,
     args: &EArgs,
-    env: &crate::value::Env,
+    children: &[Stmt],
     pos: Pos,
+    env: &crate::value::Env,
 ) -> Result<Option<Shape>, Diag> {
     let h = args
         .num("h", 0)
@@ -439,16 +494,11 @@ fn prim_cylinder(
     if let Some(facets) = crate::facets::of(args, env, Some(r1.max(r2))) {
         crate::facets::warn_deferred(ev, pos, "cylinder()", &facets);
     }
-    let center = args
-        .named("center")
-        .map(Value::truthy)
-        .or_else(|| match args.pos(2) {
-            Some(Value::Bool(b)) => Some(*b),
-            _ => args.pos(3).map(Value::truthy),
-        })
-        .unwrap_or(false);
-
-    let mut s = if r1 == r2 {
+    let center = shapes3d::center_arg(args, 3).or_else(|| match args.pos(2) {
+        Some(Value::Bool(b)) => Some(*b),
+        _ => None,
+    });
+    let body = if r1 == r2 {
         Shape::Cylinder {
             radius: r1,
             height: h,
@@ -460,10 +510,29 @@ fn prim_cylinder(
             height: h,
         }
     };
-    if center {
-        s = s.translate([0.0, 0.0, -h / 2.0]);
-    }
-    Ok(Some(s))
+    let anchor = shapes3d::anchor_arg(
+        args,
+        pos,
+        "cylinder",
+        center,
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, -1.0],
+        attachments::AnchorKind::Conoid,
+    )?;
+    Ok(Some(shapes3d::place_anchored(
+        ev,
+        args,
+        children,
+        env,
+        pos,
+        "cylinder",
+        shapes3d::Anchored {
+            body,
+            center_shift: [0.0, 0.0, -h / 2.0],
+            geom: attachments::conoid(r1, r2, h),
+            anchor,
+        },
+    )?))
 }
 
 fn prim_square(args: &EArgs) -> Result<Option<Shape>, Diag> {

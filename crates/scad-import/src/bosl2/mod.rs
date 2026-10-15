@@ -1,10 +1,10 @@
-mod attachments;
+pub(crate) mod attachments;
 mod offset_sweep;
 mod partitions;
 mod path_sweep;
 mod rounding_masks;
 mod shapes2d;
-mod shapes3d;
+pub(crate) mod shapes3d;
 mod threading;
 mod transforms;
 

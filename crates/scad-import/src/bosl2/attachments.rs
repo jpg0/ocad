@@ -73,6 +73,9 @@ pub(crate) enum Geom {
     Ellipse {
         r: [f64; 2],
     },
+    Spheroid {
+        r: f64,
+    },
 }
 
 impl Geom {
@@ -102,27 +105,20 @@ pub(crate) fn conoid_anchor_position(
     r2: f64,
     length: f64,
     anchor: [f64; 3],
-    extent: [f64; 3],
-) -> [f64; 3] {
-    if anchor[0] == 0.0 || anchor[1] == 0.0 {
-        return [
-            anchor[0] * extent[0] / 2.0,
-            anchor[1] * extent[1] / 2.0,
-            anchor[2] * extent[2] / 2.0,
-        ];
-    }
-    let u = (anchor[2] + 1.0) / 2.0;
-    let bot = solve_ellipse([r1, r1], [anchor[0], anchor[1]]).0;
-    let top = solve_ellipse([r2, r2], [anchor[0], anchor[1]]).0;
-    [
-        bot[0] + (top[0] - bot[0]) * u,
-        bot[1] + (top[1] - bot[1]) * u,
-        anchor[2] * length / 2.0,
-    ]
+) -> Result<[f64; 3], String> {
+    anchor_position(&conoid(r1, r2, length), anchor)
 }
 
 pub(crate) fn ellipse(r: [f64; 2]) -> Geom {
     Geom::Ellipse { r }
+}
+
+pub(crate) fn spheroid(r: f64) -> Geom {
+    Geom::Spheroid { r }
+}
+
+pub(crate) fn anchor_position(geom: &Geom, anchor: [f64; 3]) -> Result<[f64; 3], String> {
+    Ok(find_anchor(geom, anchor)?.pos)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -184,6 +180,7 @@ pub(crate) fn publishing_parent<T>(parent: Parent, body: impl FnOnce() -> T) -> 
 pub(crate) enum AnchorKind {
     Prismoid,
     Conoid,
+    Spheroid,
 }
 
 pub(crate) fn anchor_override(
@@ -207,6 +204,7 @@ pub(crate) fn anchor_override(
             quantize(rotated[2]),
         ],
         AnchorKind::Conoid => [rotated[0], rotated[1], quantize(rotated[2])],
+        AnchorKind::Spheroid => return Ok(Some(rotated)),
     };
     if !legal.iter().all(|c| is_anchor_component(*c)) {
         return Err(Diag::eval(
@@ -988,6 +986,7 @@ fn find_anchor(geom: &Geom, anchor: [f64; 3]) -> Result<Anchor, String> {
         Geom::Conoid { r1, r2, length } => conoid_anchor(*r1, *r2, *length, anchor),
         Geom::Trapezoid { size } => trapezoid_anchor(*size, anchor),
         Geom::Ellipse { r } => ellipse_anchor(*r, anchor),
+        Geom::Spheroid { r } => Ok(spheroid_anchor(*r, anchor)),
     }
 }
 
@@ -1195,6 +1194,20 @@ fn ellipse_anchor(r: [f64; 2], anchor: [f64; 3]) -> Result<Anchor, String> {
         dir,
         spin: 0.0,
     })
+}
+
+fn spheroid_anchor(r: f64, anchor: [f64; 3]) -> Anchor {
+    let direction = unit3(anchor, CENTER);
+    let pos = [r * direction[0], r * direction[1], r * direction[2]];
+    Anchor {
+        pos,
+        dir: unit3(pos, UP),
+        spin: if approx2([anchor[0], anchor[1]], [0.0, 0.0]) {
+            0.0
+        } else {
+            anchor[1].atan2(anchor[0]).to_degrees() + 90.0
+        },
+    }
 }
 
 fn compute_spin(anchor_dir: [f64; 3], spin_dir: [f64; 3]) -> f64 {

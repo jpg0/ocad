@@ -288,31 +288,31 @@ fn align_moves_the_child_to_the_face_and_edge_it_names() {
     for (src, want) in [
         (
             "cuboid([10,20,30]) { align(TOP, FRONT) cube(1); }",
-            [0.0, -10.0, 15.0],
+            [-0.5, -10.0, 15.0],
         ),
         (
             "cuboid([10,20,30]) { align(TOP, BACK) cube(1); }",
-            [0.0, 10.0, 15.0],
+            [-0.5, 9.0, 15.0],
         ),
         (
             "cuboid([10,20,30]) { align(RIGHT) cube(1); }",
-            [5.0, 0.0, 0.0],
+            [5.0, -0.5, -0.5],
         ),
         (
             "cuboid([10,20,30]) { align(RIGHT+TOP) cube(1); }",
-            [5.0, 0.0, 15.0],
+            [5.0, -0.5, 15.0],
         ),
         (
             "cuboid([10,20,30]) { align(LEFT, BOT) cube(1); }",
-            [-5.0, 0.0, -15.0],
+            [-6.0, -0.5, -15.0],
         ),
         (
             "cuboid([10,20,30]) { align(TOP, RIGHT, shiftout=2) cube(1); }",
-            [7.0, 0.0, 17.0],
+            [6.0, -0.5, 17.0],
         ),
         (
             "cuboid([10,20,30], anchor=BOT) { align(RIGHT, TOP) cube(1); }",
-            [5.0, 0.0, 30.0],
+            [5.0, -0.5, 29.0],
         ),
     ] {
         assert_child_at(src, want);
@@ -352,7 +352,7 @@ fn align_overrides_the_anchor_the_child_was_given() {
 fn the_nested_align_chain_of_the_shower_door_limiter_lands_where_open_scad_puts_it() {
     let src = "cuboid([40,20,5]) { align(RIGHT) cuboid([5,20,5]) { align(RIGHT) \
                cuboid([11,20,5]) { align(RIGHT+TOP) cube(1); } } }";
-    assert_child_at(src, [36.0, 0.0, 2.5]);
+    assert_child_at(src, [36.0, -0.5, 2.5]);
     let middle =
         "cuboid([40,20,5]) { align(RIGHT) cuboid([5,20,5]) { align(RIGHT) cuboid([11,20,5]); } }";
     let got = child_at(middle, [11.0, 20.0, 5.0]);
@@ -574,19 +574,13 @@ fn attachable_needs_a_geometry_and_two_children() {
 
 #[test]
 fn builtin_with_bosl2_anchor_is_refused_not_ignored() {
-    let corpus = diag("cylinder(5, 25, 25, anchor=TOP);");
-    assert_eq!(corpus.phase, Phase::Eval);
-    assert!(corpus.message.contains("cylinder"), "{}", corpus.message);
-    assert!(corpus.message.contains("anchor"), "{}", corpus.message);
-
     for (src, arg) in [
-        ("cube(5, anchor=BOTTOM);", "anchor"),
-        ("sphere(r=2, anchor=RIGHT);", "anchor"),
         ("circle(r=2, anchor=RIGHT);", "anchor"),
         ("square(5, anchor=RIGHT);", "anchor"),
         ("translate([1,2,3], anchor=TOP) cube(1);", "anchor"),
         ("linear_extrude(2, anchor=BOTTOM) square(1);", "anchor"),
-        ("union() { cube(1, anchor=TOP); }", "anchor"),
+        ("union() { circle(1, anchor=TOP); }", "anchor"),
+        ("polyhedron(points=[[0,0,0],[1,0,0],[0,1,0],[0,0,1]], faces=[[0,1,2],[0,1,3],[0,2,3],[1,2,3]], anchor=TOP);", "anchor"),
     ] {
         let d = diag(src);
         assert_eq!(d.phase, Phase::Eval, "{src}");
@@ -597,13 +591,13 @@ fn builtin_with_bosl2_anchor_is_refused_not_ignored() {
 #[test]
 fn builtin_with_bosl2_spin_orient_and_shape_args_is_refused() {
     for (src, arg) in [
-        ("cube(5, spin=90);", "spin"),
-        ("cube(5, orient=UP);", "orient"),
         ("cube(5, rounding=1);", "rounding"),
         ("cube(5, chamfer=1);", "chamfer"),
         ("cube([5,5,5], edges=TOP);", "edges"),
+        ("cylinder(h=1, r=1, realign=true);", "realign"),
         ("circle(r=2, atype=\"hull\");", "atype"),
         ("sphere(r=2, cp=[0,0,0]);", "cp"),
+        ("cube(5, anchor=TOP, trim=true);", "trim"),
     ] {
         let d = diag(src);
         assert_eq!(d.phase, Phase::Eval, "{src}");
@@ -613,9 +607,9 @@ fn builtin_with_bosl2_spin_orient_and_shape_args_is_refused() {
 
 #[test]
 fn every_bosl2_argument_in_one_call_is_named() {
-    let d = diag("cube(5, anchor=TOP, rounding=1);");
-    assert!(d.message.contains("anchor"), "{}", d.message);
+    let d = diag("cube(5, rounding=1, chamfer=1);");
     assert!(d.message.contains("rounding"), "{}", d.message);
+    assert!(d.message.contains("chamfer"), "{}", d.message);
 }
 
 #[test]
