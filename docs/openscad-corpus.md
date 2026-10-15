@@ -5,10 +5,20 @@ Status: analysis of 90 `.scad` files (65 excluding `backups/` and `_unsaved-back
 Current: **47 of 65 import, 46 render**, measured by importing and then rendering
 every Model through the OCCT backend. The Shell needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The one that imports
-but does not render is `magnifica/v2_render_check.scad`: our difference of nodes
-60 and 68 comes back empty. It is **not** correctly empty — OpenSCAD renders it at
-182239.98 mm³ deterministically — so this is a real gap, and the only Model
-separating import from render.
+but does not render is `magnifica/v2_render_check.scad`, and the gap is in the
+**importer, not the Kernel**. The Model stubs `cuboid` before including the real
+one: line 14 is `module cuboid(s) { cube(s, center=true); }`, then line 22
+includes the real Model, whose own `include <BOSL2/std.scad>` defines BOSL2's
+anchored `cuboid`. OpenSCAD's include is an ordinary definition, so the later one
+wins and the cube is bottom-anchored. Our front-end resolves a user module ahead
+of a BOSL2 native whatever the order, so it takes the stub, drops `anchor`, and
+centres the cube — which swallows the spout tube and makes the difference empty.
+Given the corrected tree our Kernel renders it at **+0.00029%** of OpenSCAD's
+182239.981407, and OpenSCAD renders the *same tree* empty too, so the empty-result
+guard is not false-firing. A precedence-only fix is wrong: OpenSCAD's variable
+semantics here are not "last wins" — the stub's `FWD = 0` makes BOSL2's
+`FWD = FRONT` evaluate to undef — and letting BOSL2's definitions win renders the
+Model at **−10.157%**. The Model is not buggy.
 
 This pass gained three Models and changed one Model's geometry:
 
@@ -17,15 +27,14 @@ This pass gained three Models and changed one Model's geometry:
   implemented, at **−0.0893%** and **−0.1261%** volume against OpenSCAD;
 - `powder-doser/powder_doser.scad` imports and renders now that `ring(angle=…)`
   builds a partial ring as a region. It renders watertight at **+1.4186%**, and
-  that residual is **not** this feature: the partial ring alone renders
-  bit-identically to OpenSCAD (934.8617) and `third_ring` at `$fn=256` and
-  `$fn=1024` is exact. It is the kernel's **fusion at coincident faces** — the
-  fused render is +29.03 mm³ (+1.0%) above the sum of its own three parts rendered
-  separately, and one shared face alone accounts for +13.56 mm³, where OpenSCAD's
-  fused render equals its parts' sum exactly; against OpenSCAD's converged
-  `$fn=400` value the error is +0.7855%. The `$fn`/`segments` deferral (ADR-0009)
-  contributes too — full ring +0.33%, `tube()` +0.33%, `cylinder()` −0.05% — but
-  it is not the dominant term;
+  that residual is neither this feature nor a geometry error: our fused **B-rep**
+  encloses exactly the sum of its operands (excess 0.000000), and the fused *mesh*
+  converges onto it as the request refines — 2940.310 at `deg 15` down to 2917.474
+  at `deg 0.5`, against the B-rep's 2917.492. It is a **meshing artifact**: the
+  fuse merges the tube's outer cylinder with the ring's outer surface, and OCCT
+  bridges a face whose two rims are sampled at 29 and 67 vertices, bulging outside
+  the true cylinder. The decomposition is **+0.63152%** from the `$fn`/`segments`
+  deferral (ADR-0009) times **+0.78211%** from that seam;
 - `shower-door-limiter/cat_shower_door_limiter.scad` is the one Model whose
   geometry changed: the shared-anchor fix moves its two `align(RIGHT+TOP) peg()`
   cylinders by exactly +2.5 in x (the peg's LEFT face, not its axis, now sits on
@@ -272,7 +281,7 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
   removed it (see `occt-backend-plan.md`), and a new guard now refuses any fused
   union whose result does not account for both operands, rather than mesh a solid
   with a hole in it. The Model renders at 56240.9578 against OpenSCAD's
-  56236.5444 (+0.0079%).
+  56236.5444 (+0.0078%).
 - **An empty union of two valid solids, now fixed.** Both `iphone-wall-cradle`
   Models used to fail with `union of nodes 39 and 42 produced an empty shape with
   no faces`, although each operand rendered correctly on its own. That was the
