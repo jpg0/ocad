@@ -103,6 +103,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var gizmoButton: NSButton!
     private var badge: BadgeView!
     private var exportButton: NSButton!
+    private let shellConsole = ShellConsole()
+    private var autoReload: AutoReloadCoordinator!
+    private var viewCommands: ViewCommands!
     private var importer: ScadImporter?
     private var pipeline: Pipeline?
     private var debounce: Timer?
@@ -158,14 +161,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private static func kernelTitle(_ backend: String) -> String {
-        switch backend {
-        case "occt": return "OpenCascade"
-        case "vcad": return "vcad"
-        default: return backend
-        }
+        RenderStatus.backendTitle(backend)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        viewCommands = ViewCommands(host: self)
         buildMenu()
         buildWindow()
         preparePipeline()
@@ -213,6 +213,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             menuItem.state = gizmoVisible ? .on : .off
         case #selector(exportSTL(_:)):
             return lastMesh.map { !$0.triangles.isEmpty } ?? false
+        case #selector(export3MF(_:)):
+            return ThreeMFExportCommand.isEnabled(mesh: lastMesh)
+        case #selector(exactRender):
+            return ExactRenderCommand.isEnabled(
+                mesh: activeDocument?.mesh, held: activeDocument?.held)
         default:
             break
         }
@@ -297,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         menu.addItem(commandItem("Save As…", #selector(saveModelAs), key: "s", modifiers: [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(commandItem("Export STL…", #selector(exportSTL(_:)), key: "e", modifiers: [.command, .shift]))
+        menu.addItem(ThreeMFExportCommand.menuItem(target: self, action: #selector(export3MF(_:))))
         menu.addItem(.separator())
         menu.addItem(commandItem("Close Tab", #selector(closeTab), key: "w"))
         return menu
@@ -313,11 +319,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         menu.addItem(responderItem("Delete", "delete:"))
         menu.addItem(.separator())
         menu.addItem(responderItem("Select All", "selectAll:", key: "a"))
+        for item in FindBar.editMenuItems() { menu.addItem(item) }
         return menu
     }
 
     private func makeViewMenu() -> NSMenu {
         let menu = NSMenu(title: "View")
+        for item in viewCommands.menuItems() { menu.addItem(item) }
+        menu.addItem(.separator())
         menu.addItem(commandItem("Show Axes", #selector(toggleAxesMenu)))
         menu.addItem(commandItem("Show Orientation", #selector(toggleGizmoMenu)))
         menu.addItem(.separator())
@@ -328,6 +337,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let kernelItem = NSMenuItem(title: "Kernel", action: nil, keyEquivalent: "")
         kernelItem.submenu = kernelMenu
         menu.addItem(kernelItem)
+        menu.addItem(ExactRenderCommand.menuItem(target: self, action: #selector(exactRender)))
+        menu.addItem(.separator())
+        for item in shellConsole.menuItems() { menu.addItem(item) }
         return menu
     }
 
@@ -413,6 +425,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             editorPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 360),
         ])
 
+        autoReload = AutoReloadCoordinator(
+            window: window,
+            noticeHost: editorPane,
+            documents: { [weak self] in self?.documents ?? [] },
+            activeDocument: { [weak self] in self?.activeDocument },
+            render: { [weak self] document in self?.scheduleRenderAfterDebounce(document) })
+
+        shellConsole.activeDocumentName = { [weak self] in self?.activeDocument?.name }
+        shellConsole.textViewForDocument = { [weak self] name in
+            self?.documents.first { $0.name == name }?.textView
+        }
+        shellConsole.activateDocument = { [weak self] name in
+            guard let self, let document = self.documents.first(where: { $0.name == name })
+            else { return }
+            self.select(document)
+        }
+
         sceneView = SCNView()
         sceneView.translatesAutoresizingMaskIntoConstraints = false
         sceneView.allowsCameraControl = true
@@ -439,6 +468,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         split.addArrangedSubview(editorPane)
         split.addArrangedSubview(sceneView)
 
+        shellConsole.pane.translatesAutoresizingMaskIntoConstraints = false
+        shellConsole.pane.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        shellConsole.pane.setContentCompressionResistancePriority(.required, for: .vertical)
+        split.setContentHuggingPriority(.defaultLow, for: .vertical)
+
+        let mainStack = NSStackView(views: [split, shellConsole.pane])
+        mainStack.orientation = .vertical
+        mainStack.spacing = 0
+        mainStack.distribution = .fill
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        split.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true
+        shellConsole.pane.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true
+
         status = NSTextField(labelWithString: "booting…")
         status.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         status.textColor = .secondaryLabelColor
@@ -447,17 +489,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let root = NSView()
         let toolbar = buildToolbar()
         root.addSubview(toolbar)
-        root.addSubview(split)
+        root.addSubview(mainStack)
         root.addSubview(status)
         NSLayoutConstraint.activate([
             toolbar.topAnchor.constraint(equalTo: root.topAnchor),
             toolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             toolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             toolbar.heightAnchor.constraint(equalToConstant: 34),
-            split.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
-            split.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            split.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            split.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -4),
+            mainStack.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -4),
             status.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
             status.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -6),
@@ -491,22 +533,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         sceneView.isPlaying = true
     }
 
-    private func frameCamera(_ mesh: Mesh) {
-        guard let framing = CameraFraming.suggest(for: mesh) else { return }
-        let target = SCNVector3(x: CGFloat(framing.target.x), y: CGFloat(framing.target.y), z: CGFloat(framing.target.z))
-        cameraNode.position = SCNVector3(
-            x: CGFloat(framing.position.x), y: CGFloat(framing.position.y), z: CGFloat(framing.position.z))
-        cameraNode.look(at: target, up: SCNVector3(0, 0, 1), localFront: SCNVector3(0, 0, -1))
-        cameraNode.camera?.zNear = Double(framing.zNear)
-        cameraNode.camera?.zFar = Double(framing.zFar)
-    }
-
     private func preparePipeline() {
         let paths = Paths.resolve()
         for (name, url) in [("Engine", paths.engine), ("Kernel", paths.kernel)] {
             if !FileManager.default.fileExists(atPath: url.path) {
-                status.stringValue = "\(name) not built at \(url.path) — run `dune build` / `cargo build`"
+                let message = "\(name) not built at \(url.path) — run `dune build` / `cargo build`"
+                status.stringValue = message
                 status.textColor = .systemRed
+                shellConsole.record(startupFailure: message)
                 return
             }
         }
@@ -518,8 +552,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             pipeline.kernelBackend = activeBackend
             self.pipeline = pipeline
         } catch {
-            status.stringValue = "failed to start the Engine: \(error)"
+            let message = "failed to start the Engine: \(error)"
+            status.stringValue = message
             status.textColor = .systemRed
+            shellConsole.record(startupFailure: message)
         }
         importer = ScadImporter(binary: paths.scad)
     }
@@ -532,6 +568,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if let storage = textView.textStorage {
             SyntaxHighlighting.apply(to: storage, language: doc.language)
         }
+        doc.held = nil
+        shellConsole.refresh(textView: textView, documentName: doc.name)
+        scheduleRenderAfterDebounce(doc)
+    }
+
+    private func scheduleRenderAfterDebounce(_ doc: Document) {
+        doc.held = nil
         guard doc === activeDocument else { return }
         debounce?.invalidate()
         debounce = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
@@ -541,6 +584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func scheduleRender() {
         guard let pipeline, let doc = activeDocument else { return }
+        let stamp = doc.generation.next()
         let source = doc.source
         let language = doc.language
         renderQueue.async { [weak self] in
@@ -548,25 +592,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             do {
                 let render = try pipeline.render(source: source, language: language)
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e6
-                DispatchQueue.main.async { self?.present(render, ms: ms, for: doc) }
+                let diagnostics = pipeline.frontEndDiagnostics
+                DispatchQueue.main.async {
+                    self?.present(
+                        render, ms: ms, for: doc, quality: .preview, stamp: stamp,
+                        diagnostics: diagnostics)
+                }
             } catch {
-                DispatchQueue.main.async { self?.present(error: error, for: doc) }
+                let diagnostics = pipeline.frontEndDiagnostics
+                DispatchQueue.main.async {
+                    self?.present(error: error, for: doc, stamp: stamp, diagnostics: diagnostics)
+                }
             }
         }
     }
 
-    private func present(_ render: Render, ms: Double, for doc: Document) {
-        guard doc === activeDocument else { return }
-        doc.mesh = render.mesh
-        show(render.mesh)
-        let fidelity = render.isAnalytic ? "analytic" : "fidelity \(render.fidelity)"
-        var line = String(format: "%.0f ms · %d triangles · %@", ms, render.mesh.triangles.count, fidelity)
-        if let backend = render.backend { line += " · \(Self.kernelTitle(backend))" }
-        if !render.degradations.isEmpty {
-            line += " · degraded: " + render.degradations.joined(separator: "; ")
+    private func present(
+        _ render: Render, ms: Double, for doc: Document, quality: RenderQuality,
+        stamp: Int? = nil, diagnostics: [DiagnosticItem] = []
+    ) {
+        if quality == .preview {
+            guard let stamp, doc.generation.isCurrent(stamp) else { return }
+            guard doc === activeDocument else { return }
         }
-        status.stringValue = line
-        status.textColor = render.isAnalytic && render.degradations.isEmpty ? .secondaryLabelColor : .systemOrange
+        doc.mesh = render.mesh
+        doc.held = quality == .exact ? HeldRender(render, milliseconds: ms) : nil
+        if doc === activeDocument {
+            show(render.mesh)
+            viewCommands.meshDidChange(render.mesh)
+            let line = RenderStatus(render, quality: quality, milliseconds: ms)
+            status.stringValue = line.text
+            status.textColor = line.textColor
+        }
+        shellConsole.record(
+            render, documentName: doc.name, textView: doc.textView,
+            degradations: render.degradationDetails, diagnostics: diagnostics)
     }
 
     private func show(_ mesh: Mesh) {
@@ -574,13 +634,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         lastMesh = mesh
         exportButton?.isEnabled = !mesh.triangles.isEmpty
         rebuildAxes(for: mesh)
-        frameCamera(mesh)
     }
 
-    private func present(error: Error, for doc: Document) {
-        guard doc === activeDocument else { return }
-        status.stringValue = "\(error)"
-        status.textColor = .systemRed
+    private func present(
+        error: Error, for doc: Document, action: String? = nil, stamp: Int? = nil,
+        diagnostics: [DiagnosticItem] = []
+    ) {
+        if let stamp {
+            guard doc.generation.isCurrent(stamp) else { return }
+            guard doc === activeDocument else { return }
+        }
+        if doc === activeDocument {
+            status.stringValue = action.map { "\($0) failed: \(error)" } ?? "\(error)"
+            status.textColor = .systemRed
+        }
+        shellConsole.record(
+            failure: error, documentName: doc.name, textView: doc.textView,
+            diagnostics: diagnostics)
     }
 
     @discardableResult
@@ -593,6 +663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         doc.isEdited = edited
         doc.refreshLabel()
         documents.append(doc)
+        autoReload.documentAdded(doc)
         tabView.addTabViewItem(doc.tabItem)
         select(doc)
         if let url { remember(url) }
@@ -600,6 +671,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func select(_ doc: Document) {
+        viewCommands.captureCurrentView()
         suppressTabActivation = true
         tabView.selectTabViewItem(doc.tabItem)
         suppressTabActivation = false
@@ -611,8 +683,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         window.title = doc.name
         window.isDocumentEdited = documents.contains { $0.isEdited }
         updateBadge(for: doc)
-        if let mesh = doc.mesh { show(mesh) }
-        scheduleRender()
+        viewCommands.restoreActiveView()
+        if let held = doc.held {
+            if let mesh = doc.mesh { show(mesh) }
+            status.stringValue = held.status.text
+            status.textColor = held.status.textColor
+        } else {
+            if let mesh = doc.mesh { show(mesh) }
+            scheduleRenderAfterDebounce(doc)
+        }
+        shellConsole.refresh(textView: doc.textView, documentName: doc.name)
+        FindBar.focus(doc.textView)
+        autoReload.activate(doc)
     }
 
     private func updateBadge(for doc: Document) {
@@ -622,6 +704,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         } else {
             badge.onClick = nil
         }
+    }
+
+    func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
+        guard !suppressTabActivation else { return }
+        viewCommands.captureCurrentView()
     }
 
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
@@ -650,21 +737,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let source = doc.source
         let base = doc.url?.deletingLastPathComponent()
         let from = doc.name
+        let textView = doc.textView
         status.stringValue = "converting \(from)…"
         status.textColor = .secondaryLabelColor
         renderQueue.async { [weak self] in
             do {
-                let model = try importer.toModel(source: source, baseDirectory: base)
+                let output = try importer.model(source: source, baseDirectory: base)
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    self.shellConsole.record(frontEnd: output, documentName: from)
                     let name = (from as NSString).deletingPathExtension + ".ocad"
                     self.addDocument(
-                        .openvcad, source: model, url: nil, edited: true, suggestedName: name)
+                        .openvcad, source: output.text, url: nil, edited: true, suggestedName: name)
                     self.status.stringValue = "converted \(from) to OpenVCAD"
                     self.status.textColor = .secondaryLabelColor
                 }
             } catch {
-                DispatchQueue.main.async { self?.report(error, while: "convert \(from)") }
+                let diagnostics = (error as? ScadImportError)?.diagnostics ?? []
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.shellConsole.record(
+                        failure: error, documentName: from, textView: textView,
+                        diagnostics: diagnostics)
+                    self.report(error, while: "convert \(from)")
+                }
             }
         }
     }
@@ -746,6 +842,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             try ModelFile.write(doc.source, to: url)
             doc.setURL(url)
             markEdited(doc, false)
+            autoReload.documentSaved(doc)
             if doc === activeDocument {
                 window.representedURL = url
                 window.title = doc.name
@@ -777,6 +874,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         tabView.removeTabViewItem(doc.tabItem)
         suppressTabActivation = false
         documents.removeAll { $0 === doc }
+        autoReload.documentClosed(doc)
         if documents.isEmpty {
             window.performClose(nil)
         } else if let active = activeDocument {
@@ -865,11 +963,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         guard let pipeline else { return }
         let source = doc.source
         let language = doc.language
+        let heldMesh = doc.held != nil ? doc.mesh : nil
         status.stringValue = "exporting STL…"
         status.textColor = .secondaryLabelColor
         renderQueue.async { [weak self] in
             do {
-                let mesh = try pipeline.exportSTL(source: source, language: language, to: url)
+                let mesh: Mesh
+                if let heldMesh {
+                    mesh = try pipeline.exportSTL(mesh: heldMesh, to: url)
+                } else {
+                    mesh = try pipeline.exportSTL(source: source, language: language, to: url)
+                }
                 DispatchQueue.main.async {
                     self?.status.stringValue =
                         "exported \(mesh.triangles.count) triangles to \(url.lastPathComponent)"
@@ -879,6 +983,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 DispatchQueue.main.async { self?.report(error, while: "export") }
             }
         }
+    }
+
+    @objc private func export3MF(_ sender: Any?) {
+        guard let pipeline, let doc = activeDocument, let mesh = lastMesh,
+            !mesh.triangles.isEmpty
+        else {
+            status.stringValue = "nothing to export yet"
+            status.textColor = .systemOrange
+            return
+        }
+        ThreeMFExportCommand.present(
+            on: window, documentName: doc.name, source: doc.source, language: doc.language,
+            pipeline: pipeline, queue: renderQueue,
+            status: { [weak self] text, color in
+                self?.status.stringValue = text
+                self?.status.textColor = color
+            },
+            failure: { [weak self] error in self?.report(error, while: "export") })
+    }
+
+    @objc private func exactRender() {
+        guard let pipeline, let doc = activeDocument,
+            ExactRenderCommand.isEnabled(mesh: doc.mesh, held: doc.held)
+        else { return }
+        let source = doc.source
+        let language = doc.language
+        ExactRenderCommand.run(
+            pipeline, source: source, language: language, on: renderQueue,
+            completion: { [weak self] render, ms in
+                guard let self else { return }
+                self.present(
+                    render, ms: ms, for: doc, quality: .exact,
+                    diagnostics: self.pipeline?.frontEndDiagnostics ?? [])
+            },
+            failure: { [weak self] error in
+                guard let self else { return }
+                self.present(
+                    error: error, for: doc, action: "exact render",
+                    diagnostics: self.pipeline?.frontEndDiagnostics ?? [])
+            })
     }
 
     @objc private func toggleAxes(_ sender: NSButton) {
@@ -1076,8 +1220,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         guard let backend = sender.representedObject as? String else { return }
         selectedBackend = backend
         pipeline?.kernelBackend = backend
+        for doc in documents { doc.held = nil }
+        shellConsole.record(backendChange: backend)
         scheduleRender()
     }
+}
+
+extension AppDelegate: ViewCommandsHost {
+    var sceneViewport: SCNView { sceneView }
+    var viewportCamera: SCNNode { cameraNode }
+    var activeViewDocument: Document? { activeDocument }
+
+    func viewState(of document: Document) -> ViewState { document.view }
+    func setViewState(_ state: ViewState, of document: Document) { document.view = state }
 }
 
 final class PassthroughSCNView: SCNView {

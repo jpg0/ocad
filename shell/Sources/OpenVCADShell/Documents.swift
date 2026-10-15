@@ -6,6 +6,9 @@ final class Document {
     var url: URL?
     var isEdited = false
     var mesh: Mesh?
+    var held: HeldRender?
+    var generation = RenderGeneration()
+    var view = ViewState()
 
     let textView: EditorTextView
     let scrollView: NSScrollView
@@ -36,6 +39,7 @@ final class Document {
         text.insertionPointColor = Darcula.caret
         text.selectedTextAttributes = [.backgroundColor: Darcula.selection]
         text.typingAttributes = SyntaxHighlighting.baseAttributes()
+        FindBar.configure(text)
         text.string = source
         if let storage = text.textStorage { SyntaxHighlighting.apply(to: storage, language: language) }
         scroll.documentView = text

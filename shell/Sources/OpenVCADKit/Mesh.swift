@@ -109,6 +109,101 @@ public struct Mesh: Equatable {
     }
 }
 
+public struct MeshTopology {
+    public let welded: Mesh
+    public let droppedDegenerateTriangles: Int
+    public let openEdges: Int
+    public let overusedEdges: Int
+    public let inconsistentEdges: Int
+
+    public var isManifold: Bool {
+        openEdges == 0 && overusedEdges == 0 && inconsistentEdges == 0
+    }
+}
+
+private struct VertexKey: Hashable {
+    let x: UInt32
+    let y: UInt32
+    let z: UInt32
+}
+
+private struct EdgeKey: Hashable {
+    let lo: UInt32
+    let hi: UInt32
+}
+
+private struct EdgeUse {
+    var total = 0
+    var forward = 0
+}
+
+extension Mesh {
+    public func topology() -> MeshTopology {
+        var index: [VertexKey: UInt32] = [:]
+        var weldedVertices: [Mesh.Vertex] = []
+        var weldedTriangles: [Mesh.Triangle] = []
+        var edges: [EdgeKey: EdgeUse] = [:]
+        var dropped = 0
+
+        index.reserveCapacity(vertices.count)
+        weldedVertices.reserveCapacity(vertices.count)
+        weldedTriangles.reserveCapacity(triangles.count)
+        edges.reserveCapacity(triangles.count * 3)
+
+        func key(of source: UInt32) -> VertexKey {
+            let v = vertices[Int(source)]
+            return VertexKey(x: v.x.bitPattern, y: v.y.bitPattern, z: v.z.bitPattern)
+        }
+
+        func mapped(_ source: UInt32, _ key: VertexKey) -> UInt32 {
+            if let existing = index[key] { return existing }
+            let created = UInt32(weldedVertices.count)
+            index[key] = created
+            weldedVertices.append(vertices[Int(source)])
+            return created
+        }
+
+        func use(_ from: UInt32, _ to: UInt32) {
+            let key = EdgeKey(lo: Swift.min(from, to), hi: Swift.max(from, to))
+            var seen = edges[key] ?? EdgeUse()
+            seen.total += 1
+            if from < to { seen.forward += 1 }
+            edges[key] = seen
+        }
+
+        for t in triangles {
+            let ka = key(of: t.a), kb = key(of: t.b), kc = key(of: t.c)
+            if ka == kb || kb == kc || ka == kc {
+                dropped += 1
+                continue
+            }
+            let a = mapped(t.a, ka), b = mapped(t.b, kb), c = mapped(t.c, kc)
+            weldedTriangles.append(Mesh.Triangle(a: a, b: b, c: c))
+            use(a, b)
+            use(b, c)
+            use(c, a)
+        }
+
+        var open = 0, overused = 0, inconsistent = 0
+        for seen in edges.values {
+            if seen.total == 1 {
+                open += 1
+            } else if seen.total == 2 {
+                if seen.forward != 1 { inconsistent += 1 }
+            } else {
+                overused += 1
+            }
+        }
+
+        return MeshTopology(
+            welded: Mesh(vertices: weldedVertices, triangles: weldedTriangles),
+            droppedDegenerateTriangles: dropped,
+            openEdges: open,
+            overusedEdges: overused,
+            inconsistentEdges: inconsistent)
+    }
+}
+
 private extension Data {
     mutating func appendLittleEndian(_ value: UInt32) {
         var littleEndian = value.littleEndian

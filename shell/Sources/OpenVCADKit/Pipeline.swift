@@ -4,9 +4,21 @@ public struct Render {
     public let mesh: Mesh
     public let fidelity: String
     public let degradations: [String]
+    public let degradationDetails: [Degradation]
     public let backend: String?
 
     public var isAnalytic: Bool { fidelity == "analytic" }
+
+    public init(
+        mesh: Mesh, fidelity: String, degradations: [String],
+        degradationDetails: [Degradation] = [], backend: String?
+    ) {
+        self.mesh = mesh
+        self.fidelity = fidelity
+        self.degradations = degradations
+        self.degradationDetails = degradationDetails
+        self.backend = backend
+    }
 }
 
 public enum OpenVCADError: Error, CustomStringConvertible {
@@ -30,6 +42,22 @@ public final class Pipeline {
 
     public var kernelBackend: String?
 
+    private let diagnosticsLock = NSLock()
+    private var diagnosticsStorage: [DiagnosticItem] = []
+
+    public var frontEndDiagnostics: [DiagnosticItem] {
+        get {
+            diagnosticsLock.lock()
+            defer { diagnosticsLock.unlock() }
+            return diagnosticsStorage
+        }
+        set {
+            diagnosticsLock.lock()
+            defer { diagnosticsLock.unlock() }
+            diagnosticsStorage = newValue
+        }
+    }
+
     public static let previewTessellationDeg = 15.0
     public static let exportTessellationDeg = 2.0
 
@@ -45,6 +73,7 @@ public final class Pipeline {
         source: String, language: DocumentLanguage, deadlineMS: Int = 2000,
         tessellationDeg: Double = Pipeline.previewTessellationDeg
     ) throws -> Render {
+        frontEndDiagnostics = []
         let requestJSON: String
         switch language {
         case .openvcad:
@@ -58,8 +87,12 @@ public final class Pipeline {
             }
         case .openscad:
             do {
-                requestJSON = try importer.toRequest(source: source, tessellationDeg: tessellationDeg)
+                let output = try importer.request(
+                    source: source, tessellationDeg: tessellationDeg)
+                requestJSON = output.text
+                frontEndDiagnostics = output.diagnostics
             } catch let error as ScadImportError {
+                frontEndDiagnostics = error.diagnostics
                 throw OpenVCADError.openSCAD(message: error.description)
             }
         }
@@ -72,6 +105,7 @@ public final class Pipeline {
             mesh: result.mesh,
             fidelity: result.summary.fidelity,
             degradations: result.summary.degradations.map(\.message),
+            degradationDetails: result.summary.degradations,
             backend: result.summary.backend)
     }
 
@@ -104,5 +138,11 @@ public final class Pipeline {
     @discardableResult
     public func exportSTL(model: String, to url: URL) throws -> Mesh {
         try exportSTL(source: model, language: .openvcad, to: url)
+    }
+
+    @discardableResult
+    public func exportSTL(mesh: Mesh, to url: URL) throws -> Mesh {
+        try mesh.binarySTL().write(to: url, options: .atomic)
+        return mesh
     }
 }

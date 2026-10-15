@@ -66,5 +66,25 @@
             </array>
         </dict>
     </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>org.3mf.3dmanufacturing-3dmodel</string>
+            <key>UTTypeDescription</key>
+            <string>3D Manufacturing Format</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>3mf</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>
