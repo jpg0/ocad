@@ -33,7 +33,13 @@ The output format comes from `--to`, else the output extension, else JSON.
 `include`/`use` against a directory other than the input file's (the Shell passes
 an unsaved buffer's document directory; for stdin the default is `.`).
 Diagnostics go to stderr with a phase and position; warnings (ignored attributes,
-`undef` reads) are prefixed `warning:`.
+`undef` reads) are prefixed `warning:`. `--diagnostics json` turns that stderr
+into one JSON object per event —
+`{"kind":"error","phase":"parse","line":3,"col":5,"message":"expected `)`, found `;`}`,
+`{"kind":"warning","phase":null,"line":4,"col":9,"message":"…"}`,
+`{"kind":"echo","phase":null,"line":7,"col":5,"message":"hi"}` — leaving stdout
+and the exit status untouched, so the Shell can mark an error where the front-end
+found it instead of parsing `line N, column M` back out of the prose.
 
 ## The frame is preserved
 

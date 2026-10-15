@@ -57,5 +57,8 @@ fn the_constants_are_not_defined_without_the_include() {
 fn a_bosl2_constructor_honours_an_anchor_constant() {
     let tree = json("include <BOSL2/std.scad>\ncuboid([10,10,10], anchor=BOTTOM);");
     assert!(tree.contains("Cube"), "got:\n{tree}");
-    assert!(tree.contains("Translate"), "the anchor should become a translate:\n{tree}");
+    assert!(
+        tree.contains("Translate"),
+        "the anchor should become a translate:\n{tree}"
+    );
 }

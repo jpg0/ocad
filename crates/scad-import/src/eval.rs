@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::diag::Diag;
+use crate::diagnostics::Warning;
 use crate::libraries::{self, Library};
 use crate::shape::{self, Shape};
 use crate::value::{range_values, Closure, Env, Value};
@@ -15,7 +16,7 @@ const MAX_INCLUDE_DEPTH: usize = 64;
 
 pub struct Imported {
     pub shape: Shape,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 pub(crate) struct UserModule {
@@ -78,7 +79,7 @@ pub struct Evaluator {
     base_dir: PathBuf,
     include_stack: Vec<PathBuf>,
     libraries: BTreeSet<Library>,
-    pub(crate) warnings: Vec<String>,
+    pub(crate) warnings: Vec<Warning>,
     frames: Vec<Rc<Frame>>,
     definitions: Vec<Rc<Definitions>>,
     root_override: Option<Shape>,
@@ -572,9 +573,10 @@ impl Evaluator {
         if let Some(v) = env.get(name) {
             return v;
         }
-        self.warn(format!(
-            "{pos}: `{name}` is undefined; treating it as `undef`"
-        ));
+        self.warn(
+            pos,
+            format!("`{name}` is undefined; treating it as `undef`"),
+        );
         Value::Undef
     }
 
@@ -651,14 +653,17 @@ impl Evaluator {
             }
         }
         if next < eargs.positional.len() {
-            self.warn(format!(
-                "{pos}: {} extra positional argument(s) ignored",
-                eargs.positional.len() - next
-            ));
+            self.warn(
+                pos,
+                format!(
+                    "{} extra positional argument(s) ignored",
+                    eargs.positional.len() - next
+                ),
+            );
         }
         for name in eargs.named.keys() {
             if !params.iter().any(|p| &p.name == name) {
-                self.warn(format!("{pos}: unknown named argument `{name}` ignored"));
+                self.warn(pos, format!("unknown named argument `{name}` ignored"));
             }
         }
         Ok(scope)
@@ -816,9 +821,10 @@ impl Evaluator {
         Ok(canonical)
     }
 
-    pub(crate) fn warn(&mut self, message: String) {
-        if !self.warnings.contains(&message) {
-            self.warnings.push(message);
+    pub(crate) fn warn(&mut self, pos: Pos, message: impl Into<String>) {
+        let warning = Warning::new(pos, message);
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
         }
     }
 

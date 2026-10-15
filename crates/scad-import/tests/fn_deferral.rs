@@ -5,6 +5,9 @@ fn warnings(src: &str) -> Vec<String> {
     import(src, ".")
         .unwrap_or_else(|e| panic!("import {src:?} failed: {e}"))
         .warnings
+        .into_iter()
+        .map(|w| w.message)
+        .collect()
 }
 
 fn only(src: &str) -> String {

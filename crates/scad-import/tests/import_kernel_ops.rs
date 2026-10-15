@@ -135,7 +135,7 @@ fn offset_prefers_r_over_delta() {
     let imported = import("offset(r=2, delta=3) square(4);", ".").expect("import");
     assert_eq!(imported.warnings.len(), 1, "{:?}", imported.warnings);
     assert!(
-        imported.warnings[0].contains("`delta`"),
+        imported.warnings[0].message.contains("`delta`"),
         "dropping `delta` must not be silent: {:?}",
         imported.warnings
     );
@@ -172,7 +172,7 @@ fn offset_ignores_a_distance_that_is_not_a_number() {
     }
     assert_eq!(imported.warnings.len(), 1, "{:?}", imported.warnings);
     assert!(
-        imported.warnings[0].contains("`r`"),
+        imported.warnings[0].message.contains("`r`"),
         "{:?}",
         imported.warnings
     );

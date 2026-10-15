@@ -4,6 +4,12 @@ pub struct Pos {
     pub col: u32,
 }
 
+impl Pos {
+    pub fn is_present(self) -> bool {
+        self.line >= 1 && self.col >= 1
+    }
+}
+
 impl std::fmt::Display for Pos {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "line {}, column {}", self.line, self.col)

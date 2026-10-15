@@ -2,6 +2,7 @@ pub mod ast;
 mod bosl2;
 mod builtins;
 pub mod diag;
+pub mod diagnostics;
 pub mod dsl;
 pub mod eval;
 mod facets;
@@ -16,6 +17,7 @@ pub mod value;
 use std::path::Path;
 
 pub use diag::{Diag, Phase};
+pub use diagnostics::{Mode, Warning};
 pub use eval::Imported;
 pub use shape::Shape;
 

@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use scad_import::{dsl, import, tree, Diag};
+use scad_import::{diagnostics, dsl, import, tree, Diag, Mode};
 
 const HELP: &str = "\
 scad-import — convert OpenSCAD (.scad) to a Geometry tree, a Modelling DSL Model,
@@ -19,6 +19,7 @@ OPTIONS:
     -t, --to <FORMAT>   json | ml | stl. Defaults to the output extension, then json.
         --deg <DEGREES> Tessellation tolerance for STL (default 15).
         --base-dir <DIR> Resolve `include`/`use` against DIR, not the input's.
+        --diagnostics <MODE> text | json diagnostics on stderr (default text).
     -o, --output <PATH> Same as the positional [output].
     -h, --help          Print this help.
     -V, --version       Print the version.
@@ -28,6 +29,7 @@ EXAMPLES:
     scad-import part.scad part.ml
     scad-import part.scad part.stl
     cat part.scad | scad-import - --to json
+    cat part.scad | scad-import - --to json --diagnostics json
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,22 +66,39 @@ struct Config {
     to: Option<Format>,
     deg: f64,
     base_dir: Option<PathBuf>,
+    diagnostics: Mode,
+}
+
+enum Failure {
+    Diagnostic(Diag),
+    Message(String),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure::Message(message)
+    }
 }
 
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
+        Err(Failure::Diagnostic(diag)) => {
+            diagnostics::emit_error(&diag);
+            ExitCode::FAILURE
+        }
+        Err(Failure::Message(message)) => {
             eprintln!("scad-import: {message}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<(), Failure> {
     let Some(config) = parse_args(std::env::args().skip(1).collect())? else {
         return Ok(());
     };
+    diagnostics::set_mode(config.diagnostics);
 
     let base_dir = config.base_dir.clone().unwrap_or_else(|| {
         if config.input == "-" {
@@ -95,9 +114,9 @@ fn run() -> Result<(), String> {
 
     let source = read_input(&config.input).map_err(|e| format!("cannot read input: {e}"))?;
 
-    let imported = import(&source, &base_dir).map_err(render_diag)?;
+    let imported = import(&source, &base_dir).map_err(Failure::Diagnostic)?;
     for w in &imported.warnings {
-        eprintln!("scad-import: warning: {w}");
+        diagnostics::emit_warning(w);
     }
 
     let format = config
@@ -137,16 +156,13 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn render_diag(diag: Diag) -> String {
-    diag.to_string()
-}
-
 fn parse_args(args: Vec<String>) -> Result<Option<Config>, String> {
     let mut positional: Vec<String> = Vec::new();
     let mut to: Option<Format> = None;
     let mut output: Option<String> = None;
     let mut deg: f64 = 15.0;
     let mut base_dir: Option<PathBuf> = None;
+    let mut diagnostics = Mode::Text;
 
     let mut i = 0;
     while i < args.len() {
@@ -184,6 +200,14 @@ fn parse_args(args: Vec<String>) -> Result<Option<Config>, String> {
                 let v = args.get(i).ok_or("--base-dir needs a directory")?;
                 base_dir = Some(PathBuf::from(v));
             }
+            "--diagnostics" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or("--diagnostics needs a mode (text|json)")?;
+                diagnostics = Mode::parse(v)
+                    .ok_or_else(|| format!("--diagnostics: unknown mode `{v}` (text|json)"))?;
+            }
             "-" => positional.push("-".to_string()),
             other if other.starts_with('-') && other.len() > 1 => {
                 return Err(format!("unknown option `{other}` (try --help)"));
@@ -207,6 +231,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Config>, String> {
         to,
         deg,
         base_dir,
+        diagnostics,
     }))
 }
 

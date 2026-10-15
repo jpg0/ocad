@@ -1579,9 +1579,10 @@ does not implement",
     let verbose = flag(args, "verbose", 9);
     let (rounded, factors) = rounded_path(&points, rounding, size, closed, segs, pos)?;
     if verbose {
-        ev.warn(format!(
-            "{pos}: round_corners(): roundover scale factors {factors:?}"
-        ));
+        ev.warn(
+            pos,
+            format!("round_corners(): roundover scale factors {factors:?}"),
+        );
     }
     Ok(rounded)
 }

@@ -138,7 +138,7 @@ pub(crate) fn call_module(
                 .map(Value::str_form)
                 .chain(args.named.values().map(Value::str_form))
                 .collect();
-            eprintln!("ECHO: {}", message.join(", "));
+            crate::diagnostics::emit_echo(pos, &message.join(", "));
             Ok(children_union(ev, children, env)?)
         }
         "assert" => {
@@ -699,16 +699,16 @@ fn offset(
         "offset()",
         &["r", "delta", "chamfer", "convexity"],
     )?;
-    let r = offset_number(ev, args, "r", 0);
-    let delta = offset_number(ev, args, "delta", 1);
-    let chamfer = offset_chamfer(ev, args);
+    let r = offset_number(ev, args, "r", 0, pos);
+    let delta = offset_number(ev, args, "delta", 1, pos);
+    let chamfer = offset_chamfer(ev, args, pos);
     let (delta, join) = match (r, delta) {
         (Some(r), delta) => {
             if delta.is_some() {
                 ev.warn(
+                    pos,
                     "offset(): `delta` is ignored because `r` is defined too, as OpenSCAD does; `r` \
-                     grows the outline with a round join and `delta` with a sharp one"
-                        .to_string(),
+                     grows the outline with a round join and `delta` with a sharp one",
                 );
             }
             (r, OffsetJoin::Round)
@@ -740,33 +740,45 @@ fn offset(
     }))
 }
 
-fn offset_number(ev: &mut Evaluator, args: &EArgs, name: &str, idx: usize) -> Option<f64> {
+fn offset_number(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    name: &str,
+    idx: usize,
+    pos: Pos,
+) -> Option<f64> {
     let value = args.get(name, idx)?;
     match value.strict_num() {
         Some(n) => Some(n),
         None => {
             if !value.is_undef() {
-                ev.warn(format!(
-                    "offset(): `{name}` is {}, which OpenSCAD does not read as a distance and so \
-                     ignores; the importer reads it the same way, so `{name}` has no effect",
-                    value.type_name()
-                ));
+                ev.warn(
+                    pos,
+                    format!(
+                        "offset(): `{name}` is {}, which OpenSCAD does not read as a distance and so \
+                         ignores; the importer reads it the same way, so `{name}` has no effect",
+                        value.type_name()
+                    ),
+                );
             }
             None
         }
     }
 }
 
-fn offset_chamfer(ev: &mut Evaluator, args: &EArgs) -> bool {
+fn offset_chamfer(ev: &mut Evaluator, args: &EArgs, pos: Pos) -> bool {
     match args.get("chamfer", 2) {
         None | Some(Value::Undef) | Some(Value::Bool(false)) => false,
         Some(Value::Bool(true)) => true,
         Some(other) => {
-            ev.warn(format!(
-                "offset(): `chamfer` is {}, not a boolean, and OpenSCAD only chamfers when it is \
-                 `true`; the importer reads it the same way, so the offset keeps a sharp join",
-                other.type_name()
-            ));
+            ev.warn(
+                pos,
+                format!(
+                    "offset(): `chamfer` is {}, not a boolean, and OpenSCAD only chamfers when it is \
+                     `true`; the importer reads it the same way, so the offset keeps a sharp join",
+                    other.type_name()
+                ),
+            );
             false
         }
     }

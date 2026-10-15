@@ -92,15 +92,18 @@ pub(crate) fn warn_deferred(ev: &mut Evaluator, pos: Pos, primitive: &str, facet
         return;
     }
     let flat = 100.0 * (1.0 - (PI / f64::from(facets.count)).cos());
-    ev.warn(format!(
-        "{pos}: {primitive} resolves to {} facets from {}, but the importer defers the resolution of \
-         3D curved primitives (ADR-0009), so the Kernel builds the smooth analytic solid; at {} \
-         facets the flat sits {flat:.1}% of the radius inside the surface, so this is a different \
-         shape, not a coarser mesh",
-        facets.count,
-        facets.source.describe(),
-        facets.count
-    ));
+    ev.warn(
+        pos,
+        format!(
+            "{primitive} resolves to {} facets from {}, but the importer defers the resolution of \
+             3D curved primitives (ADR-0009), so the Kernel builds the smooth analytic solid; at {} \
+             facets the flat sits {flat:.1}% of the radius inside the surface, so this is a different \
+             shape, not a coarser mesh",
+            facets.count,
+            facets.source.describe(),
+            facets.count
+        ),
+    );
 }
 
 pub(crate) fn profile_radius(s: &Shape) -> Option<f64> {
