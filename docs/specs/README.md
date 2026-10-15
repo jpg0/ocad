@@ -1,0 +1,67 @@
+# Product specs
+
+One file per feature: `docs/specs/<feature>.md`. Each is a **PRODUCT.md** — the
+behaviour we want and how we would know we got it — written before the code, and
+kept true afterwards. Decisions of record live in `docs/adr/`; this directory
+holds what the app should *do*.
+
+A spec is not a plan. It describes behaviour an engineer could implement without
+having been in the conversation that produced it, and it says what the feature
+deliberately does **not** do, by name.
+
+## Structure
+
+1. **Title and one-line summary.**
+2. **Why** — the user-facing problem, in terms of daily-driver usability.
+3. **Behaviour** — the detailed rules. Prefer a rule to a description. Cover the
+   edge cases: what happens when something is missing, when a document is the
+   wrong language, when the user does the thing in the wrong order.
+4. **Where it lives** — which part is `OpenVCADKit` logic and which is AppKit
+   drawing, per ADR-0011.
+5. **Not in this feature** — scope exclusions, named explicitly.
+6. **Validation** — how we would know it works: the headless tests that should
+   exist, plus any check that genuinely needs a human at the screen.
+
+## The system, so a spec can be grounded
+
+OCaml **Models** (`.ocad` files) evaluate to a **Geometry tree**, the Rust
+**Kernel** tessellates it to a **Mesh**, and a macOS AppKit **Shell** shows a live
+preview. OpenSCAD `.scad` documents go through a Rust front-end (`scad-import`)
+which produces the same Geometry tree, skipping the Engine.
+
+- `shell/` is one Swift package: `OpenVCADKit` is Foundation-only, headless and
+  covered by `swift test`; `OpenVCADShell` is AppKit and has no tests. **ADR-0011
+  requires new behaviour to be Kit logic with thin AppKit wiring** — the whole
+  pipeline is exercised headlessly against the real binaries, which is the only
+  place a GUI can be verified.
+- **ADR-0014** puts documents in tabs, each with a language decided by extension.
+  A `.scad` document renders by running `scad-import --to json` and handing the
+  tree to the Kernel. The buffer is the source of truth for *editing*; since the
+  2026-10-15 amendment the file is also re-read when its identity changes and the
+  document is unedited.
+- **ADR-0012**: a Model is an `.ocad` file; the Shell is deliberately not an
+  `NSDocument` app; recents go through `RecentFiles` in the Kit.
+- **ADR-0015**: View ▸ Kernel selects the backend at runtime.
+- **ADR-0005**: fidelity is explicit. A Model that renders degraded says so;
+  nothing is silently wrong.
+- **ADR-0009** (amended): `$fn`/`$fa`/`$fs` are read for curved primitives and the
+  importer warns when the deferral would change the shape. Those warnings are
+  plain strings on `Imported::warnings`.
+
+Vocabulary is fixed by `CONTEXT.md`: **Model**, **Modelling DSL**, **Geometry
+tree**, **Kernel**, **Engine**, **Shell**, **Mesh**, **Tessellation quality**
+(never `$fn`, "resolution" or "facets" as our own concept), **Anchor**,
+**Attach**, **Document**, **OpenSCAD front-end**.
+
+## Ground rules
+
+- **No code comments** anywhere in the repo. Names carry the *what*; specs and
+  ADRs carry the *why*.
+- **Ground every claim in the code.** Cite the file for behaviour you assert. If
+  you cannot verify something, write that it is unverified rather than guessing —
+  a spec that asserts something false is worse than one that admits a gap.
+- **State a decision as a requirement**, not as an option. Where a decision was
+  made in interview it is settled; work out its consequences rather than
+  reopening it.
+- **Name the exclusions.** A feature's boundaries are as much of the spec as its
+  behaviour.
