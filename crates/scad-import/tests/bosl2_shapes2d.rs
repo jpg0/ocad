@@ -563,8 +563,8 @@ fn ring_refuses_what_it_cannot_build() {
     assert_eq!(d.phase, Phase::Eval);
     assert!(d.message.contains("full"), "{}", d.message);
 
-    let d = diag("ring(r1=5, r2=7, angle=45);");
-    assert!(d.message.contains("angle"), "{}", d.message);
+    let d = diag("ring(r1=5, r2=7, start=45);");
+    assert!(d.message.contains("start"), "{}", d.message);
 
     let d = diag("ring(points=[[0, 0], [3, 3], [5, 2]], ring_width=2);");
     assert!(d.message.contains("points"), "{}", d.message);
@@ -577,6 +577,128 @@ fn ring_refuses_what_it_cannot_build() {
 
     let d = diag("ring(r1=5, r2=7, bob=1);");
     assert!(d.message.contains("bob"), "{}", d.message);
+}
+
+#[test]
+fn ring_angle_builds_a_partial_ring_as_one_polygon() {
+    let points = polygon("ring(r=10, ring_width=-4, angle=90);");
+    let radius = |p: &[f64; 2]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+    assert_eq!(points.len(), 13, "{points:?}");
+    assert_eq!(points.iter().filter(|p| radius(p) > 8.0).count(), 8);
+    for p in &points {
+        assert!(
+            (radius(p) - 10.0).abs() < 1e-9 || (radius(p) - 6.0).abs() < 1e-9,
+            "{p:?} is on neither edge of the ring"
+        );
+        let degrees = p[1].atan2(p[0]).to_degrees();
+        assert!(
+            (-1e-9..=90.0 + 1e-9).contains(&degrees),
+            "{p:?} is outside the swept quarter"
+        );
+    }
+    let xs: Vec<f64> = points.iter().map(|p| p[0]).collect();
+    let ys: Vec<f64> = points.iter().map(|p| p[1]).collect();
+    assert!((xs.iter().cloned().fold(f64::INFINITY, f64::min)).abs() < 1e-9);
+    assert!((ys.iter().cloned().fold(f64::INFINITY, f64::min)).abs() < 1e-9);
+    assert!((xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - 10.0).abs() < 1e-9);
+    assert!((ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn ring_angle_and_the_ring_function_build_the_same_points() {
+    assert_eq!(
+        json("ring(r=10, ring_width=-4, angle=90);"),
+        json("polygon(ring(r=10, ring_width=-4, angle=90));")
+    );
+    assert_eq!(
+        json("ring(r1=6, r2=10, angle=[30, 167]);"),
+        json("polygon(ring(r1=6, r2=10, angle=[30, 167]));")
+    );
+}
+
+#[test]
+fn ring_angle_of_a_full_turn_is_the_full_ring() {
+    let full = json("ring(r=10, ring_width=-4);");
+    assert!(full.contains(r#""type":"Difference""#), "{full}");
+    for src in [
+        "ring(r=10, ring_width=-4, angle=360);",
+        "ring(r=10, ring_width=-4, angle=[0, 360]);",
+        "ring(r=10, ring_width=-4, angle=[10, 370]);",
+        "ring(r=10, ring_width=-4, angle=360, full=false);",
+    ] {
+        assert_eq!(json(src), full, "{src}");
+    }
+}
+
+#[test]
+fn ring_angle_sweeps_from_start_and_follows_its_sign() {
+    let points = polygon("ring(r=10, ring_width=-4, angle=90, start=45);");
+    for p in &points {
+        let degrees = p[1].atan2(p[0]).to_degrees();
+        assert!(
+            (44.999..=135.001).contains(&degrees),
+            "{p:?} is outside the swept quarter"
+        );
+    }
+
+    let points = polygon("ring(r=10, ring_width=-4, angle=[30, 167]);");
+    for p in &points {
+        let degrees = p[1].atan2(p[0]).to_degrees();
+        assert!(
+            (29.999..=167.001).contains(&degrees),
+            "{p:?} is outside the swept arc"
+        );
+    }
+
+    let points = polygon("ring(r=10, ring_width=-4, angle=-90);");
+    let ys: Vec<f64> = points.iter().map(|p| p[1]).collect();
+    assert!(ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max).abs() < 1e-9);
+    assert!((ys.iter().cloned().fold(f64::INFINITY, f64::min) + 10.0).abs() < 1e-9);
+
+    let points = polygon("ring(r=10, ring_width=4, angle=90);");
+    let radius = |p: &[f64; 2]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+    assert!(points
+        .iter()
+        .all(|p| (radius(p) - 10.0).abs() < 1e-9 || (radius(p) - 14.0).abs() < 1e-9));
+
+    let points = polygon("ring(r=10, ring_width=-4, angle=90, n=8);");
+    assert_eq!(points.len(), 16);
+
+    assert!(matches!(
+        root_op("ring(r=10, ring_width=-4, angle=90, spin=90);"),
+        Op::Rotate { .. }
+    ));
+}
+
+#[test]
+fn ring_angle_refuses_what_it_cannot_build() {
+    let d = diag("ring(r=10, ring_width=-4, angle=0);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("non-zero"), "{}", d.message);
+
+    let d = diag("ring(r=10, ring_width=-4, angle=400);");
+    assert!(d.message.contains("full turn"), "{}", d.message);
+
+    let d = diag("ring(r=10, ring_width=-4, angle=[0, 400]);");
+    assert!(d.message.contains("full turn"), "{}", d.message);
+
+    let d = diag("ring(r=10, ring_width=-4, angle=[45, 135], start=45);");
+    assert!(d.message.contains("start"), "{}", d.message);
+
+    let d = diag("ring(r=10, ring_width=-4, angle=90, cw=true);");
+    assert!(d.message.contains("cw"), "{}", d.message);
+
+    let d = diag("ring(r=10, ring_width=-4, angle=90, anchor=[1, 1]);");
+    assert!(d.message.contains("anchor"), "{}", d.message);
+
+    let d = diag("ring(r=10, ring_width=-4, angle=90, cp=[3, 4]);");
+    assert!(d.message.contains("cp"), "{}", d.message);
+
+    let d = diag("ring(r=10, ring_width=-10, angle=90);");
+    assert!(d.message.contains("inner radius"), "{}", d.message);
+
+    let d = diag("ring(r=10, ring_width=-4, angle=0.01);");
+    assert!(d.message.contains("collinear"), "{}", d.message);
 }
 
 #[test]

@@ -346,29 +346,7 @@ single-path partial ring, or call `ring()` as a module",
         Some(v) => Some(number(v, pos, "ring()", "start")?),
         None => None,
     };
-    let (start, sweep) = match angle {
-        Value::List(items) if items.len() == 2 => {
-            if start_arg.is_some() {
-                return Err(Diag::eval(
-                    pos,
-                    "ring(): `start` and a two-element `angle` both set the start of the arc",
-                ));
-            }
-            let from = number(&items[0], pos, "ring()", "angle")?;
-            let to = number(&items[1], pos, "ring()", "angle")?;
-            (from, to - from)
-        }
-        other => (
-            start_arg.unwrap_or(0.0),
-            number(other, pos, "ring()", "angle")?,
-        ),
-    };
-    if !sweep.is_finite() || sweep == 0.0 {
-        return Err(Diag::eval(
-            pos,
-            "ring(): `angle` must sweep a non-zero, finite arc",
-        ));
-    }
+    let (start, sweep) = ring_sweep(angle, start_arg, pos)?;
     let n = match pick(args, "n", 0) {
         Some(v) => Some(number(v, pos, "ring()", "n")?),
         None => None,
@@ -447,7 +425,76 @@ single-path partial ring, or call `ring()` as a module",
     }
     let cp = cp2(pick(args, "cp", 9), pos, "ring()")?;
     let segs = segs_of(args, env);
-    let base = arc_angle_points(n, pass_r, start, sweep, cp, &segs, true);
+    let second = match ring_width {
+        Some(width) => SecondRadius::Width(width),
+        None => SecondRadius::Radius(r.or(r1).unwrap_or(0.0)),
+    };
+    Ok(path_value(partial_ring_points(
+        &PartialRing {
+            n,
+            radius: pass_r,
+            second,
+            start,
+            sweep,
+            cp,
+        },
+        &segs,
+        pos,
+    )?))
+}
+
+#[derive(Clone, Copy)]
+enum SecondRadius {
+    Width(f64),
+    Radius(f64),
+}
+
+fn ring_sweep(angle: &Value, start_arg: Option<f64>, pos: Pos) -> Result<(f64, f64), Diag> {
+    let (start, sweep) = match angle {
+        Value::List(items) if items.len() == 2 => {
+            if start_arg.is_some() {
+                return Err(Diag::eval(
+                    pos,
+                    "ring(): `start` and a two-element `angle` both set the start of the arc",
+                ));
+            }
+            let from = number(&items[0], pos, "ring()", "angle")?;
+            let to = number(&items[1], pos, "ring()", "angle")?;
+            (from, to - from)
+        }
+        other => (
+            start_arg.unwrap_or(0.0),
+            number(other, pos, "ring()", "angle")?,
+        ),
+    };
+    if !sweep.is_finite() || sweep == 0.0 {
+        return Err(Diag::eval(
+            pos,
+            "ring(): `angle` must sweep a non-zero, finite arc",
+        ));
+    }
+    Ok((start, sweep))
+}
+
+struct PartialRing {
+    n: Option<f64>,
+    radius: f64,
+    second: SecondRadius,
+    start: f64,
+    sweep: f64,
+    cp: [f64; 2],
+}
+
+fn partial_ring_points(ring: &PartialRing, segs: &Segs, pos: Pos) -> Result<Vec<[f64; 2]>, Diag> {
+    let PartialRing {
+        n,
+        radius: pass_r,
+        second,
+        start,
+        sweep,
+        cp,
+    } = *ring;
+    let base = arc_angle_points(n, pass_r, start, sweep, cp, segs, true);
     let base = if is_polygon_clockwise(&base) {
         base
     } else {
@@ -456,9 +503,9 @@ single-path partial ring, or call `ring()` as a module",
     let center = base[0];
     let arc1 = base[1..].to_vec();
     let r_actual = norm2(sub2(center, arc1[0]));
-    let new_r = match ring_width {
-        Some(width) => r_actual + width,
-        None => r.or(r1).unwrap_or(0.0),
+    let new_r = match second {
+        SecondRadius::Width(width) => r_actual + width,
+        SecondRadius::Radius(r) => r,
     };
     if new_r <= 0.0 {
         return Err(Diag::eval(pos, "ring(): the ring radius must be positive"));
@@ -473,11 +520,11 @@ single-path partial ring, or call `ring()` as a module",
         add2(center, scale2(unit2(sub2(arc1[mid], center)), new_r)),
         add2(center, scale2(unit2(sub2(arc1[last], center)), new_r)),
     ];
-    let second = arc_points_through(n, pts, &segs, pos)?;
-    let arc2 = if is_polygon_clockwise(&second) {
-        second
+    let through = arc_points_through(n, pts, segs, pos)?;
+    let arc2 = if is_polygon_clockwise(&through) {
+        through
     } else {
-        reverse_polygon(second)
+        reverse_polygon(through)
     };
     let mut out;
     if new_r > r_actual {
@@ -491,7 +538,7 @@ single-path partial ring, or call `ring()` as a module",
         reversed.reverse();
         out.extend(reversed);
     }
-    Ok(path_value(out))
+    Ok(out)
 }
 
 fn arc_path(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
@@ -1172,10 +1219,6 @@ positionally, and nothing beyond them",
         pos,
         &[
             (
-                "angle",
-                "ring(): `angle` makes a partial ring, which is an open path rather than a filled shape",
-            ),
-            (
                 "cp",
                 "ring(): `cp` offsets the ring, which needs an explicit `translate()` in the Geometry tree",
             ),
@@ -1195,10 +1238,6 @@ positionally, and nothing beyond them",
                 "thickness",
                 "ring(): `width` and `thickness` describe the ring from an arc, which the importer does not build",
             ),
-            (
-                "start",
-                "ring(): `start` needs `angle`, which the importer does not build",
-            ),
         ],
     )?;
     for name in ["long", "cw", "ccw"] {
@@ -1206,17 +1245,30 @@ positionally, and nothing beyond them",
             return Err(Diag::eval(
                 pos,
                 format!(
-                    "ring(): `{name}` picks the direction a partial ring sweeps; the importer builds \
-only a full ring"
+                    "ring(): `{name}` picks the direction a partial ring sweeps, which BOSL2 allows \
+only alongside a two-point `arc()`; the importer does not build it"
                 ),
             ));
         }
     }
-    if let Some(v) = args.named("full") {
-        if !v.truthy() {
+    let angle = pick(args, "angle", 5);
+    let start_arg = match pick(args, "start", 14) {
+        Some(v) => Some(number(v, pos, "ring()", "start")?),
+        None => None,
+    };
+    if angle.is_none() {
+        if start_arg.is_some() {
             return Err(Diag::eval(
                 pos,
-                "ring(): `full=false` makes a partial ring, an open path rather than a filled shape",
+                "ring(): `start` needs `angle`, which bounds the arc it starts; without `angle` the \
+ring is full and has no start",
+            ));
+        }
+        if args.named("full").is_some_and(|v| !v.truthy()) {
+            return Err(Diag::eval(
+                pos,
+                "ring(): `full=false` needs `angle` to bound the arc; without it BOSL2 has no arc to \
+build and asserts",
             ));
         }
     }
@@ -1309,21 +1361,55 @@ only a full ring"
     let spin = spin(args, pos, "ring()", 20)?;
     let anchor = shape_anchor2(args.named("anchor"), pos, "ring()", spin)?;
     if anchor != [0.0, 0.0] {
-        return Err(Diag::eval(
-            pos,
-            "ring(): a full ring is built around the origin, so `anchor` can only be [0,0] \
-(the BOSL2 default); wrap the ring in `translate()` otherwise",
-        ));
+        let why = match angle {
+            None => {
+                "a full ring is built around the origin, so `anchor` can only be [0,0] \
+(the BOSL2 default); wrap the ring in `translate()` otherwise"
+            }
+            Some(_) => {
+                "a partial ring is built around the origin, and BOSL2 resolves an anchor on a path by \
+intersecting the anchor ray with the ring's outline, which the importer does not do, so `anchor` can \
+only be [0,0] (the BOSL2 default); wrap the ring in `translate()` otherwise"
+            }
+        };
+        return Err(Diag::eval(pos, format!("ring(): {why}")));
     }
     let segments = circle_segments(args, env, n);
-    let mut s = Shape::Circle {
-        radius: outer,
-        segments,
-    }
-    .difference(Shape::Circle {
-        radius: inner,
-        segments,
-    });
+    let mut s = match angle {
+        None => full_ring(inner, outer, segments),
+        Some(angle) => {
+            let (start, sweep) = ring_sweep(angle, start_arg, pos)?;
+            if sweep.abs() == 360.0 {
+                full_ring(inner, outer, segments)
+            } else if sweep.abs() > 360.0 {
+                return Err(Diag::eval(
+                    pos,
+                    "ring(): `angle` sweeps more than a full turn, which BOSL2 draws as a polygon that \
+overlaps itself; the importer does not build a self-overlapping region",
+                ));
+            } else {
+                let (pass_r, second) = match (r1, r2) {
+                    (Some(a), Some(b)) => (b, SecondRadius::Radius(a)),
+                    _ => (
+                        r.unwrap_or(0.0),
+                        SecondRadius::Width(ring_width.unwrap_or(0.0)),
+                    ),
+                };
+                Shape::Polygon(partial_ring_points(
+                    &PartialRing {
+                        n,
+                        radius: pass_r,
+                        second,
+                        start,
+                        sweep,
+                        cp: [0.0, 0.0],
+                    },
+                    &segs_of(args, env),
+                    pos,
+                )?)
+            }
+        }
+    };
     let parent = attachments::Parent::Unmeasurable(
         "a ring is a 2D region of two paths, and BOSL2 measures its anchors by intersecting the \
          anchor direction with those paths; the importer does not intersect them",
@@ -1332,6 +1418,17 @@ only a full ring"
         s = s.union(c);
     }
     Ok(Some(s.rotate([0.0, 0.0, spin])))
+}
+
+fn full_ring(inner: f64, outer: f64, segments: u32) -> Shape {
+    Shape::Circle {
+        radius: outer,
+        segments,
+    }
+    .difference(Shape::Circle {
+        radius: inner,
+        segments,
+    })
 }
 
 fn ellipse(
