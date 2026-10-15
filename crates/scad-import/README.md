@@ -128,9 +128,10 @@ approximated: the two-anchor `attach(parent, child)` and its `align=`/`inside=`/
 `attachable()`'s `axis=`/`offset=`/`cp=`, `thread_helix`, and any BOSL2-only
 argument the front-end cannot read.
 
-The Modelling DSL has no 2D or extrusion vocabulary, so a model that contains 2D
-geometry is not printable as a Model; `--to ml` emits a `failwith` for that
-subtree rather than an approximation. The Geometry tree is the faithful output.
+The Modelling DSL covers every Geometry-tree op (ADR-0017), so `--to ml` prints
+any model it can import, and the Model evaluates to the same tree — the same
+triangle count and bounds, checked across the corpus. The one thing a Model does
+not carry is the 3D `$fn` resolution, which ADR-0009 defers in both languages.
 
 ## Divergences from OpenSCAD worth knowing
 

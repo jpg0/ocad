@@ -1,3 +1,5 @@
+use kernel_host::geometry::{EdgeKind, EdgeSet, OffsetJoin, SweepCap};
+
 use crate::shape::Shape;
 
 pub fn to_dsl(shape: &Shape) -> String {
@@ -113,48 +115,236 @@ fn emit(s: &Shape, out: &mut String) {
             emit(child, out);
             out.push(')');
         }
-        Shape::Square { .. }
-        | Shape::Circle { .. }
-        | Shape::Polygon(_)
-        | Shape::LinearExtrude { .. } => {
-            out.push_str(
-                "(failwith \"the Modelling DSL cannot express 2D shapes or extrusion; export this document as a Geometry tree instead\")",
-            );
+        Shape::Square { size, center } => {
+            out.push_str("(square ~size:");
+            tuple2(size, out);
+            if !*center {
+                out.push_str(" ~anchor:(dir [left; front])");
+            }
+            out.push_str(" ())");
         }
-        Shape::EdgeBlend { .. } => {
-            out.push_str(
-                "(failwith \"the Modelling DSL cannot express an edge blend, whether it rounds \
-                 every edge or a chosen set of them; export this document as a Geometry tree \
-                 instead\")",
-            );
+        Shape::Circle { radius, segments } => {
+            out.push_str("(circle ~radius:");
+            num(*radius, out);
+            out.push_str(&format!(" ~segments:{segments} ())"));
         }
-        Shape::Hull(_)
-        | Shape::Offset { .. }
-        | Shape::RotateExtrude { .. }
-        | Shape::Projection { .. }
-        | Shape::Resize { .. }
-        | Shape::Affine { .. } => {
-            out.push_str(
-                "(failwith \"the Modelling DSL cannot express hull, offset, revolve, projection, resize or a general transform; export this document as a Geometry tree instead\")",
-            );
+        Shape::Polygon(points) => {
+            out.push_str("(polygon ");
+            list2(points, out);
+            out.push(')');
         }
-        Shape::Polyhedron { .. } => {
-            out.push_str(
-                "(failwith \"the Modelling DSL cannot express a polyhedron; export this document as a Geometry tree instead\")",
-            );
+        Shape::LinearExtrude {
+            child,
+            height,
+            center,
+            twist,
+            scale,
+            slices,
+        } => {
+            out.push_str("(linear_extrude ~height:");
+            num(*height, out);
+            out.push_str(&format!(" ~center:{center} ~twist:"));
+            num(*twist, out);
+            out.push_str(" ~scale:");
+            tuple2(scale, out);
+            out.push_str(&format!(" ~slices:{slices} "));
+            emit(child, out);
+            out.push(')');
         }
-        Shape::Sweep { .. } => {
-            out.push_str(
-                "(failwith \"the Modelling DSL cannot express a sweep; export this document as a Geometry tree instead\")",
-            );
+        Shape::EdgeBlend {
+            child,
+            treatments,
+            trimcorners,
+        } => {
+            out.push_str(&format!("(edge_blend ~trimcorners:{trimcorners} ~treatments:["));
+            for (i, treatment) in treatments.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                out.push('(');
+                out.push_str(match treatment.kind {
+                    EdgeKind::Fillet => "fillet",
+                    EdgeKind::Chamfer => "chamfer",
+                });
+                out.push_str(" ~size:");
+                num(treatment.size, out);
+                out.push(' ');
+                edge_set(treatment.edges, out);
+                out.push(')');
+            }
+            out.push_str("] ");
+            emit(child, out);
+            out.push(')');
         }
-        Shape::Loft { .. } => {
-            out.push_str(
-                "(failwith \"the Modelling DSL cannot express a loft between offset layers of a \
-                 profile; export this document as a Geometry tree instead\")",
-            );
+        Shape::Hull(child) => {
+            out.push_str("(hull ");
+            emit(child, out);
+            out.push(')');
+        }
+        Shape::Offset {
+            child,
+            delta,
+            segments,
+            join,
+        } => {
+            out.push_str("(offset ~delta:");
+            num(*delta, out);
+            out.push_str(&format!(
+                " ~segments:{segments} ~join:{} ",
+                match join {
+                    OffsetJoin::Round => "Round",
+                    OffsetJoin::Sharp => "Sharp",
+                    OffsetJoin::Chamfer => "Chamfer",
+                }
+            ));
+            emit(child, out);
+            out.push(')');
+        }
+        Shape::RotateExtrude {
+            child,
+            angle,
+            segments,
+        } => {
+            out.push_str("(rotate_extrude ~angle:");
+            num(*angle, out);
+            out.push_str(&format!(" ~segments:{segments} "));
+            emit(child, out);
+            out.push(')');
+        }
+        Shape::Projection { child, cut } => {
+            out.push_str(&format!("(projection ~cut:{cut} "));
+            emit(child, out);
+            out.push(')');
+        }
+        Shape::Resize { child, size, auto } => {
+            out.push_str("(resize ~size:");
+            tuple3(size, out);
+            out.push_str(&format!(" ~auto:({}, {}, {}) ", auto[0], auto[1], auto[2]));
+            emit(child, out);
+            out.push(')');
+        }
+        Shape::Affine { child, matrix } => {
+            out.push_str("(multmatrix [");
+            for (i, value) in matrix.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                num(*value, out);
+            }
+            out.push_str("] ");
+            emit(child, out);
+            out.push(')');
+        }
+        Shape::Polyhedron { points, faces } => {
+            out.push_str("(polyhedron ~points:[");
+            for (i, point) in points.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                tuple3(point, out);
+            }
+            out.push_str("] ~faces:[");
+            for (i, face) in faces.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                let indices: Vec<String> = face.iter().map(u32::to_string).collect();
+                out.push_str(&format!("[{}]", indices.join("; ")));
+            }
+            out.push_str("] ())");
+        }
+        Shape::Sweep {
+            profile,
+            spine,
+            closed,
+            caps,
+        } => {
+            out.push_str("(sweep ~profile:");
+            list2(profile, out);
+            out.push_str(" ~spine:[");
+            for (i, point) in spine.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                tuple3(point, out);
+            }
+            out.push_str(&format!("] ~closed:{closed} ~caps:"));
+            match caps {
+                SweepCap::None => out.push_str("No_caps"),
+                SweepCap::Flat => out.push_str("Flat_caps"),
+                SweepCap::Rounded(radius) => {
+                    out.push_str("(Rounded_caps ");
+                    num(*radius, out);
+                    out.push(')');
+                }
+            }
+            out.push_str(" ())");
+        }
+        Shape::Loft {
+            profile,
+            layers,
+            join,
+            caps,
+        } => {
+            out.push_str("(loft ~profile:");
+            list2(profile, out);
+            out.push_str(" ~layers:[");
+            for (i, layer) in layers.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                tuple2(&[layer.delta, layer.z], out);
+            }
+            out.push_str(&format!(
+                "] ~join:{} ~caps:{caps} ())",
+                match join {
+                    OffsetJoin::Round => "Round",
+                    OffsetJoin::Sharp => "Sharp",
+                    OffsetJoin::Chamfer => "Chamfer",
+                }
+            ));
         }
     }
+}
+
+fn edge_set(edges: EdgeSet, out: &mut String) {
+    if edges.is_all() {
+        out.push_str("all_edges");
+        return;
+    }
+    out.push_str("(edges_of_list [");
+    let mut first = true;
+    for axis in 0..3 {
+        for index in 0..4 {
+            if edges.get(axis, index) {
+                if !first {
+                    out.push_str("; ");
+                }
+                first = false;
+                out.push_str(&format!("({axis}, {index})"));
+            }
+        }
+    }
+    out.push_str("])");
+}
+
+fn list2(points: &[[f64; 2]], out: &mut String) {
+    out.push('[');
+    for (i, point) in points.iter().enumerate() {
+        if i > 0 {
+            out.push_str("; ");
+        }
+        tuple2(point, out);
+    }
+    out.push(']');
+}
+
+fn tuple2(v: &[f64; 2], out: &mut String) {
+    out.push('(');
+    num(v[0], out);
+    out.push_str(", ");
+    num(v[1], out);
+    out.push(')');
 }
 
 fn tuple3(v: &[f64; 3], out: &mut String) {

@@ -744,14 +744,14 @@ fn offset_sweep_unions_its_children_into_the_sweep() {
 }
 
 #[test]
-fn the_dsl_refuses_a_loft_by_name() {
+fn the_dsl_prints_a_loft() {
     let printed = scad_import::import_to_dsl(
         "offset_sweep([[0,0],[10,0],[10,10],[0,10]], height=4, bottom=os_circle(r=1));",
         ".",
     )
     .unwrap_or_else(|e| panic!("{e}"));
-    assert!(printed.contains("failwith"), "{printed}");
-    assert!(printed.contains("loft"), "{printed}");
+    assert!(!printed.contains("failwith"), "{printed}");
+    assert!(printed.contains("(loft ~profile:"), "{printed}");
 }
 
 #[test]

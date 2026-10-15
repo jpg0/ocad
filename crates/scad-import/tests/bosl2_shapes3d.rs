@@ -264,15 +264,15 @@ fn cuboid_chamfer_wraps_the_cube_in_a_chamfering_edge_blend() {
 }
 
 #[test]
-fn the_dsl_refuses_a_selective_blend_by_name() {
+fn the_dsl_prints_an_edge_blend() {
     for src in [
         "cuboid(10, rounding=2);",
         "include <BOSL2/std.scad>\ncuboid(10, rounding=2, edges=TOP);",
     ] {
         let printed = scad_import::import_to_dsl(src, ".").unwrap_or_else(|e| panic!("{src}: {e}"));
-        assert!(printed.contains("failwith"), "{src} -> {printed}");
-        assert!(printed.contains("edge blend"), "{src} -> {printed}");
-        assert!(printed.contains("chosen set"), "{src} -> {printed}");
+        assert!(!printed.contains("failwith"), "{src} -> {printed}");
+        assert!(printed.contains("(edge_blend "), "{src} -> {printed}");
+        assert!(printed.contains("(fillet ~size:2.0 "), "{src} -> {printed}");
     }
 }
 

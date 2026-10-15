@@ -136,6 +136,17 @@ type prim =
   | Cylinder of float * float
   | Cone of float * float * float
   | Torus of float * float
+  | Square of float * float
+  | Circle of float * int
+  | Polygon of (float * float) list
+
+type join = Round | Sharp | Chamfer
+
+type caps = No_caps | Flat_caps | Rounded_caps of float
+
+type edges = bool array
+
+type treatment = { kind : string; size : float; set : edges }
 
 type node =
   | Prim of prim
@@ -146,6 +157,34 @@ type node =
   | Rotate of vec * shape
   | Scale of vec * shape
   | Mirror of vec * vec * shape
+  | Linear_extrude of {
+      child : shape;
+      height : float;
+      center : bool;
+      twist : float;
+      scale : float * float;
+      slices : int;
+    }
+  | Rotate_extrude of { child : shape; angle : float; segments : int }
+  | Hull of shape
+  | Offset of { child : shape; delta : float; segments : int; join : join }
+  | Projection of { child : shape; cut : bool }
+  | Resize of { child : shape; size : vec; auto : bool * bool * bool }
+  | Affine of float list * shape
+  | Edge_blend of { child : shape; treatments : treatment list; trimcorners : bool }
+  | Polyhedron of vec list * int list list
+  | Sweep of {
+      profile : (float * float) list;
+      spine : vec list;
+      closed : bool;
+      caps : caps;
+    }
+  | Loft of {
+      profile : (float * float) list;
+      layers : (float * float) list;
+      join : join;
+      caps : bool;
+    }
 
 and shape = { node : node; bounds : box }
 
@@ -260,6 +299,217 @@ let mirror ?anchor ?orient ~origin ~normal s =
     (mk (Mirror (origin, normal, s)) (box_of_points (List.map refl (corners s.bounds))))
 
 
+let pt_box pts =
+  match pts with
+  | [] -> invalid_arg "Openvcad: empty point list"
+  | (x0, y0) :: rest ->
+      List.fold_left
+        (fun (lx, ly, hx, hy) (x, y) -> (min lx x, min ly y, max hx x, max hy y))
+        (x0, y0, x0, y0) rest
+
+let flat_box (lx, ly, hx, hy) = box (v lx ly 0.) (v hx hy 0.)
+
+let square ?anchor ?orient ~size:(sx, sy) () =
+  if sx <= 0. || sy <= 0. then invalid_arg "Openvcad.square: size must be positive";
+  let raw = mk (Prim (Square (sx, sy))) (box (v 0. 0. 0.) (v sx sy 0.)) in
+  place ?anchor ?orient (centred raw (v (-.sx /. 2.) (-.sy /. 2.) 0.))
+
+let circle ?anchor ?orient ?(segments = 0) ~radius () =
+  if radius <= 0. then invalid_arg "Openvcad.circle: radius must be positive";
+  if segments < 0 || (segments > 0 && segments < 3) then
+    invalid_arg "Openvcad.circle: segments must be 0 or at least 3";
+  place ?anchor ?orient
+    (mk (Prim (Circle (radius, segments))) (box (v (-.radius) (-.radius) 0.) (v radius radius 0.)))
+
+let polygon ?anchor ?orient points =
+  if List.length points < 3 then invalid_arg "Openvcad.polygon: needs at least 3 points";
+  place ?anchor ?orient (mk (Prim (Polygon points)) (flat_box (pt_box points)))
+
+let planar_extent b =
+  let pts = List.map (fun c -> (c.x, c.y)) (corners b) in
+  pts
+
+let linear_extrude ?anchor ?orient ?(center = false) ?(twist = 0.) ?(scale = (1., 1.))
+    ?(slices = 0) ~height child =
+  if height <= 0. then invalid_arg "Openvcad.linear_extrude: height must be positive";
+  if slices < 0 then invalid_arg "Openvcad.linear_extrude: slices must not be negative";
+  let sx, sy = scale in
+  let base = planar_extent child.bounds in
+  let all = base @ List.map (fun (x, y) -> (x *. sx, y *. sy)) base in
+  let lx, ly, hx, hy = pt_box all in
+  let lx, ly, hx, hy =
+    if twist = 0. then (lx, ly, hx, hy)
+    else
+      let r = List.fold_left (fun m (x, y) -> max m (sqrt ((x *. x) +. (y *. y)))) 0. all in
+      (-.r, -.r, r, r)
+  in
+  let z0, z1 = if center then (-.height /. 2., height /. 2.) else (0., height) in
+  place ?anchor ?orient
+    (mk
+       (Linear_extrude { child; height; center; twist; scale; slices })
+       (box (v lx ly z0) (v hx hy z1)))
+
+let rotate_extrude ?anchor ?orient ?(angle = 360.) ?(segments = 0) child =
+  if angle <= 0. || angle > 360. then
+    invalid_arg "Openvcad.rotate_extrude: angle must be in (0, 360]";
+  let b = child.bounds in
+  let r = max (Float.abs b.lo.x) (Float.abs b.hi.x) in
+  place ?anchor ?orient
+    (mk (Rotate_extrude { child; angle; segments }) (box (v (-.r) (-.r) b.lo.z) (v r r b.hi.z)))
+
+let hull ?anchor ?orient child = place ?anchor ?orient (mk (Hull child) child.bounds)
+
+let offset ?anchor ?orient ?(join = Sharp) ?(segments = 0) ~delta child =
+  let g = Float.max delta 0. in
+  let b = child.bounds in
+  place ?anchor ?orient
+    (mk
+       (Offset { child; delta; segments; join })
+       (box (v (b.lo.x -. g) (b.lo.y -. g) b.lo.z) (v (b.hi.x +. g) (b.hi.y +. g) b.hi.z)))
+
+let projection ?anchor ?orient ?(cut = false) child =
+  let b = child.bounds in
+  place ?anchor ?orient
+    (mk (Projection { child; cut }) (box (v b.lo.x b.lo.y 0.) (v b.hi.x b.hi.y 0.)))
+
+let resize ?anchor ?orient ?(auto = (false, false, false)) ~size child =
+  let b = child.bounds in
+  let ax, ay, az = auto in
+  let autos = [| ax; ay; az |] in
+  let targets = [| size.x; size.y; size.z |] in
+  let lo = [| b.lo.x; b.lo.y; b.lo.z |] and hi = [| b.hi.x; b.hi.y; b.hi.z |] in
+  let factors = Array.make 3 1. in
+  let product = ref 1. and count = ref 0 in
+  for i = 0 to 2 do
+    if not autos.(i) then (
+      let extent = hi.(i) -. lo.(i) in
+      factors.(i) <- (if extent <= 1e-12 then 1. else targets.(i) /. extent);
+      product := !product *. factors.(i);
+      incr count)
+  done;
+  if !count = 0 then invalid_arg "Openvcad.resize: needs at least one non-auto axis";
+  let shared = !product ** (1. /. float_of_int !count) in
+  for i = 0 to 2 do
+    if autos.(i) then factors.(i) <- shared
+  done;
+  let nlo = Array.make 3 0. and nhi = Array.make 3 0. in
+  for i = 0 to 2 do
+    let c = (lo.(i) +. hi.(i)) /. 2. and half = (hi.(i) -. lo.(i)) /. 2. *. factors.(i) in
+    nlo.(i) <- c -. half;
+    nhi.(i) <- c +. half
+  done;
+  place ?anchor ?orient
+    (mk
+       (Resize { child; size; auto })
+       (box (v nlo.(0) nlo.(1) nlo.(2)) (v nhi.(0) nhi.(1) nhi.(2))))
+
+let multmatrix ?anchor ?orient matrix child =
+  if List.length matrix <> 12 then
+    invalid_arg "Openvcad.multmatrix: needs 12 numbers (a row-major 3x4 matrix)";
+  let m = Array.of_list matrix in
+  let apply p =
+    let row r = (m.(r * 4) *. p.x) +. (m.((r * 4) + 1) *. p.y) +. (m.((r * 4) + 2) *. p.z) +. m.((r * 4) + 3) in
+    v (row 0) (row 1) (row 2)
+  in
+  place ?anchor ?orient
+    (mk (Affine (matrix, child)) (box_of_points (List.map apply (corners child.bounds))))
+
+let polyhedron ?anchor ?orient ~points ~faces () =
+  let n = List.length points in
+  if n < 4 then invalid_arg "Openvcad.polyhedron: needs at least 4 points";
+  if faces = [] then invalid_arg "Openvcad.polyhedron: needs at least one face";
+  List.iter
+    (fun f ->
+      if List.length f < 3 then invalid_arg "Openvcad.polyhedron: a face needs 3 or more points";
+      List.iter
+        (fun i -> if i < 0 || i >= n then invalid_arg "Openvcad.polyhedron: face index out of range")
+        f)
+    faces;
+  place ?anchor ?orient (mk (Polyhedron (points, faces)) (box_of_points points))
+
+let sweep ?anchor ?orient ?(closed = false) ?(caps = Flat_caps) ~profile ~spine () =
+  if List.length profile < 3 then invalid_arg "Openvcad.sweep: profile needs at least 3 points";
+  if List.length spine < 2 then invalid_arg "Openvcad.sweep: spine needs at least 2 points";
+  let reach = List.fold_left (fun m (x, y) -> max m (sqrt ((x *. x) +. (y *. y)))) 0. profile in
+  let reach = match caps with Rounded_caps r -> max reach r | _ -> reach in
+  let sb = box_of_points spine in
+  let g = v reach reach reach in
+  place ?anchor ?orient
+    (mk (Sweep { profile; spine; closed; caps }) (box (vsub sb.lo g) (vadd sb.hi g)))
+
+let loft ?anchor ?orient ?(join = Sharp) ?(caps = true) ~profile ~layers () =
+  if List.length profile < 3 then invalid_arg "Openvcad.loft: profile needs at least 3 points";
+  if List.length layers < 2 then invalid_arg "Openvcad.loft: needs at least 2 layers";
+  let lx, ly, hx, hy = pt_box profile in
+  let g = List.fold_left (fun m (d, _) -> max m d) 0. layers in
+  let zs = List.map snd layers in
+  let z0 = List.fold_left min infinity zs and z1 = List.fold_left max neg_infinity zs in
+  place ?anchor ?orient
+    (mk
+       (Loft { profile; layers; join; caps })
+       (box (v (lx -. g) (ly -. g) z0) (v (hx +. g) (hy +. g) z1)))
+
+
+let perpendicular = function 0 -> (1, 2) | 1 -> (0, 2) | _ -> (0, 1)
+
+let no_edges : edges = Array.make 12 false
+let all_edges : edges = Array.make 12 true
+
+let edges_union sets =
+  Array.init 12 (fun i -> List.exists (fun (s : edges) -> s.(i)) sets)
+
+let edges_of_list pairs =
+  let e = Array.make 12 false in
+  List.iter
+    (fun (axis, index) ->
+      if axis < 0 || axis > 2 || index < 0 || index > 3 then
+        invalid_arg "Openvcad.edges_of_list: axis is 0-2 and index is 0-3";
+      e.((axis * 4) + index) <- true)
+    pairs;
+  e
+
+let edges_along axis =
+  let a = if Float.abs axis.x >= Float.abs axis.y && Float.abs axis.x >= Float.abs axis.z then 0
+    else if Float.abs axis.y >= Float.abs axis.z then 1 else 2 in
+  Array.init 12 (fun i -> i / 4 = a)
+
+let edges_at direction =
+  let sign f = if f > 0. then 1 else if f < 0. then -1 else 0 in
+  let d = [| sign direction.x; sign direction.y; sign direction.z |] in
+  let nonzero = Array.fold_left (fun n c -> if c <> 0 then n + 1 else n) 0 d in
+  let e = Array.make 12 false in
+  for axis = 0 to 2 do
+    let first, second = perpendicular axis in
+    List.iter
+      (fun (a, b) ->
+        let cand = [| 0; 0; 0 |] in
+        cand.(first) <- a;
+        cand.(second) <- b;
+        let matches = ref 0 in
+        for i = 0 to 2 do
+          if d.(i) <> 0 && d.(i) = cand.(i) then incr matches
+        done;
+        let selected =
+          match nonzero with 1 -> !matches = 1 | 2 -> d = cand | 3 -> !matches = 2 | _ -> false
+        in
+        if selected then
+          e.((axis * 4) + (if a > 0 then 1 else 0) + if b > 0 then 2 else 0) <- true)
+      [ (-1, -1); (-1, 1); (1, -1); (1, 1) ]
+  done;
+  e
+
+let fillet ~size set = { kind = "Fillet"; size; set }
+let chamfer ~size set = { kind = "Chamfer"; size; set }
+
+let edge_blend ?anchor ?orient ?(trimcorners = true) ~treatments child =
+  if treatments = [] then invalid_arg "Openvcad.edge_blend: needs at least one treatment";
+  List.iter
+    (fun t ->
+      if not (t.size > 0.) then invalid_arg "Openvcad.edge_blend: sizes must be positive")
+    treatments;
+  place ?anchor ?orient (mk (Edge_blend { child; treatments; trimcorners }) child.bounds)
+
+
 let attach ?(spin = 0.) ~at child parent =
   let p = anchor_point parent.bounds at in
   let d = normalize at in
@@ -276,6 +526,32 @@ let attach ?(spin = 0.) ~at child parent =
 let num f =
   let f = if f = 0. then 0. else f in
   Printf.sprintf "%.17g" f
+
+let pts2 pts =
+  "[" ^ String.concat "," (List.map (fun (x, y) -> Printf.sprintf "[%s,%s]" (num x) (num y)) pts) ^ "]"
+
+let pts3 pts =
+  "["
+  ^ String.concat ","
+      (List.map (fun p -> Printf.sprintf "[%s,%s,%s]" (num p.x) (num p.y) (num p.z)) pts)
+  ^ "]"
+
+let join_name = function Round -> "Round" | Sharp -> "Sharp" | Chamfer -> "Chamfer"
+
+let caps_json = function
+  | No_caps -> {|"None"|}
+  | Flat_caps -> {|"Flat"|}
+  | Rounded_caps r -> Printf.sprintf {|{"Rounded":%s}|} (num r)
+
+let treatment_json t =
+  let rows =
+    String.concat ","
+      (List.init 3 (fun axis ->
+           "["
+           ^ String.concat "," (List.init 4 (fun i -> string_of_bool t.set.((axis * 4) + i)))
+           ^ "]"))
+  in
+  Printf.sprintf {|{"edges":[%s],"kind":"%s","size":%s}|} rows t.kind (num t.size)
 
 let to_request ?(deg = 15.) (shape : shape) : string =
   let ids : (string, int) Hashtbl.t = Hashtbl.create 64 in
@@ -339,6 +615,61 @@ let to_request ?(deg = 15.) (shape : shape) : string =
           Printf.sprintf
             {|{"type":"Mirror","child":%d,"plane_origin":[%s,%s,%s],"plane_normal":[%s,%s,%s]}|}
             ic (num o.x) (num o.y) (num o.z) (num n.x) (num n.y) (num n.z)
+      | Prim (Square (sx, sy)) ->
+          Printf.sprintf {|{"type":"Square","size":[%s,%s],"center":false}|} (num sx) (num sy)
+      | Prim (Circle (r, segments)) ->
+          Printf.sprintf {|{"type":"Circle","radius":%s,"segments":%d}|} (num r) segments
+      | Prim (Polygon points) ->
+          Printf.sprintf {|{"type":"Polygon","points":%s}|} (pts2 points)
+      | Linear_extrude { child; height; center; twist; scale = sx, sy; slices } ->
+          let ic = go child in
+          Printf.sprintf
+            {|{"type":"LinearExtrude","child":%d,"height":%s,"center":%b,"twist":%s,"scale":[%s,%s],"slices":%d}|}
+            ic (num height) center (num twist) (num sx) (num sy) slices
+      | Rotate_extrude { child; angle; segments } ->
+          let ic = go child in
+          Printf.sprintf {|{"type":"RotateExtrude","child":%d,"angle":%s,"segments":%d}|} ic
+            (num angle) segments
+      | Hull child ->
+          let ic = go child in
+          Printf.sprintf {|{"type":"Hull","child":%d}|} ic
+      | Offset { child; delta; segments; join } ->
+          let ic = go child in
+          Printf.sprintf {|{"type":"Offset","child":%d,"delta":%s,"segments":%d,"join":"%s"}|} ic
+            (num delta) segments (join_name join)
+      | Projection { child; cut } ->
+          let ic = go child in
+          Printf.sprintf {|{"type":"Projection","child":%d,"cut":%b}|} ic cut
+      | Resize { child; size; auto = ax, ay, az } ->
+          let ic = go child in
+          Printf.sprintf {|{"type":"Resize","child":%d,"size":[%s,%s,%s],"auto":[%b,%b,%b]}|} ic
+            (num size.x) (num size.y) (num size.z) ax ay az
+      | Affine (matrix, child) ->
+          let ic = go child in
+          Printf.sprintf {|{"type":"Affine","child":%d,"matrix":[%s]}|} ic
+            (String.concat "," (List.map num matrix))
+      | Edge_blend { child; treatments; trimcorners } ->
+          let ic = go child in
+          Printf.sprintf {|{"type":"EdgeBlend","child":%d,"treatments":[%s],"trimcorners":%b}|} ic
+            (String.concat "," (List.map treatment_json treatments))
+            trimcorners
+      | Polyhedron (points, faces) ->
+          Printf.sprintf {|{"type":"Polyhedron","points":%s,"faces":[%s]}|} (pts3 points)
+            (String.concat ","
+               (List.map
+                  (fun f -> "[" ^ String.concat "," (List.map string_of_int f) ^ "]")
+                  faces))
+      | Sweep { profile; spine; closed; caps } ->
+          Printf.sprintf {|{"type":"Sweep","profile":%s,"spine":%s,"closed":%b,"caps":%s}|}
+            (pts2 profile) (pts3 spine) closed (caps_json caps)
+      | Loft { profile; layers; join; caps } ->
+          Printf.sprintf {|{"type":"Loft","profile":%s,"layers":[%s],"join":"%s","caps":%b}|}
+            (pts2 profile)
+            (String.concat ","
+               (List.map
+                  (fun (d, z) -> Printf.sprintf {|{"delta":%s,"z":%s}|} (num d) (num z))
+                  layers))
+            (join_name join) caps
     in
     intern json
   in

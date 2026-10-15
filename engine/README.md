@@ -27,7 +27,7 @@ python3 scripts/pool_smoke.py _build/default/lib   # warm loop + sandbox checks
 
 | path | what |
 |---|---|
-| `lib/openvcad.ml{,i}` | the DSL: `shape`, vectors, primitives, booleans, transforms, `attach`, `to_request` |
+| `lib/openvcad.ml{,i}` | the DSL: `shape`, vectors, 3D and 2D primitives, booleans, transforms, extrusions, `hull`/`offset`/`projection`/`resize`/`multmatrix`, `polyhedron`/`sweep`/`loft`, `edge_blend`, `attach`, `to_request` |
 | `bin/host.ml` | toplevel init, load the DSL, evaluate a Model → request or diagnostic |
 | `bin/protocol.ml` | length-prefixed framing for the Engine protocols |
 | `bin/engine.ml` | one-shot: flatten one Model |

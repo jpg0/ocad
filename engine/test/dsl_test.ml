@@ -76,6 +76,84 @@ let test_rotate_square () =
   if not (close (vx lo) (-.r) && close (vx hi) r && close (vz lo) (-1.) && close (vz hi) 1.)
   then (Printf.printf "FAIL rotate bounds\n"; exit 1)
 
+let must_contain name got needle =
+  if not (contains got needle) then (
+    Printf.printf "FAIL %s: missing %s in %s\n" name needle got;
+    exit 1)
+
+let test_two_d () =
+  let sq = square ~size:(4., 2.) () in
+  check_lo_hi "square centred" sq ~lo:[| -2.; -1.; 0. |] ~hi:[| 2.; 1.; 0. |];
+  let sq = square ~size:(4., 2.) ~anchor:(dir [ left; front ]) () in
+  check_lo_hi "square corner" sq ~lo:[| 0.; 0.; 0. |] ~hi:[| 4.; 2.; 0. |];
+  let c = circle ~radius:3. ~segments:6 () in
+  check_lo_hi "circle" c ~lo:[| -3.; -3.; 0. |] ~hi:[| 3.; 3.; 0. |];
+  must_contain "circle json" (to_request c) {|"type":"Circle","radius":3,"segments":6|};
+  let p = polygon [ (0., 0.); (4., 0.); (0., 3.) ] in
+  check_lo_hi "polygon" p ~lo:[| 0.; 0.; 0. |] ~hi:[| 4.; 3.; 0. |]
+
+let test_extrusions () =
+  let e = linear_extrude ~height:5. (square ~size:(2., 2.) ()) in
+  check_lo_hi "linear_extrude" e ~lo:[| -1.; -1.; 0. |] ~hi:[| 1.; 1.; 5. |];
+  let e = linear_extrude ~center:true ~scale:(2., 2.) ~height:4. (square ~size:(2., 2.) ()) in
+  check_lo_hi "linear_extrude scaled" e ~lo:[| -2.; -2.; -2. |] ~hi:[| 2.; 2.; 2. |];
+  must_contain "extrude json" (to_request e) {|"type":"LinearExtrude"|};
+  let r =
+    rotate_extrude (translate ~by:(v 5. 0. 0.) (square ~size:(2., 2.) ()))
+  in
+  check_lo_hi "rotate_extrude" r ~lo:[| -6.; -6.; 0. |] ~hi:[| 6.; 6.; 0. |]
+
+let test_shape_ops () =
+  let s = circle ~radius:2. () in
+  check_lo_hi "offset" (offset ~delta:1. s) ~lo:[| -3.; -3.; 0. |] ~hi:[| 3.; 3.; 0. |];
+  must_contain "offset json" (to_request (offset ~join:Round ~delta:1. s)) {|"join":"Round"|};
+  let b = cube ~size:(v 2. 2. 2.) () in
+  check_lo_hi "hull" (hull b) ~lo:[| -1.; -1.; -1. |] ~hi:[| 1.; 1.; 1. |];
+  check_lo_hi "projection" (projection b) ~lo:[| -1.; -1.; 0. |] ~hi:[| 1.; 1.; 0. |];
+  check_lo_hi "resize"
+    (resize ~size:(v 4. 4. 0.) ~auto:(false, false, true) b)
+    ~lo:[| -2.; -2.; -2. |] ~hi:[| 2.; 2.; 2. |];
+  let shear = [ 1.; 1.; 0.; 0.; 0.; 1.; 0.; 0.; 0.; 0.; 1.; 0. ] in
+  check_lo_hi "multmatrix" (multmatrix shear b) ~lo:[| -2.; -1.; -1. |] ~hi:[| 2.; 1.; 1. |];
+  must_contain "affine json" (to_request (multmatrix shear b)) {|"matrix":[1,1,0,0,0,1,0,0,0,0,1,0]|}
+
+let test_solids () =
+  let tet =
+    polyhedron
+      ~points:[ v 0. 0. 0.; v 1. 0. 0.; v 0. 1. 0.; v 0. 0. 1. ]
+      ~faces:[ [ 0; 2; 1 ]; [ 0; 1; 3 ]; [ 0; 3; 2 ]; [ 1; 2; 3 ] ]
+      ()
+  in
+  check_lo_hi "polyhedron" tet ~lo:[| 0.; 0.; 0. |] ~hi:[| 1.; 1.; 1. |];
+  let raised =
+    try ignore (polyhedron ~points:[ center; top; left; right ] ~faces:[ [ 0; 1; 9 ] ] ()); false
+    with Invalid_argument _ -> true
+  in
+  if not raised then (Printf.printf "FAIL polyhedron index\n"; exit 1);
+  let profile = [ (-1., -1.); (1., -1.); (1., 1.); (-1., 1.) ] in
+  let sw = sweep ~profile ~spine:[ v 0. 0. 0.; v 0. 0. 10. ] () in
+  let r = sqrt 2. in
+  check_lo_hi "sweep" sw ~lo:[| -.r; -.r; -.r |] ~hi:[| r; r; 10. +. r |];
+  must_contain "sweep json" (to_request (sweep ~caps:(Rounded_caps 0.5) ~profile ~spine:[ center; top ] ()))
+    {|"caps":{"Rounded":0.5}|};
+  let lf = loft ~profile ~layers:[ (0., 0.); (1., 5.) ] () in
+  check_lo_hi "loft" lf ~lo:[| -2.; -2.; 0. |] ~hi:[| 2.; 2.; 5. |]
+
+let test_edge_blend () =
+  let b = cube ~size:(v 10. 10. 10.) () in
+  let all = edge_blend ~treatments:[ fillet ~size:1. all_edges ] b in
+  check_lo_hi "edge_blend" all ~lo:[| -5.; -5.; -5. |] ~hi:[| 5.; 5.; 5. |];
+  must_contain "all edges json" (to_request all)
+    {|"edges":[[true,true,true,true],[true,true,true,true],[true,true,true,true]],"kind":"Fillet","size":1|};
+  let top_edges =
+    to_request (edge_blend ~treatments:[ chamfer ~size:2. (edges_at top) ] b)
+  in
+  must_contain "top edges json" top_edges
+    {|"edges":[[false,false,true,true],[false,false,true,true],[false,false,false,false]],"kind":"Chamfer"|};
+  let z_edges = to_request (edge_blend ~treatments:[ fillet ~size:1. (edges_along top) ] b) in
+  must_contain "z edges json" z_edges
+    {|"edges":[[false,false,false,false],[false,false,false,false],[true,true,true,true]]|}
+
 let () =
   test_centred ();
   test_anchor ();
@@ -85,4 +163,9 @@ let () =
   test_golden_dedup ();
   test_golden_bang ();
   test_rotate_square ();
+  test_two_d ();
+  test_extrusions ();
+  test_shape_ops ();
+  test_solids ();
+  test_edge_blend ();
   print_endline "dsl_test: all passed"
