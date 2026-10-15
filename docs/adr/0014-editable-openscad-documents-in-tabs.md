@@ -75,3 +75,34 @@ sharing the token kinds with the OCaml lexer so the palette is one.
   construct and will not render until the Geometry tree and Kernel grow an op.
 - `.scad` is still OpenSCAD's extension; when the Shell ships as a bundle it may
   claim it with `LSHandlerRank` `Alternate`, never `Owner`.
+
+**Amendment (2026-10-15).** "The buffer is the `.scad` itself" is now the rule for
+*editing*; the file is also re-read when its **identity** changes on disk **and**
+the document has no unsaved edits, and the Shell reloads the buffer and
+re-renders. The buffer remains the source of truth for editing — a reload never
+writes to disk and never converts a language, so a reloaded `.scad` is still a
+`.scad`. The guard is `Document.isEdited` (`shell/Sources/OpenVCADShell/Documents.swift:7`),
+the same flag that draws the tab's edited dot, so the reload rule and what the
+user sees cannot disagree; because the flag is never recomputed from the text,
+undoing back to the saved text still counts as edited and such a document is not
+reloaded, which is the safe direction. A reload replaces the buffer, re-applies
+highlighting, resets the baseline and re-renders. With unsaved edits the file is
+not read into the buffer at all — nothing is discarded, and the Shell shows a
+**per-document, non-modal** notice that names Save as the resolution and offers
+no control that discards an edit; closing the tab, which already prompts per
+document, is the way to take the disk version. A **deleted** or **unreadable**
+file keeps the buffer, the URL and the tab, shows the notice, does **not**
+advance the baseline, and is retried on the next poll, so a file caught
+mid-write or a fixed permission is picked up without user action. The mechanism,
+so a later reader knows the cost: **polling** — one app-wide `Timer` on the main
+run loop at **200 ms**, walking the documents that have a URL, comparing
+modification date (nanosecond precision) together with size, suspended while the
+app is inactive and resumed with an immediate poll. Modification date and size,
+not a content hash: the accepted limit is that a change preserving both is not
+detected. The Shell's own save is not an external change — `ModelFile.write`
+writes atomically and the document's baseline is reset when it returns, both on
+the main thread, so no poll can observe our own write. One correction this
+amendment does not make itself: the summary line at `docs/specs/README.md:39-40`
+states the rule this feature reverses and needs the same correction. ADR-0012's
+"A Model's identity is its file URL" is unaffected — a reload keeps the URL and
+replaces the contents. See `docs/specs/auto-reload.md`.
