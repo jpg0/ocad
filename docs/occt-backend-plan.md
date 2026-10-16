@@ -57,7 +57,7 @@ backend is a loud error, never a silent fallback.
 
 ## The OCCT backend
 
-Written against `opencascade-sys` 0.3 (OCCT ≥ 7.8, major 7). Mapping:
+Written against `opencascade-sys` 0.3 (OCCT 8.0). Mapping:
 
 | tree `Op` | OCCT |
 |---|---|
@@ -224,33 +224,38 @@ so an OCCT refusal is an error rather than a hard abort.
 
 ## Provisioning
 
-`opencascade-sys` 0.3 targets **OCCT 7.8** (`build.rs` pins
-`OCCT_VERSION = (7, 8)`), with two routes:
+Our fork of `opencascade-sys` 0.3 targets **OCCT 8.0** (`build.rs` pins
+`OCCT_VERSION = (8, 0)`, checked as a `(major, minor)` tuple), with two routes:
 
 - **System OCCT**, dynamically linked:
   `cargo build -p kernel-host --no-default-features --features occt` with
-  `DEP_OCCT_ROOT` pointing at the OCCT prefix (a dir with `include/` and `lib/`).
-- **Vendored OCCT**, compiled from source by `occt-sys` 7.8.1, no system change:
+  `CMAKE_PREFIX_PATH` pointing at an OCCT 8 install prefix.
+- **Vendored OCCT**, compiled from source by the fork's own `occt-sys` 8.0.1
+  (a nested submodule at `third_party/opencascade-rs/crates/occt-sys/OCCT`, so
+  clone with `--recursive`), no system change:
   `cargo build -p kernel-host --no-default-features --features occt-builtin`.
-  Slow (OCCT is large) but self-contained and CI-friendly.
+  About five minutes cold, self-contained and CI-friendly.
 
 Two traps found while standing this up, both environmental rather than ours:
 
-1. **OCCT 7.9 does not work.** From 7.9, `TopoDS` is a *namespace* where 7.8 had
-   it as a class, so the crate's C++ shim (`using TopoDS = ::TopoDS;`) fails to
-   compile. Homebrew's `opencascade` is 7.9.3, so `brew install opencascade` is
-   **not** usable with this crate; the version check in the crate only tests
-   `major == 7 && minor >= 8`, which 7.9 wrongly passes. Use the vendored 7.8.1,
-   or any 7.8.x system install.
+1. **OCCT 7.x no longer builds.** The bindings need C++17 and rely on the OCCT 8
+   headers: `Handle_*` typedefs are re-declared in `bindings_common.hxx`,
+   `TopoDS` and `ShapeAnalysis_FreeBounds` are reached through a `*Statics`
+   struct because 7.9 made `TopoDS` a namespace, and `TopTools_ListOfShape::Size`
+   is `size_t`. Homebrew's `opencascade` is 7.9.3, so it is not usable.
 2. **CMake 4 needs a policy floor.** The crate's `CMakeLists.txt` asks for
    `cmake_minimum_required(VERSION 3.1)`, which CMake 4 rejects. Set
    `CMAKE_POLICY_VERSION_MINIMUM=3.5` in the environment for the build.
 
+OCCT 8 dropped the `BUILD_PATCH` overlay that `occt-sys` 7.8.1 used to strip
+modules, so `occt-sys` now switches modules off with
+`BUILD_MODULE_Visualization`, `BUILD_MODULE_Draw`, `BUILD_MODULE_DETools` and
+`BUILD_MODULE_ApplicationFramework`.
 
 ## Remaining work
 
 - [x] Build the `occt` feature and make it pass: the backend compiles against
-      vendored OCCT 7.8.1 and passes the spike suite.
+      vendored OCCT 8.0.1 and passes the spike suite.
 - [x] Cross-backend parity at the Shell level:
       `PipelineTests.testSelectsEachAvailableBackendAtRuntime` renders one Model
       through every compiled-in backend and checks the volume agrees.
@@ -272,10 +277,9 @@ Two traps found while standing this up, both environmental rather than ours:
 - [ ] Record the backend choice in `AGENTS.md` / `CONTEXT.md`.
 - [ ] Decide whether OCCT replaces vcad or ships beside it long-term; the seam
       makes either a configuration change.
-- [ ] Add the OCCT build to CI (vendored 7.8.1 with the CMake policy floor), or
+- [ ] Add the OCCT build to CI (vendored 8.0.1 with the CMake policy floor), or
       accept it stays a local-only build.
 
 ## Open questions
 
-- Which OCCT major/home do we standardize on (Homebrew 7.9 vs `occt-sys` 7.8)?
 - Is LGPL-2.1 dynamic linking acceptable for the Shell's distribution model?

@@ -270,6 +270,27 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
   anchored built-ins and the partial ring touch, so the two are unrelated. The
   mechanism is left here because it was measured; the entry is stale and the fix
   may already have landed.
+- **A fillet-blended cuboid fused with a revolved rounded cylinder.**
+  `treadmill-clip/treadmill_ipad_clip_v2.scad` fails (and a smaller model can
+  return a wrong volume without failing) when `cuboid(rounding=r)` on every edge
+  is unioned with `cyl(rounding=r2)` whose end faces are coplanar with the
+  cuboid's faces. The tree is correct; OCCT either refuses ("empty shape",
+  "dropped an operand") or returns the two solids un-merged (14184 mm³ against
+  OpenSCAD's 13472, which is the sum of the operands less a sliver). It is not a
+  tolerance problem: both operands are valid and every vertex, edge and face
+  tolerance is 1e-7. Insetting the cylinder 1 mm from both ends fixes it, and so
+  does a cuboid rounding of 2.1 or 3 or a cylinder chamfer or rounding of 0.5, but
+  1/1 and 1.9/2 fail while 2/1.9 and 2/2.1 pass, so it is erratic rather than an
+  exact-coincidence case. The same union with a plain box, a plain cylinder, a
+  revolved rectangle, or a cuboid blended on only some edges is correct. Growing
+  the second operand by 1e-6 to 1e-3, tilting it, `SetFuzzyValue`, `SetGlue` and
+  swapping the operands do not help, and only a growth of 1e-2 (0.1 mm) does. A
+  retry cannot be validated either: in the wrong cases `Common` is wrong in step
+  with `Fuse`, so inclusion-exclusion agrees with the wrong answer. OCCT 7.8.1,
+  7.9.3 and 8.0.1 give the same volumes and the same refusals on the isolated
+  case; on the full treadmill model 8.0.1 happens to realise it (60802 mm³
+  against OpenSCAD's 60580), where 7.8.1 refuses.
+
 - **A union that silently dropped an operand.** `magnifica/magnifica tray.scad`
   used to fail with `OCCT left a face untriangulated (face 51 of the shape)`.
   Face 51 is a planar 42-vertex single-wire face, and the earlier diagnosis — that

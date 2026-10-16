@@ -27,6 +27,10 @@ cargo clippy --workspace -- -D warnings
 (cd shell && swift test)                # headless e2e against real Engine + Kernel
 ```
 
+Clone with `--recursive` (or `git submodule update --init --recursive`): the
+OCCT-enabled kernel builds OCCT 8.0.1 from a nested submodule under
+`third_party/opencascade-rs/crates/occt-sys/OCCT`, about five minutes cold.
+
 The Shell needs the Engine and Kernel built first:
 
 ```sh
