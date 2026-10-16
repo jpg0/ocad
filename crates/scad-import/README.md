@@ -118,12 +118,14 @@ Those three arguments are honoured on those three built-ins **only**:
 `atype`/`cp`/`rounding`/`chamfer`/`edges`/`except`/`realign`/`teardrop`/`trim` are
 still refused on the three as well.
 
-The VNF pieces `scaled-dome` needs are provided on the BOSL2 list representation
-(`[points, faces]`): `sphere()` as a function (the `"orig"` spheroid), `top_half`/
-`bottom_half` as functions on a VNF (a closing cap is built for a single cut
-outline), `zmove`/`zscale` and the axis moves with `p=`, and `vnf_polyhedron`. The
-rest of the VNF algebra, `vnf_bend`, `cyl()` as a function and cuts that leave
-several outlines are refused by name (`docs/bosl2-equivalents.md`).
+The VNF pieces `scaled-dome` and `tap_button.v2` need are provided on the BOSL2
+list representation (`[points, faces]`): `sphere()` as a function (the `"orig"`
+spheroid), `cyl()` as a function (plain, cone and equal-radius chamfered forms),
+`top_half`/`bottom_half` as functions on a VNF (a closing cap is built for a single
+cut outline), `vnf_bend` on any axis, `zmove`/`zscale`, the axis moves and
+`xrot`/`yrot`/`zrot` with `p=`, and `vnf_polyhedron`. The rest of the VNF algebra,
+the rounded and cone-chamfered `cyl()` forms and cuts that leave several outlines
+are refused by name (`docs/bosl2-equivalents.md`).
 
 `ring(angle=…)` builds a partial ring as a filled region: the module hands BOSL2's
 open path to `region()`, so the importer emits the same `Polygon` that

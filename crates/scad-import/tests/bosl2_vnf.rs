@@ -191,3 +191,170 @@ fn half_functions_refuse_paths() {
     let m = refusal("v = top_half(p=[[0,0],[1,1],[2,0]]); cube(1);");
     assert!(m.contains("VNF"), "{m}");
 }
+
+fn signed_volume(points: &[[f64; 3]], faces: &[Vec<u32>]) -> f64 {
+    let mut total = 0.0;
+    for face in faces {
+        let a = points[face[0] as usize];
+        for pair in face[1..].windows(2) {
+            let b = points[pair[0] as usize];
+            let c = points[pair[1] as usize];
+            total += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
+    }
+    total / 6.0
+}
+
+fn facet_area(sides: f64, radius: f64) -> f64 {
+    0.5 * sides * radius * radius * (std::f64::consts::TAU / sides).sin()
+}
+
+#[test]
+fn cyl_function_builds_a_closed_prism_wound_outward() {
+    let (points, faces) = polyhedron("vnf_polyhedron(cyl(r=10, h=2, $fn=24));");
+    assert_eq!(points.len(), 48);
+    assert!(is_closed_manifold(&faces));
+    assert!(signed_volume(&points, &faces) < 0.0);
+    let expected = facet_area(24.0, 10.0) * 2.0;
+    assert!((volume(&points, &faces) - expected).abs() < 1e-9 * expected);
+}
+
+#[test]
+fn cyl_function_is_centred_unless_told_otherwise() {
+    let (centred, _) = polyhedron("vnf_polyhedron(cyl(r=3, h=4, $fn=8));");
+    let (lifted, _) = polyhedron("vnf_polyhedron(cyl(r=3, h=4, center=false, $fn=8));");
+    let range = |points: &[[f64; 3]]| {
+        let lo = points.iter().map(|p| p[2]).fold(f64::MAX, f64::min);
+        let hi = points.iter().map(|p| p[2]).fold(f64::MIN, f64::max);
+        (lo, hi)
+    };
+    assert_eq!(range(&centred), (-2.0, 2.0));
+    assert_eq!(range(&lifted), (0.0, 4.0));
+}
+
+#[test]
+fn cyl_function_takes_diameters_and_cones() {
+    let (points, faces) = polyhedron("vnf_polyhedron(cyl(d1=8, d2=4, h=3, $fn=16));");
+    assert!(is_closed_manifold(&faces));
+    let bottom = points.iter().filter(|p| p[2] < 0.0).map(|p| p[0].hypot(p[1]));
+    let top = points.iter().filter(|p| p[2] > 0.0).map(|p| p[0].hypot(p[1]));
+    assert!(bottom.into_iter().all(|r| (r - 4.0).abs() < 1e-9));
+    assert!(top.into_iter().all(|r| (r - 2.0).abs() < 1e-9));
+}
+
+#[test]
+fn chamfered_cyl_function_removes_the_corner_wedges() {
+    let (points, faces) =
+        polyhedron("vnf_polyhedron(cyl(r=13.5, h=1.5, chamfer=0.75, $fn=50));");
+    assert!(is_closed_manifold(&faces));
+    assert!(signed_volume(&points, &faces) < 0.0);
+    let (r, c, l) = (13.5f64, 0.75f64, 1.5f64);
+    let ring = (r.powi(3) - (r - c).powi(3)) / 3.0;
+    let expected = facet_area(50.0, 1.0) * (r * r * (l - 2.0 * c) + 2.0 * ring);
+    assert!((volume(&points, &faces) - expected).abs() < 1e-9 * expected);
+}
+
+#[test]
+fn a_chamfer_as_large_as_the_radius_closes_on_the_axis() {
+    let (points, faces) = polyhedron("vnf_polyhedron(cyl(r=2, h=6, chamfer1=2, $fn=12));");
+    assert!(is_closed_manifold(&faces));
+    assert!(points.iter().any(|p| p[0] == 0.0 && p[1] == 0.0 && p[2] == -3.0));
+}
+
+#[test]
+fn cyl_function_refuses_what_it_cannot_honour() {
+    for body in [
+        "x = cyl(r=1, h=2, rounding=0.5);",
+        "x = cyl(r=1, h=2, anchor=TOP);",
+        "x = cyl(r1=2, r2=1, h=2, chamfer=0.2);",
+        "x = cyl(r=1, h=2, chamfer=-0.2);",
+        "x = cyl(r=1, h=2, chamfer=1.5);",
+        "x = cyl(r=1, h=2, chamfer=1.5, chamfer2=1.5);",
+        "x = cyl(r=1, r1=2, d1=3, h=2);",
+        "x = cyl(r=1, h=2, l=3);",
+    ] {
+        let message = refusal(&format!("{body}\nvnf_polyhedron(x);"));
+        assert!(message.contains("cyl()"), "{body}: {message}");
+    }
+}
+
+#[test]
+fn axis_rotations_move_a_vnf_and_return_matrices_without_one() {
+    let (points, _) = polyhedron("vnf_polyhedron(xrot(90, p=cyl(r=3, h=10, $fn=50)));");
+    let extent = |axis: usize| {
+        let lo = points.iter().map(|p| p[axis]).fold(f64::MAX, f64::min);
+        let hi = points.iter().map(|p| p[axis]).fold(f64::MIN, f64::max);
+        (lo, hi)
+    };
+    assert!((extent(1).1 - 5.0).abs() < 1e-9 && (extent(1).0 + 5.0).abs() < 1e-9);
+    assert!(extent(2).1 <= 3.0 + 1e-9);
+    let (spun, _) = polyhedron("vnf_polyhedron(zrot(90, p=cyl(r=3, h=2, $fn=4)));");
+    assert!(spun.iter().any(|p| (p[1] - 3.0).abs() < 1e-9 && p[0].abs() < 1e-9));
+    let (moved, _) = polyhedron(
+        "m = yrot(90);\nvnf_polyhedron(up(1, p=cyl(r=1, h=2, $fn=6)));\nassert(m[0][2] == 1);",
+    );
+    assert!(!moved.is_empty());
+}
+
+#[test]
+fn vnf_bend_wraps_a_slab_around_the_y_axis() {
+    let flat = "bar = up(10, p=cyl(r=2, h=1, $fn=40));\n";
+    let (flat_points, flat_faces) = polyhedron(&format!("{flat}vnf_polyhedron(bar);"));
+    let (points, faces) = polyhedron(&format!("{flat}vnf_polyhedron(vnf_bend(bar, axis=\"Y\"));"));
+    assert!(is_closed_manifold(&faces));
+    assert!(signed_volume(&points, &faces) < 0.0);
+    assert!(points.len() > flat_points.len());
+    for p in &points {
+        let radial = p[0].hypot(p[2]);
+        assert!((9.5 - 1e-9..=10.5 + 1e-9).contains(&radial), "{p:?}");
+    }
+    let ratio = volume(&points, &faces) / volume(&flat_points, &flat_faces);
+    assert!((0.945..0.96).contains(&ratio), "{ratio}");
+}
+
+#[test]
+fn vnf_bend_slices_more_finely_for_a_smaller_radius() {
+    let flat = "bar = up(10, p=cyl(r=4, h=1, $fn=40));\n";
+    let count = |radius: &str| {
+        polyhedron(&format!(
+            "{flat}vnf_polyhedron(vnf_bend(bar, r={radius}, axis=\"Y\"));"
+        ))
+        .0
+        .len()
+    };
+    assert!(count("10") > count("40"));
+}
+
+#[test]
+fn vnf_bend_axes_keep_the_distance_from_the_bend_axis() {
+    let (x_points, x_faces) = polyhedron(
+        "vnf_polyhedron(vnf_bend(up(10, p=cyl(r=2, h=1, $fn=24)), axis=\"X\"));",
+    );
+    assert!(is_closed_manifold(&x_faces));
+    for p in &x_points {
+        assert!((9.5 - 1e-9..=10.5 + 1e-9).contains(&p[1].hypot(p[2])), "{p:?}");
+    }
+    let (z_points, z_faces) = polyhedron(
+        "vnf_polyhedron(vnf_bend(fwd(10, p=xrot(90, p=cyl(r=2, h=1, $fn=24)))));",
+    );
+    assert!(is_closed_manifold(&z_faces));
+    for p in &z_points {
+        assert!((9.5 - 1e-9..=10.5 + 1e-9).contains(&p[0].hypot(p[1])), "{p:?}");
+    }
+}
+
+#[test]
+fn vnf_bend_refuses_what_it_cannot_honour() {
+    for (body, needle) in [
+        ("x = vnf_bend(cyl(r=2, h=2, $fn=8), axis=\"Y\");", "above or below z=0"),
+        ("x = vnf_bend(up(5, p=cyl(r=2, h=1, $fn=8)), axis=\"W\");", "axis"),
+        ("x = vnf_bend(up(5, p=cyl(r=2, h=1, $fn=8)), r=3, d=6, axis=\"Y\");", "not both"),
+        ("x = vnf_bend(up(5, p=cyl(r=2, h=1, $fn=8)), r=-3, axis=\"Y\");", "positive"),
+        ("x = vnf_bend(up(5, p=cyl(r=2, h=1, $fn=8)), segments=3, axis=\"Y\");", "segments"),
+        ("x = vnf_bend(axis=\"Y\");", "needs a `vnf`"),
+    ] {
+        let message = refusal(&format!("{body}\nvnf_polyhedron(x);"));
+        assert!(message.contains(needle), "{body}: {message}");
+    }
+}

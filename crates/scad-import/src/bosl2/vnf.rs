@@ -13,12 +13,12 @@ const EPSILON: f64 = 1e-9;
 const WELD: f64 = 1e-7;
 
 pub(crate) struct Vnf {
-    points: Vec<[f64; 3]>,
-    faces: Vec<Vec<usize>>,
+    pub(super) points: Vec<[f64; 3]>,
+    pub(super) faces: Vec<Vec<usize>>,
 }
 
 impl Vnf {
-    fn to_value(&self) -> Value {
+    pub(super) fn to_value(&self) -> Value {
         let points = self
             .points
             .iter()
@@ -33,13 +33,13 @@ impl Vnf {
     }
 }
 
-struct Welder {
-    points: Vec<[f64; 3]>,
+pub(super) struct Welder {
+    pub(super) points: Vec<[f64; 3]>,
     cells: HashMap<(i64, i64, i64), Vec<usize>>,
 }
 
 impl Welder {
-    fn new() -> Welder {
+    pub(super) fn new() -> Welder {
         Welder {
             points: Vec::new(),
             cells: HashMap::new(),
@@ -55,7 +55,7 @@ impl Welder {
         )
     }
 
-    fn add(&mut self, p: [f64; 3]) -> usize {
+    pub(super) fn add(&mut self, p: [f64; 3]) -> usize {
         let (cx, cy, cz) = Welder::cell(&p);
         for dx in -1..=1 {
             for dy in -1..=1 {
@@ -94,7 +94,7 @@ pub(crate) fn looks_like_vnf(value: &Value) -> bool {
     }
 }
 
-fn read(value: &Value, pos: Pos, ctx: &str) -> Result<Vnf, Diag> {
+pub(super) fn read(value: &Value, pos: Pos, ctx: &str) -> Result<Vnf, Diag> {
     let bad = |what: &str| Diag::eval(pos, format!("{ctx}: the VNF {what}"));
     if !looks_like_vnf(value) {
         return Err(Diag::eval(

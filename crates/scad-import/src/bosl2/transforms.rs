@@ -1,3 +1,4 @@
+use crate::builtins::{cos_degrees, sin_degrees};
 use crate::ast::{Pos, Stmt};
 use crate::diag::Diag;
 use crate::eval::{EArgs, Evaluator};
@@ -608,6 +609,9 @@ pub(crate) fn call_function(name: &str, args: &EArgs, pos: Pos) -> Result<Value,
     if name == "zscale" {
         return zscale_function(args, pos);
     }
+    if matches!(name, "xrot" | "yrot" | "zrot") {
+        return rotate_function(name, args, pos);
+    }
     let (param, index, sign) = match name {
         "left" => ("x", 0, -1.0),
         "right" => ("x", 0, 1.0),
@@ -664,6 +668,53 @@ pub(crate) fn call_function(name: &str, args: &EArgs, pos: Pos) -> Result<Value,
     matrix[15] = 1.0;
     matrix[index * 4 + 3] = sign * amount;
     Ok(matrix_value(matrix))
+}
+
+fn rotate_function(name: &str, args: &EArgs, pos: Pos) -> Result<Value, Diag> {
+    check_named(args, name, &["a", "p"], pos)?;
+    if args.positional.len() > 2 {
+        return Err(Diag::eval(
+            pos,
+            format!("{name}() takes the angle and the thing to rotate"),
+        ));
+    }
+    let angle = match args.named("a").or_else(|| args.pos(0)) {
+        None => 0.0,
+        Some(v) => v
+            .as_num()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| Diag::eval(pos, format!("{name}(): `a` must be a finite number")))?,
+    };
+    let (s, c) = (sin_degrees(angle), cos_degrees(angle));
+    let apply = move |p: [f64; 3]| match name_axis(name) {
+        0 => [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c],
+        1 => [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c],
+        _ => [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]],
+    };
+    let target = args
+        .named("p")
+        .or_else(|| args.pos(1))
+        .filter(|v| !v.is_undef());
+    if let Some(target) = target {
+        return super::vnf::transform(target, apply, false, pos, &format!("{name}()"));
+    }
+    let columns = [apply([1.0, 0.0, 0.0]), apply([0.0, 1.0, 0.0]), apply([0.0, 0.0, 1.0])];
+    let mut matrix = [0.0f64; 16];
+    for (col, vector) in columns.iter().enumerate() {
+        for (row, value) in vector.iter().enumerate() {
+            matrix[row * 4 + col] = *value;
+        }
+    }
+    matrix[15] = 1.0;
+    Ok(matrix_value(matrix))
+}
+
+fn name_axis(name: &str) -> usize {
+    match name {
+        "xrot" => 0,
+        "yrot" => 1,
+        _ => 2,
+    }
 }
 
 fn zscale_function(args: &EArgs, pos: Pos) -> Result<Value, Diag> {

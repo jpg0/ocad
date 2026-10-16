@@ -4,7 +4,7 @@ Status: analysis of 90 `.scad` files (65 excluding `backups/` and `_unsaved-back
 Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_button.v1.scad`,
 are excluded from the corpus at the owner's request, which leaves **63 Models**.
 
-Current: **50 of 63 import, 49 render**, measured by importing and then rendering
+Current: **51 of 63 import, 50 render**, measured by importing and then rendering
 every Model through the OCCT backend. The Shell needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The one that imports
 but does not render is `magnifica/v2_render_check.scad`, and the gap is in the
@@ -82,9 +82,9 @@ either.
 `scaled-dome/scaled_dome.scad` now realises: the BOSL2 `sphere()` function, `top_half`/
 `bottom_half` on a VNF, `zmove`/`zscale` with `p=` and `vnf_polyhedron` are
 implemented (`bosl2-equivalents.md`, "VNF subset"), and the Model matches OpenSCAD at
-5863.11 mm³ with identical bounds. `tap-button/tap_button.v2.scad` gets past
-`sphere()` and stops at `cyl()` as a function; after that it needs `vnf_bend`, so it
-stays out.
+5863.11 mm³ with identical bounds. `tap-button/tap_button.v2.scad` realises too: `cyl()` and
+`xrot`/`yrot`/`zrot` as functions and `vnf_bend` are implemented, and it renders at
+1273.74 mm³ against OpenSCAD's 1272.86 (+0.07%) with identical bounds.
 
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by

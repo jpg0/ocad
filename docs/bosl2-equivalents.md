@@ -83,7 +83,7 @@ follow-on.
 
 ## Out of reach with these bindings
 
-`vnf_bend` and the rest of the VNF algebra (mesh algebra; only the subset below exists), `metaballs`/`mb_sphere` (implicit
+The rest of the VNF algebra (mesh algebra; only the subset below exists), `metaballs`/`mb_sphere` (implicit
 surfaces), `thread_helix` and the rest of `threading.scad` beyond the threaded
 rods (helical thread sweeps), `text3d` (no font bridge), `beziers`/`nurbs`
 constructions, and `isosurface`. These should refuse loudly by name, never be
@@ -112,7 +112,7 @@ tests, `cargo test -p kernel-host --features occt-builtin` is 149):
 | `edge_blend` (Kernel) | 4 | the fillet/chamfer the `cuboid` rounding lowers to |
 | attachments | 29 | `attach`/`position`/`align`/`attachable`, with the parent geometry published through a thread-local scope stack |
 | threading | 41 | `trapezoidal_threaded_rod`/`threaded_rod`; `thread_helix` refused by name |
-| function forms | 12 | `circle`/`ellipse`/`ring`/`round_corners`/`arc` return point paths; `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove`/`zscale` return 4×4 matrices, or move/scale `p=` when given; `sphere` returns a VNF; `top_half`/`bottom_half` cut a VNF |
+| function forms | 12 | `circle`/`ellipse`/`ring`/`round_corners`/`arc` return point paths; `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove`/`zscale` return 4×4 matrices, or move/scale `p=` when given; `sphere` and `cyl` return a VNF; `top_half`/`bottom_half` cut a VNF; `xrot`/`yrot`/`zrot` return rotation matrices or rotate `p=`; `vnf_bend` bends a VNF |
 
 ### Function forms
 
@@ -261,12 +261,29 @@ else on a VNF is refused by name:
   outline. Paths and regions are refused.
 - `zmove`/`up`/`down`/`left`/`right`/`fwd`/`back` and `zscale` with `p=` move or scale a
   VNF, a point or a list of points; a negative `zscale` reverses the faces.
+- `xrot`/`yrot`/`zrot` as functions rotate `p=` (a VNF, a point or a list of
+  points) or, with no `p`, return the 4×4 rotation matrix; `cp` is refused.
+- `cyl()` as a function builds the VNF BOSL2's `cylinder()` returns for a plain
+  cylinder or cone (`sides` from `$fn`/`$fa`/`$fs`, vertices at descending angles),
+  and for `chamfer`/`chamfer1`/`chamfer2` on an equal-radius cylinder the revolved
+  profile `rotate_sweep` builds (a chamfer as large as the radius closes on the
+  axis). `center=false` lifts it by half its length. `rounding*`, a chamfer on a
+  cone, a negative chamfer, `chamfang`, `from_end`, `circum`, `realign`, `shift`,
+  `teardrop`, `texture`, `extra*` and `anchor`/`spin`/`orient` are refused.
+- `vnf_bend(vnf, r, d, axis)` follows BOSL2: the default radius is the largest
+  absolute `z` (`y` for `axis="Z"`), the cut count is
+  `1 + ceil(segs(r) * extent / (2πr))`, every face is split at those cuts, and each
+  point is carried round the axis by `a = sign · coordinate · 180/(πr)`. The slice
+  keeps BOSL2's split points; the importer triangulates the pieces itself (ear
+  clipping), so a bent surface can differ from BOSL2's by the diagonal it picks,
+  which is a facet-sized volume difference (+0.05% on the tab clip ring). A concave
+  face is refused, and the shape must lie wholly on one side of the bend plane.
 - `vnf_polyhedron(vnf)` lowers to the tree's `Polyhedron`; an empty VNF renders
   nothing, and any argument other than `vnf` and `convexity` is refused.
 
-`scaled-dome/scaled_dome.scad` uses exactly this chain and matches OpenSCAD's volume
-and bounds to the digit (5863.11). `tap-button/tap_button.v2.scad` goes further
-(`cyl()` as a function, `vnf_bend`) and stays refused.
+`scaled-dome/scaled_dome.scad` uses the first chain and matches OpenSCAD's volume
+and bounds to the digit (5863.11). `tap-button/tap_button.v2.scad` uses all of it
+and renders at 1273.74 against OpenSCAD's 1272.86 (+0.07%) with identical bounds.
 
 ### Refused by design
 

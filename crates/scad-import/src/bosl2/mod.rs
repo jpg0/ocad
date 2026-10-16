@@ -9,6 +9,8 @@ mod tags;
 mod threading;
 mod transforms;
 mod vnf;
+mod vnf_bend;
+mod vnf_cyl;
 
 use crate::ast::{Pos, Stmt};
 use crate::diag::Diag;
@@ -131,6 +133,11 @@ pub(crate) fn is_bosl2_function(name: &str) -> bool {
             | "top_half"
             | "bottom_half"
             | "zscale"
+            | "cyl"
+            | "vnf_bend"
+            | "xrot"
+            | "yrot"
+            | "zrot"
     )
 }
 
@@ -145,9 +152,10 @@ pub(crate) fn call_function(
         "circle" | "ellipse" | "ring" | "arc" | "round_corners" => {
             shapes2d::call_function(ev, name, args, pos, env)
         }
-        "left" | "right" | "up" | "down" | "fwd" | "back" | "zmove" | "zscale" => {
-            transforms::call_function(name, args, pos)
-        }
+        "left" | "right" | "up" | "down" | "fwd" | "back" | "zmove" | "zscale" | "xrot" | "yrot"
+        | "zrot" => transforms::call_function(name, args, pos),
+        "cyl" => vnf_cyl::cyl(args, pos, env),
+        "vnf_bend" => vnf_bend::bend(args, pos, env),
         "top_half" | "bottom_half" => vnf::half(name, args, pos),
         "os_circle" | "offset" => offset_sweep::call_function(ev, name, args, pos, env),
         "sphere" => vnf::sphere(args, pos, env),
