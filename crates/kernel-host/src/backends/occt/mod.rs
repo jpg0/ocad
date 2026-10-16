@@ -17,6 +17,7 @@ mod resize;
 mod revolve;
 mod sketch;
 mod sweep;
+mod text;
 #[cfg(test)]
 mod text_bridge_tests;
 
@@ -92,6 +93,29 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
         Op::Square { size, center } => sketch::square(*size, *center)?,
         Op::Circle { radius, segments } => sketch::circle(*radius, *segments)?,
         Op::Polygon { points } => sketch::polygon(points)?,
+        Op::Text2D {
+            origin,
+            x_dir,
+            y_dir,
+            text: label,
+            font,
+            height,
+            letter_spacing,
+            line_spacing,
+            alignment,
+        } => text::text_2d(
+            text::Frame {
+                origin: *origin,
+                x_dir: *x_dir,
+                y_dir: *y_dir,
+            },
+            label,
+            font,
+            *height,
+            *letter_spacing,
+            *line_spacing,
+            *alignment,
+        )?,
         Op::LinearExtrude {
             child,
             height,

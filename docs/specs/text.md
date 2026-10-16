@@ -56,9 +56,11 @@ and the drift check keeps meaning something
 | `line_spacing` | number? | omitted — carried, unused, in v1 |
 | `alignment` | `"left"` | serialized lowercase like vcad's `TextAlignment` (`lib.rs:410-421`); the Engine always emits `"left"` |
 
-The frame fields are emitted at their identity values and unused: a Model's
-placement is a `Translate`, exactly as it is for a centred `cube`, so the frame is
-available for a future producer that wants it without changing this one.
+The frame fields are emitted at their identity values by both front-ends: a Model's
+placement is a `Translate`, exactly as it is for a centred `cube`. The Kernel
+honours `origin` — it translates the built text — and **refuses a rotated frame by
+name**, since text on a plane other than XY is not implemented yet; that is a
+refusal rather than a silent drop of the two directions it cannot honour.
 
 ```jsonc
 {
@@ -175,6 +177,9 @@ is a silent drop or a silent approximation.
 | `spacing` in a `.scad` | refused by name when it is present with a value other than 1; `spacing = 1` is accepted because it is what we do |
 | `valign` in a `.scad` | accepted as `"baseline"` (the native frame); `"top"`, `"center"` and `"bottom"` refused by name, because the tree carries no vertical alignment and adding one would depart from the mirrored vocabulary |
 | text on the vcad backend | the existing catch-all refusal, extended to name text (`crates/kernel-host/src/backends/vcad.rs:97-114`) |
+| a `height` that is not positive | refused by name, like a `cube` with a non-positive size |
+| `x_dir`/`y_dir` that are not the XY plane's | refused by name, naming both fields: text on another plane is not implemented, and translating it into place would silently drop two of the three directions the tree carries |
+| `letter_spacing` or `line_spacing` set in the tree | refused by name by the Kernel: carried by the vocabulary, not implemented. Both front-ends leave them unset in v1 |
 
 An unknown font inside a Model is an evaluation-time failure, so it carries no
 position — the same limitation `docs/specs/error-markers.md:223-229` records for
@@ -298,6 +303,10 @@ which, and the message is the part that has to be right.
 - **Vertical alignment in the tree.** `Text2D` has one horizontal `alignment`, so
   OpenSCAD's `valign="top"/"center"/"bottom"` is refused rather than approximated
   by a field that does not exist.
+- **Text on a plane other than XY.** The tree carries `x_dir`/`y_dir` and both
+  front-ends leave them at the XY plane's; a Kernel would have to place glyphs on
+  an arbitrary surface, and until one does, a rotated frame is refused by name
+  rather than translated into place.
 - **Kerning in the Engine's box.** Named, bounded and tested; not implemented.
 - **A text constructor on the vcad backend.** Text is OCCT-only, like every other
   2D op, and vcad's refusal names it.
@@ -442,13 +451,20 @@ is an error rather than an empty compound.
 
 - `Op::Text2D` in `src/geometry.rs`; the vcad catch-all and the `to_csg_op` `None`
   arm updated to name text.
-- `src/backends/occt/text.rs`: the registry, the font asset with its licence, the
-  `Text2D` arm, alignment, and the error cases.
+- `src/backends/occt/text.rs`: the font registry, the bridge calls, the frame and
+  alignment handling, and the error cases; `tests/occt_text.rs` for what a tree
+  through the protocol does.
 
-*Ship criteria:* Validation items 1–4 and 6 for the Kernel pass, including the
-hole test, the scaled-loft path over a glyph compound, the whitespace and
-unknown-font errors, and the codepoint the font lacks — whose outcome is written
-back into this spec.
+*Ship criteria:* the Kernel's validation items pass for the op — a glyph builds at
+the requested size and a counter keeps its second wire (`text.rs`'s own tests), a
+face per filled region, extruded text closed with its volume equal to the flat ink
+area times the height at two extrusion heights, a counter measurably removed from
+the face (area against bounding-box area, checked against a stem glyph that fills
+its box), alignment shifting the ink without resizing it, and every refusal in the
+table above asserted by name — unknown font, no ink, rotated frame, letter and
+line spacing, and a non-positive height. A codepoint the font lacks is **still
+unverified**: it needs a test with a codepoint the font certainly lacks, whose
+outcome is then written back into this spec.
 
 ### M3 — The Engine
 
