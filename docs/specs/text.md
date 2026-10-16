@@ -99,19 +99,31 @@ metrics table; it is the ink box's centre, negated.
   configuration OCCT hard-codes, whose scale is `myScaleUnits = size / 4800`
   (`StdPrs_BRepFont.cxx:56-67`) — so the Engine's constants reproduce the Kernel's
   pen positions instead of approximating them.
-- **Kerning is not applied by the Engine's box**, and this is the box's one
+- **The table is generated from the font, not written by hand, and checked in**:
+  `cargo run -p kernel-host --features occt-builtin --bin gen-text-metrics >
+  engine/lib/text_metrics.ml` asks the same bridge the Kernel renders through, at
+  the `ppem = 4800` configuration where the 26.6 values are exact, for every
+  codepoint in the table's range. A Rust test fails if the checked-in module
+  differs by a byte, so the table cannot drift from the font the Kernel compiled
+  in, and the failure names the command that regenerates it.
+- **The table covers U+0020 to U+00FF** — printable ASCII and Latin-1 — which is
+  what a v1 label needs. A codepoint outside it is **refused by name** by the
+  Engine, naming the codepoint and the range: the Kernel would draw the font's
+  `.notdef` marker box instead (measured below), and a Model should not be able to
+  ask for a box it did not mean. Widening the table is a regeneration, not a
+  rewrite.
+- **Kerning is not applied by the Engine's box**, and that is the box's one
   approximation. The Kernel advances by
   `(glyph->advance.x + kern.x) / 64 × myScaleUnits`, with `kern` from
   `FT_Get_Kerning(…, FT_KERNING_UNFITTED)` (`Font_FTFont.cxx:553-565`), while the
-  table's advances are unkerned. A kerned pair therefore shifts its glyphs by up
-  to the font's kern value while the box does not follow, so an anchored string
-  can sit off-centre by half that. The bound is a test constant, not prose: the
-  agreement test in Validation measures the Engine's box against the Kernel's real
-  `Bnd_Box` and fails if the difference exceeds the documented tolerance for a
-  string without kerning pairs, and reports the measured difference for one with
-  them.
-- Exactness is not assumed anywhere. The Engine's box is exact for a
-  kerning-free string; that is the claim the test pins.
+  table's advances are unkerned. Measured rather than assumed: the Shell's
+  agreement test renders nine pairs chosen for kerning — `AV`, `To`, `Ty`, `WA`,
+  `Ta`, `F.`, `V.`, `LT`, `ry` — through the real Engine and the real Kernel, and
+  requires each pair's ink to be centred within **0.0001 mm** of the table's
+  answer at `size = 10`. All nine are, so as driven here the formatter applies no
+  kerning that those pairs reveal, and the test's tolerance is the measured bound
+  rather than a guess. A pair that did kern would fail that test, which is why the
+  bound is a number in a test and not a hedge in prose.
 
 ### Multi-line
 
@@ -133,9 +145,10 @@ metrics table; it is the ink box's centre, negated.
 - **One font is bundled**: Noto Sans Regular, OFL-licensed, vendored in this
   repository with its licence text, its bytes compiled into the Kernel, and its
   metrics generating the Engine's table. The Kernel never consults the system font
-  database, `Font_FontMgr` is never used, and `FindAndInit` is never called — a
-  Model cannot render differently on a machine with different fonts installed
-  (ADR-0005).
+  database: `FindAndInit` is never called, and the fork switches off the
+  Unicode-subset fallback that would otherwise look the missing glyph up through
+  `Font_FontMgr` on the host — so a Model cannot render differently on a machine
+  with different fonts installed (ADR-0005).
 - **`font` is a name in that registry**, and the name is the font's real name.
   Omitting `~font` selects the bundled font. A name outside the registry is
   **refused by name**, wherever the tree came from: the Engine refuses it while
@@ -153,14 +166,30 @@ metrics table; it is the ink box's centre, negated.
   subclass in our own bridge header that installs a memory-backed `Font_FTFont`
   and sets the scale (ADR-0019). No temp file, no filesystem read, no font
   database, no glyph cache shared between processes.
-- **A codepoint the font lacks** is not a font switch and not a silent drop: no
-  fallback font is consulted, ever. The glyph is whatever the bundled font draws
-  for an unmapped character — typically its `.notdef` box, and possibly nothing
-  at all — and that is **unverified**: it needs a test in M2 with a codepoint the
-  font certainly lacks (a CJK character, say), because which of those two happens
-  decides whether a partially-missing string renders a marker box or quietly
-  loses a character. If it is the latter, the rule becomes a refusal naming the
-  codepoint; that call is made from the test, not from taste.
+- **A codepoint the font lacks** is not a font switch and not a silent drop, and
+  no system font is consulted for it. That took a change, not just an intention:
+  OCCT's `Font_FTFont` looks for a fallback face through `Font_FontMgr` whenever
+  its font has no symbol for a codepoint, and that switch is **on** by default
+  (`Font_FontMgr.cxx:302-305`). Left on, a missing glyph would be drawn from
+  whatever the host has installed — machine-dependent output — and the lookup goes
+  through a singleton that is not safe under concurrent evaluation, which is not
+  theoretical: it cost the Kernel's own test suite a `SIGSEGV` when two threads
+  asked for `中` at once. The fork now switches the fallback off on the face it
+  installs (`text_bridge_tests::the_bridge_never_consults_a_system_fallback_font`
+  asserts it), so a glyph the font lacks is the font's own `.notdef` and nothing
+  else. Measured rather than guessed: U+4E2D and U+4E2E — two CJK codepoints Noto
+  Sans Regular does not cover — build the **same** geometry, the shared `.notdef`
+  glyph, while a covered codepoint builds something else. So a hand-written string
+  with characters the font lacks renders marker boxes, and the Kernel does not
+  refuse it.
+- **The Engine refuses them instead.** Its table is what tells it which codepoints
+  the font covers, so a codepoint outside the table raises `Invalid_argument`
+  naming the codepoint and the range, and a Model cannot reach the Kernel's marker
+  box. The asymmetry is deliberate: catching it in the Kernel would need the glyph
+  index, and OCCT's `Font_FTFont` keeps its `myFTFace` private with no
+  `FT_Get_Char_Index` equivalent on its interface, so it would be another fork
+  change to learn what the Engine already knows. The Kernel stays the authority
+  for a hand-written or imported tree and does what FreeType says.
 
 ### What is refused, and how
 
@@ -180,6 +209,8 @@ is a silent drop or a silent approximation.
 | a `height` that is not positive | refused by name, like a `cube` with a non-positive size |
 | `x_dir`/`y_dir` that are not the XY plane's | refused by name, naming both fields: text on another plane is not implemented, and translating it into place would silently drop two of the three directions the tree carries |
 | `letter_spacing` or `line_spacing` set in the tree | refused by name by the Kernel: carried by the vocabulary, not implemented. Both front-ends leave them unset in v1 |
+| a codepoint outside the metrics table, in a Model | refused by name by the Engine, naming the codepoint and the range the table covers. A hand-written tree reaches the Kernel instead, which draws the font's `.notdef` box |
+| a string with no ink at all (`text ~text:" "`), in a Model | refused by name by the Engine while flattening, with the Kernel's own refusal behind it |
 
 An unknown font inside a Model is an evaluation-time failure, so it carries no
 position — the same limitation `docs/specs/error-markers.md:223-229` records for
@@ -200,8 +231,12 @@ which, and the message is the part that has to be right.
   multi-face glyph compound takes the same path as any other multi-face 2D shape.
   The existing refusals are unchanged: `~twist` is refused
   (`extrude.rs:23-25`) and a scale that collapses the section is refused
-  (`extrude.rs:30-34`). That the loft path handles a glyph compound well is
-  **to be verified in milestone M2**, not assumed.
+  (`extrude.rs:30-34`). The loft path over a glyph compound is verified —
+  `tests/occt_text.rs: a_scaled_extrusion_lofts_the_glyph_compound_to_a_frustum`
+  — and it matches OpenSCAD's meaning of `scale`: the top section is scaled and
+  the bottom is left alone, so `scale = 2` over `o` is a closed frustum whose
+  volume is 7/3 of the slab's, whose far edge is twice as far out, and whose near
+  edge has not moved.
 - A glyph with a hole (`o`, `8`, `%`) must produce a face with an inner wire, not
   a filled blob: OCCT's own `buildFaces` classifies the contours
   (`StdPrs_BRepFont.cxx`), and the test asserts the hole's volume.
@@ -246,7 +281,9 @@ which, and the message is the part that has to be right.
 - **The fork** (`third_party/opencascade-rs`, ADR-0016). `include/text.hxx` plus
   `src/text.rs` — the bridge to `StdPrs_BRepFont`, `StdPrs_BRepTextBuilder` and
   the memory-font subclass, registered in `build.rs` and `src/lib.rs`, following
-  the crate's existing `construct_unique`/`rust_name` idioms. `occt-sys` builds
+  the crate's existing `construct_unique`/`rust_name` idioms. The subclass also
+  switches off OCCT's Unicode-subset fallback, so a missing glyph cannot become a
+  system font (fork PR 3). `occt-sys` builds
   the FreeType named by `OCCT_FREETYPE_DIR` and turns `USE_FREETYPE` on, and must
   **refuse to configure** when that variable is unset, points at something that is
   not a FreeType tree, or when OCCT still reports `USE_FREETYPE` off afterwards —
@@ -266,24 +303,33 @@ which, and the message is the part that has to be right.
   (`src/geometry.rs:300-313`); `src/backends/occt/text.rs` for the font registry,
   the bridge calls and the alignment handling, with the bridge itself covered by
   `src/backends/occt/text_bridge_tests.rs`; the new op in the OCCT `eval`
-  dispatch; a generator binary that walks the bundled font through the same bridge
-  and prints the OCaml table; and `tests/occt_text.rs`.
+  dispatch; `src/bin/gen_text_metrics.rs`, the generator that walks the bundled
+  font through the same bridge and prints the OCaml table (ADR-0020); and
+  `tests/occt_text.rs`.
 - **`engine/`**. `text` and `text3d` in `lib/openvcad.ml` and `lib/openvcad.mli`
   (ADR-0017 requires a constructor per op); the `Text2D` arms in `to_request`'s
   hand-rolled JSON writer; a generated `lib/text_metrics.ml` holding the font's
-  name, its units-per-em, its metrics and every glyph's advance and ink box; and
-  the bounds and placement arithmetic that uses it.
+  name, the quantisation and resolution its numbers are in, its metrics and every
+  glyph's advance and ink box; and the bounds and placement arithmetic that uses
+  it.
+- **`engine/lib/text_metrics.ml`** is generated, never edited by hand:
+  `cargo run -p kernel-host --features occt-builtin --bin gen-text-metrics >
+  engine/lib/text_metrics.ml`, with the Kernel's drift test failing until the file
+  matches the font again (ADR-0020).
 - **`crates/scad-import`**. The `text` dispatch arm; the lowered `Text2D` as a
   `Shape` variant with its `tree.rs` and `dsl.rs` mappings, so `--to ml` can print
   it; the parameter refusals with their reasons beside the existing ones in
   `builtins.rs`.
-- **Docs**. This spec, ADR-0019, the `text` row in `docs/openscad-corpus.md:184`
+- **Docs**. This spec, ADR-0019 and ADR-0020, the `text` row in
+  `docs/openscad-corpus.md:184`
   and its "out of reach" paragraph at `:238-242`, and the `text3d` line in
   `docs/bosl2-equivalents.md:88`.
-- **The Shell: nothing.** There is no parameter UI to add text fields to, no font
-  picker, and no viewport change. Text is written in the editor like everything
-  else, and the only Shell-visible consequence is that a Model containing text
-  needs the OpenCascade backend.
+- **The Shell: no UI, one test.** There is no parameter UI to add text fields to,
+  no font picker, and no viewport change. Text is written in the editor like
+  everything else, and the only Shell-visible consequence is that a Model
+  containing text needs the OpenCascade backend. The addition is
+  `shell/Tests/OpenVCADKitTests/TextTests.swift`, where a rendered Model's Mesh is
+  what the Engine's generated table is measured against.
 
 ## Not in this feature
 
@@ -326,20 +372,23 @@ Headless, against the real binaries, using the commands in `AGENTS.md`.
 
 **Engine** — `(cd engine && dune test)`:
 
-1. `to_request` golden JSON for `text ~text:"hi" ~size:10. ()`, asserting the
+1. `to_request` golden JSON for `text ~text:"A" ~size:10. ()`, asserting the
    `Text2D` node's exact fields, the identity frame, and the `Translate` the
    centring produces — the same style as the existing golden for a cube
    (`engine/test/dsl_test.ml:53-62`).
 2. `to_request` golden JSON for `text3d`, asserting it is `LinearExtrude` over
    `Text2D` and nothing else.
-3. Bounds: a single-glyph box, a multi-line box whose height is two line
-   advances, and an `~anchor:left`/`~anchor:top` placement, each asserted exactly
-   against the generated table's numbers (the `check_lo_hi` style,
-   `dsl_test.ml:10-19`).
+3. Bounds: a single glyph's box, a Latin-1 glyph's box, a two-line box whose
+   height is one line advance more than one line's, and the advance a space adds —
+   asserted as spans within 1e-3 mm of the table's numbers, with the exact values
+   pinned by the golden JSON above (the `check_lo_hi` style, `dsl_test.ml:10-19`).
+   `~anchor` placement is the Shell's agreement test instead: an OCaml-only
+   assertion would check the Engine against itself, while the Shell checks the
+   Engine's box against the Kernel's geometry.
 4. `text ~text:"" ()` raises `Invalid_argument`; an unknown `~font` is refused by
    name; both in the existing validation-test shape (`dsl_test.ml:48-52`).
-5. The known-font list in the generated module matches the Kernel's registry — a
-   Rust test reads the generated file and compares it (the Kernel's item 7).
+5. The font name in the generated module is the Kernel's own registry constant,
+   so the two cannot disagree; the Kernel's drift test is what enforces it.
 
 **Kernel** — `cargo test -p kernel-host --features occt-builtin`, in
 `tests/occt_text.rs`, following the `#![cfg(feature = "occt")]` pattern:
@@ -350,15 +399,16 @@ Headless, against the real binaries, using the commands in `AGENTS.md`.
 3. Extruded text is a closed solid whose volume matches the ink area times the
    height inside a stated tolerance, for both the prism path and the scaled loft
    path.
-4. A whitespace-only string and an unknown font are errors with messages naming
-   what was wrong — never an empty Mesh. A string containing a codepoint the
-   bundled font certainly lacks asserts whichever behaviour M2 pins down, and this
-   spec is corrected to state it.
-5. **The agreement test**: for a set of strings (single glyph, a word without
-   kerning-relevant pairs, a word with them, and a multi-line string), the
-   Engine's box from the generated table and the Kernel's real `Bnd_Box` agree
-   within the documented tolerance, and the kerning case reports its measured
-   difference.
+4. A whitespace-only string, an unknown font, and the vcad backend are errors
+   naming what was wrong — never an empty Mesh. A codepoint the font certainly
+   lacks (`中`, U+4E2D) is *not* refused: two absent codepoints build identical
+   geometry — the font's shared `.notdef` glyph — which is what the Fonts section
+   now states. The bridge test alongside it asserts the installed face has OCCT's
+   system-font fallback switched off, so that `.notdef` is structural rather than
+   whatever the host had installed.
+5. A scaled extrusion of a glyph with a counter takes the loft path, stays closed,
+   and matches OpenSCAD's frustum: 7/3 of the slab's volume for `scale = 2`, twice
+   the reach, and an unmoved near edge.
 6. Alignment: `alignment: "center"` centres against the Kernel's own geometry
    within the side-bearing tolerance recorded above.
 7. The drift test: the generator's code path, run again, reproduces the checked-in
@@ -390,6 +440,14 @@ Headless, against the real binaries, using the commands in `AGENTS.md`.
 3. The Kernel's reported default backend is OpenCascade in a build that has it,
    and the Shell follows that default when nothing is persisted — the guard
    ADR-0018 requires against a stale non-OCCT binary.
+4. **The agreement test**, in `shell/Tests/OpenVCADKitTests/TextTests.swift`: the
+   Engine's table against the Kernel's real geometry, through a real Model. The
+   centred ink's box sits on the origin within 0.02 mm; anchored text puts the
+   ink's near corner on the origin; `A A`'s far edge is an advance and a space
+   beyond one `A` within 0.05 mm; nine kerned pairs are centred within 0.0001 mm;
+   and `text3d` stands its height on the origin with the same footprint. It is the
+   one place the box computed from a generated table meets the box OCCT actually
+   drew, and the kerning bound above is measured here rather than asserted.
 
 **For a person, at the screen, because no test can:** the letterforms are the ones
 the model asked for; a centred label sits centred; a multi-line label's lines line
@@ -462,9 +520,11 @@ area times the height at two extrusion heights, a counter measurably removed fro
 the face (area against bounding-box area, checked against a stem glyph that fills
 its box), alignment shifting the ink without resizing it, and every refusal in the
 table above asserted by name — unknown font, no ink, rotated frame, letter and
-line spacing, and a non-positive height. A codepoint the font lacks is **still
-unverified**: it needs a test with a codepoint the font certainly lacks, whose
-outcome is then written back into this spec.
+line spacing, and a non-positive height. A codepoint the font lacks is settled by
+test (`text.rs: a_codepoint_the_font_lacks_renders_its_notdef_glyph`) and written
+into the Fonts section above: it renders the font's `.notdef` marker box,
+silently, and it is the Engine that refuses such a codepoint rather than the
+Kernel.
 
 ### M3 — The Engine
 
@@ -473,9 +533,20 @@ outcome is then written back into this spec.
 - The generator binary on `kernel-host`, `engine/lib/text_metrics.ml`, and the
   bounds and placement arithmetic.
 
-*Ship criteria:* Validation items 1–4 for the Engine pass; the drift test and the
-agreement test pass with their documented tolerances; `~anchor`/`~orient` land on
-the geometry.
+This milestone also found a bug in the layer beneath it: the `.notdef` question
+above turned out to depend on OCCT's system-font fallback, which made the geometry
+machine-dependent and crashed the Kernel's tests when two threads reached it at
+once. The fork's third PR switches it off, and the reasoning is in that commit and
+in the Fonts section above.
+
+*Ship criteria, and how it landed:* the golden JSON, bounds and validation items
+pass in `engine/test/dsl_test.ml`; the drift test
+(`text.rs: the_generated_metrics_match_the_checked_in_module`) fails if the
+checked-in table differs from what the font generates; and the agreement test lives
+in the Shell (`shell/Tests/OpenVCADKitTests/TextTests.swift`), because that is
+where a Model can be rendered through both the real Engine and the real Kernel and
+the Engine's box checked against the geometry that came out. `~anchor`/`~orient`
+therefore land on the geometry by measurement rather than by assertion.
 
 ### M4 — The OpenSCAD front-end
 
@@ -488,7 +559,8 @@ true; the corpus models that only needed `text` import and render.
 
 ### M5 — The record
 
-- ADR-0019 and this spec (written), plus the BOSL2 `text3d` refusal reworded in
+- ADR-0019, ADR-0020 and this spec (written), plus the BOSL2 `text3d` refusal
+  reworded in
   `docs/bosl2-equivalents.md:86-90` to say stroke lettering is a different, unbuilt
   op rather than "no font bridge".
 

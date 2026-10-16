@@ -17,7 +17,7 @@ mod resize;
 mod revolve;
 mod sketch;
 mod sweep;
-mod text;
+pub(crate) mod text;
 #[cfg(test)]
 mod text_bridge_tests;
 
