@@ -14,7 +14,7 @@ struct TextFont {
 impl TextFont {
     fn bundled(height: f64) -> Result<TextFont> {
         let mut builder = ffi::text::OcvTextBuilder_new();
-        if !builder.pin_mut().init_font(BUNDLED_FONT, height) {
+        if !builder.pin_mut().init_font(BUNDLED_FONT, height) || !builder.is_ready() {
             bail!("the bundled font did not load at {height} mm");
         }
         Ok(TextFont { builder })
@@ -116,6 +116,22 @@ fn a_missing_font_and_empty_bytes_are_refused() {
 
     let mut builder = ffi::text::OcvTextBuilder_new();
     assert!(!builder.pin_mut().init_font(&[], 10.0));
+}
+
+#[test]
+fn a_builder_without_a_font_is_unready_and_reports_no_metrics() {
+    let builder = ffi::text::OcvTextBuilder_new();
+    assert!(!builder.is_ready());
+    assert_eq!(builder.ascender(), 0.0);
+    assert_eq!(builder.descender(), 0.0);
+    assert_eq!(builder.line_spacing(), 0.0);
+    assert_eq!(builder.scale(), 0.0);
+}
+
+#[test]
+fn a_string_with_an_interior_null_is_refused() {
+    let mut font = TextFont::bundled(10.0).expect("the bundled font loads");
+    assert!(font.build("A\0B").is_err());
 }
 
 #[test]
