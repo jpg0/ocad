@@ -235,7 +235,11 @@ Our fork of `opencascade-sys` 0.3 targets **OCCT 8.0** (`build.rs` pins
   (a nested submodule at `third_party/opencascade-rs/crates/occt-sys/OCCT`, so
   clone with `--recursive`), no system change:
   `cargo build -p kernel-host --no-default-features --features occt-builtin`.
-  About five minutes cold, self-contained and CI-friendly.
+  About five minutes cold, self-contained and CI-friendly. It also builds
+  FreeType 2.14.3 from `third_party/freetype`, which `.cargo/config.toml` names
+  to the fork as `OCCT_FREETYPE_DIR`; OCCT's text is compiled out without it and
+  the build refuses to configure rather than shipping glyph stubs that return
+  null shapes (ADR-0019).
 
 Two traps found while standing this up, both environmental rather than ours:
 

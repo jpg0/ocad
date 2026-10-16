@@ -37,15 +37,19 @@ fork turns it off (`USE_FREETYPE=FALSE`, `crates/occt-sys/src/lib.rs`). OCCT's
 response to a missing FreeType is to unset the option silently
 (`CMakeLists.txt:583`), which would leave every glyph call compiled to a stub that
 returns a null shape — text rendering as nothing, with a successful build. So the
-fork enables it, provisions it, and refuses to configure when it was asked for and
-cannot find it. FreeType is vendored as a minimal static build inside the fork with
-zlib, png, bzip2 and harfbuzz off — we load only a plain `.ttf` we ship, so those
-are dead weight — rather than taken from Homebrew, because a `.dylib` would put
-`/opt/homebrew/lib` in the Kernel's runtime closure and therefore in the app
-bundle, and a brew dependency would end the "self-contained and CI-friendly" build
-that `docs/occt-backend-plan.md:233-237` claims. The fork's existing discipline
-applies unchanged: it is ours, it must be rebased, and the submodule gitlink must
-point at a pushed commit (ADR-0016).
+fork enables it, builds it, and refuses to configure without it: the source is a
+pinned submodule of *this* repository (`third_party/freetype`, tag `VER-2-14-3`),
+named to the fork as `OCCT_FREETYPE_DIR` by `.cargo/config.toml`, and built
+statically with zlib, png, bzip2, harfbuzz and brotli off — we load only a plain
+`.ttf` we ship, so those are dead weight. Taking it from Homebrew instead was
+rejected because a `.dylib` would put `/opt/homebrew/lib` in the Kernel's runtime
+closure and therefore in the app bundle, and a brew dependency would end the
+"self-contained and CI-friendly" build that `docs/occt-backend-plan.md:233-237`
+claims. The cost of pinning it here rather than inside the fork is named rather
+than hidden: the fork's own `builtin` build now needs that variable to be set, so
+the fork is no longer self-contained on its own. The fork's existing discipline
+applies unchanged otherwise: it is ours, it must be rebased, and the submodule
+gitlink must point at a pushed commit (ADR-0016).
 
 **One font, named honestly.** The Kernel compiles in the bytes of a single
 OFL-licensed font — Noto Sans Regular, vendored in our repo with its licence — and
