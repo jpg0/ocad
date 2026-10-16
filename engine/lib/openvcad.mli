@@ -53,6 +53,8 @@ val circle : ?anchor:vec -> ?orient:vec -> ?segments:int -> radius:float -> unit
 
 val polygon : ?anchor:vec -> ?orient:vec -> (float * float) list -> shape
 
+val text : ?font:string -> ?anchor:vec -> ?orient:vec -> text:string -> size:float -> unit -> shape
+
 val polyhedron :
   ?anchor:vec -> ?orient:vec -> points:vec list -> faces:int list list -> unit -> shape
 
@@ -84,6 +86,17 @@ val linear_extrude :
   ?slices:int ->
   height:float ->
   shape ->
+  shape
+
+val text3d :
+  ?font:string ->
+  ?anchor:vec ->
+  ?orient:vec ->
+  ?center:bool ->
+  text:string ->
+  size:float ->
+  height:float ->
+  unit ->
   shape
 
 val rotate_extrude :

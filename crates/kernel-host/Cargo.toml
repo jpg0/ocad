@@ -9,6 +9,11 @@ license.workspace = true
 name = "kernel-host"
 path = "src/main.rs"
 
+[[bin]]
+name = "gen-text-metrics"
+path = "src/bin/gen_text_metrics.rs"
+required-features = ["occt"]
+
 [features]
 default = ["vcad"]
 vcad = ["dep:vcad-kernel", "dep:vcad-ir"]

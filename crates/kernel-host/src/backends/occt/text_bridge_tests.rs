@@ -91,3 +91,13 @@ fn a_string_with_no_ink_is_refused_rather_than_returned_empty() {
     let mut font = TextFont::bundled(10.0).expect("the bundled font loads");
     assert!(font.build("   ").is_err());
 }
+
+#[test]
+fn the_bridge_never_consults_a_system_fallback_font() {
+    let mut builder = ffi::text::OcvTextBuilder_new();
+    assert!(builder.pin_mut().init_font(BUNDLED_FONT, 10.0));
+    assert!(
+        !builder.uses_unicode_subset_fallback(),
+        "the installed font would look for a missing glyph in a system font"
+    );
+}

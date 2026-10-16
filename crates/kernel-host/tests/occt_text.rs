@@ -90,6 +90,14 @@ fn one(op: Op) -> Tree {
     }
 }
 
+fn extruded_scaled(label: &str, height: f64, extrusion: f64, scale: [f64; 2]) -> Tree {
+    let mut tree = extruded(label, height, extrusion);
+    if let Some(Op::LinearExtrude { scale: s, .. }) = tree.nodes.get_mut(&2) {
+        *s = scale;
+    }
+    tree
+}
+
 fn extruded(label: &str, height: f64, extrusion: f64) -> Tree {
     Tree {
         nodes: [
@@ -246,4 +254,38 @@ fn the_vcad_backend_refuses_text_by_name() {
     let message = error.to_string();
     assert!(message.contains("text"), "{message}");
     assert!(message.contains("--backend occt"), "{message}");
+}
+
+#[test]
+fn a_scaled_extrusion_lofts_the_glyph_compound_to_a_frustum() {
+    let plain = realize(&extruded("o", 10.0, 4.0));
+    let scaled = realize(&extruded_scaled("o", 10.0, 4.0, [2.0, 2.0]));
+    assert!(
+        is_closed(&scaled.mesh),
+        "the loft over a glyph compound left the solid open"
+    );
+    let ratio = signed_volume(&scaled.mesh) / signed_volume(&plain.mesh);
+    assert!(
+        (ratio - 7.0 / 3.0).abs() < 0.02,
+        "scaling the top by 2 gave {ratio} times the volume of {}, not the 7/3 a frustum owes",
+        signed_volume(&plain.mesh)
+    );
+    let (plain_min, plain_max) = bounds(&plain.mesh);
+    let (scaled_min, scaled_max) = bounds(&scaled.mesh);
+    assert!(
+        (scaled_max[0] / plain_max[0] - 2.0).abs() < 0.01,
+        "scaling the top by 2 put the far edge at {} instead of twice {}",
+        scaled_max[0],
+        plain_max[0]
+    );
+    assert!(
+        (scaled_min[0] - plain_min[0]).abs() < 1e-6,
+        "scaling the top by 2 moved the bottom edge from {} to {}",
+        plain_min[0],
+        scaled_min[0]
+    );
+    assert!(
+        (scaled_max[2] - scaled_min[2] - (plain_max[2] - plain_min[2])).abs() < 1e-6,
+        "scaling the section changed the extrusion height"
+    );
 }

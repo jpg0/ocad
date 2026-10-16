@@ -154,6 +154,82 @@ let test_edge_blend () =
   must_contain "z edges json" z_edges
     {|"edges":[[false,false,false,false],[false,false,false,false],[true,true,true,true]]|}
 
+let raises name f =
+  match (try ignore (f ()); false with Invalid_argument _ -> true) with
+  | true -> ()
+  | false ->
+      Printf.printf "FAIL %s: expected Invalid_argument\n" name;
+      exit 1
+
+let check_span name s ~width ~height =
+  let (lo, hi) = bounds s in
+  let w = vx hi -. vx lo and h = vy hi -. vy lo in
+  if Float.abs (w -. width) > 1e-3 || Float.abs (h -. height) > 1e-3 then (
+    Printf.printf "FAIL %s: %.6g x %.6g, wanted %.6g x %.6g\n" name w h width height;
+    exit 1)
+
+let check_symmetric name s =
+  let (lo, hi) = bounds s in
+  if Float.abs (vx lo +. vx hi) > 1e-9 || Float.abs (vy lo +. vy hi) > 1e-9 then (
+    Printf.printf "FAIL %s: lo=(%.17g,%.17g) hi=(%.17g,%.17g) is not centred\n" name (vx lo)
+      (vy lo) (vx hi) (vy hi);
+    exit 1)
+
+let test_text () =
+  let a = text ~text:"A" ~size:10. () in
+  check_symmetric "text centred" a;
+  check_span "text A span" a ~width:6.38001 ~height:7.17002;
+  let e = text ~text:"\xc3\xa9" ~size:10. () in
+  check_symmetric "text latin 1 centred" e;
+  let (_, e_hi) = bounds e in
+  let (_, a_hi) = bounds a in
+  if not (vy e_hi > vy a_hi) then (
+    Printf.printf "FAIL text accent: e hi=%g a hi=%g\n" (vy e_hi) (vy a_hi);
+    exit 1);
+  let two = text ~text:"A\nA" ~size:10. () in
+  check_symmetric "text two lines centred" two;
+  check_span "text two lines is 7.17mm of ink plus 13.62mm of leading" two ~width:6.38001
+    ~height:20.79002;
+  let (spaced_lo, spaced_hi) = bounds (text ~text:"A A" ~size:10. ()) in
+  let (a_lo, a_hi) = bounds a in
+  let further = vx spaced_hi -. vx spaced_lo -. (vx a_hi -. vx a_lo) in
+  if Float.abs (further -. 8.99) > 1e-2 then (
+    Printf.printf "FAIL text a second A lands an advance and a space further on: %g\n" further;
+    exit 1)
+
+let test_golden_text () =
+  let got = to_request (text ~text:"A" ~size:10. ()) in
+  let want =
+    {|{"tree":{"nodes":{"1":{"type":"Text2D","origin":[0,0,0],"x_dir":[1,0,0],"y_dir":[0,1,0],"text":"A","font":"Noto Sans","height":10,"alignment":"left"},"2":{"type":"Translate","child":1,"offset":[-3.1900065104166666,-3.5850097656249997,0]}},"root":2},"tessellation":{"deg":15}}|}
+  in
+  if got <> want then (
+    Printf.printf "FAIL golden text\n got: %s\nwant: %s\n" got want;
+    exit 1)
+
+let test_golden_text3d () =
+  let got = to_request (text3d ~text:"A" ~size:10. ~height:3. ()) in
+  let want =
+    {|{"tree":{"nodes":{"1":{"type":"Text2D","origin":[0,0,0],"x_dir":[1,0,0],"y_dir":[0,1,0],"text":"A","font":"Noto Sans","height":10,"alignment":"left"},"2":{"type":"Translate","child":1,"offset":[-3.1900065104166666,-3.5850097656249997,0]},"3":{"type":"LinearExtrude","child":2,"height":3,"center":false,"twist":0,"scale":[1,1],"slices":0}},"root":3},"tessellation":{"deg":15}}|}
+  in
+  if got <> want then (
+    Printf.printf "FAIL golden text3d\n got: %s\nwant: %s\n" got want;
+    exit 1);
+  let solid = text3d ~text:"A" ~size:10. ~height:3. () in
+  check_symmetric "text3d centred" solid;
+  let (lo, hi) = bounds solid in
+  if not (Float.abs (vz lo) < 1e-9 && Float.abs (vz hi -. 3.) < 1e-9) then (
+    Printf.printf "FAIL text3d z: %g to %g\n" (vz lo) (vz hi);
+    exit 1)
+
+let test_text_validation () =
+  raises "text empty" (fun () -> text ~text:"" ~size:10. ());
+  raises "text size" (fun () -> text ~text:"A" ~size:0. ());
+  raises "text font" (fun () -> text ~font:"Liberation Sans" ~text:"A" ~size:10. ());
+  raises "text codepoint" (fun () -> text ~text:"\xe4\xb8\xad" ~size:10. ());
+  raises "text ink" (fun () -> text ~text:"  " ~size:10. ());
+  raises "text control" (fun () -> text ~text:"A\tB" ~size:10. ());
+  raises "text3d height" (fun () -> text3d ~text:"A" ~size:10. ~height:0. ())
+
 let () =
   test_centred ();
   test_anchor ();
@@ -168,4 +244,8 @@ let () =
   test_shape_ops ();
   test_solids ();
   test_edge_blend ();
+  test_text ();
+  test_golden_text ();
+  test_golden_text3d ();
+  test_text_validation ();
   print_endline "dsl_test: all passed"

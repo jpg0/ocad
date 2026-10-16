@@ -150,6 +150,7 @@ type treatment = { kind : string; size : float; set : edges }
 
 type node =
   | Prim of prim
+  | Text2D of { text : string; font : string; size : float }
   | Union of shape * shape
   | Intersection of shape * shape
   | Difference of shape * shape
@@ -325,6 +326,70 @@ let polygon ?anchor ?orient points =
   if List.length points < 3 then invalid_arg "Openvcad.polygon: needs at least 3 points";
   place ?anchor ?orient (mk (Prim (Polygon points)) (flat_box (pt_box points)))
 
+let text_glyph codepoint =
+  let first = Text_metrics.first_codepoint in
+  let last = Text_metrics.last_codepoint in
+  if codepoint < first || codepoint > last then
+    invalid_arg
+      (Printf.sprintf
+         "Openvcad.text: U+%04X has no metrics, and the table covers U+%04X to U+%04X"
+         codepoint first last)
+  else Text_metrics.glyphs.(codepoint - first)
+
+let text_codepoints s =
+  let n = String.length s in
+  let rec loop i acc =
+    if i >= n then List.rev acc
+    else
+      let decoded = String.get_utf_8_uchar s i in
+      if not (Uchar.utf_decode_is_valid decoded) then
+        invalid_arg "Openvcad.text: the text is not valid UTF-8"
+      else
+        let uchar = Uchar.utf_decode_uchar decoded in
+        loop (i + Uchar.utf_decode_length decoded) (Uchar.to_int uchar :: acc)
+  in
+  loop 0 []
+
+let text_ink_box ~text ~size =
+  let scale = size /. float_of_int Text_metrics.resolution in
+  let mm units = float_of_int units /. float_of_int Text_metrics.quantisation *. scale in
+  let lines = String.split_on_char '\n' text in
+  let count = List.length lines in
+  let line_advance = mm Text_metrics.line_spacing in
+  let line_boxes index line =
+    let baseline = float_of_int (count - 1 - index) *. line_advance in
+    let rec walk pen codepoints boxes =
+      match codepoints with
+      | [] -> boxes
+      | codepoint :: rest ->
+          let advance, x_min, y_min, x_max, y_max = text_glyph codepoint in
+          let boxes =
+            if x_max <= x_min || y_max <= y_min then boxes
+            else (v (pen +. mm x_min) (baseline +. mm y_min) 0., v (pen +. mm x_max) (baseline +. mm y_max) 0.) :: boxes
+          in
+          walk (pen +. mm advance) rest boxes
+    in
+    walk 0. (text_codepoints line) []
+  in
+  match List.concat (List.mapi line_boxes lines) with
+  | [] -> invalid_arg "Openvcad.text: the text has no ink to measure"
+  | (lo, hi) :: rest ->
+      List.fold_left
+        (fun (lo, hi) (lo', hi') ->
+          (v (min lo.x lo'.x) (min lo.y lo'.y) 0., v (max hi.x hi'.x) (max hi.y hi'.y) 0.))
+        (lo, hi) rest
+
+let text ?(font = Text_metrics.font) ?anchor ?orient ~text:label ~size () =
+  if size <= 0. then invalid_arg "Openvcad.text: size must be positive";
+  if label = "" then invalid_arg "Openvcad.text: text must not be empty";
+  if font <> Text_metrics.font then
+    invalid_arg
+      (Printf.sprintf "Openvcad.text: unknown font %S; this Engine has %S" font Text_metrics.font);
+  let lo, hi = text_ink_box ~text:label ~size in
+  let raw = mk (Text2D { text = label; font; size }) (flat_box (lo.x, lo.y, hi.x, hi.y)) in
+  place ?anchor ?orient (centred raw (v (-.((lo.x +. hi.x) /. 2.)) (-.((lo.y +. hi.y) /. 2.)) 0.))
+
+
 let planar_extent b =
   let pts = List.map (fun c -> (c.x, c.y)) (corners b) in
   pts
@@ -348,6 +413,10 @@ let linear_extrude ?anchor ?orient ?(center = false) ?(twist = 0.) ?(scale = (1.
     (mk
        (Linear_extrude { child; height; center; twist; scale; slices })
        (box (v lx ly z0) (v hx hy z1)))
+
+let text3d ?font ?anchor ?orient ?(center = false) ~text:label ~size ~height () =
+  let profile = text ?font ~text:label ~size () in
+  place ?anchor ?orient (linear_extrude ~center ~height profile)
 
 let rotate_extrude ?anchor ?orient ?(angle = 360.) ?(segments = 0) child =
   if angle <= 0. || angle > 360. then
@@ -527,6 +596,23 @@ let num f =
   let f = if f = 0. then 0. else f in
   Printf.sprintf "%.17g" f
 
+let json_string s =
+  let b = Buffer.create (String.length s + 2) in
+  Buffer.add_char b '"';
+  String.iter
+    (fun c ->
+      match c with
+      | '"' -> Buffer.add_string b "\\\""
+      | '\\' -> Buffer.add_string b "\\\\"
+      | '\n' -> Buffer.add_string b "\\n"
+      | '\r' -> Buffer.add_string b "\\r"
+      | '\t' -> Buffer.add_string b "\\t"
+      | c when Char.code c < 0x20 -> Buffer.add_string b (Printf.sprintf "\\u%04x" (Char.code c))
+      | c -> Buffer.add_char b c)
+    s;
+  Buffer.add_char b '"';
+  Buffer.contents b
+
 let pts2 pts =
   "[" ^ String.concat "," (List.map (fun (x, y) -> Printf.sprintf "[%s,%s]" (num x) (num y)) pts) ^ "]"
 
@@ -615,6 +701,10 @@ let to_request ?(deg = 15.) (shape : shape) : string =
           Printf.sprintf
             {|{"type":"Mirror","child":%d,"plane_origin":[%s,%s,%s],"plane_normal":[%s,%s,%s]}|}
             ic (num o.x) (num o.y) (num o.z) (num n.x) (num n.y) (num n.z)
+      | Text2D { text; font; size } ->
+          Printf.sprintf
+            {|{"type":"Text2D","origin":[0,0,0],"x_dir":[1,0,0],"y_dir":[0,1,0],"text":%s,"font":%s,"height":%s,"alignment":"left"}|}
+            (json_string text) (json_string font) (num size)
       | Prim (Square (sx, sy)) ->
           Printf.sprintf {|{"type":"Square","size":[%s,%s],"center":false}|} (num sx) (num sy)
       | Prim (Circle (r, segments)) ->

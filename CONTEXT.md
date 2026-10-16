@@ -44,6 +44,14 @@ _Avoid_: solid, object, part, node
 A named point on a Geometry-tree node (BOSL2's `TOP`, `BOTTOM`, `LEFT`, `CENTER` family) that a child is placed against.
 _Avoid_: handle, port, attachment point
 
+**Ink box**:
+  The union of a string's glyph outlines, each placed at its pen position — the box `Anchor` places text by, rather than the advance or em box. The Engine computes it from the font's metrics table and translates the node; the Kernel is never asked where anything is.
+  _Avoid_: bounding box, em box, advance box
+
+**Metrics table**:
+  The bundled font's per-glyph advance and ink box, generated from the font by the Kernel's `gen-text-metrics` binary and checked in as `engine/lib/text_metrics.ml` (ADR-0020). Its numbers are FreeType's 26.6 values at `ppem = 4800`, so the Engine's arithmetic reproduces the Kernel's pen positions.
+  _Avoid_: font cache, glyph table
+
 **Attach**:
 The operation that places a child at a parent's named Anchor, with spin and orient; it compiles to a transform and never reaches the Kernel.
 _Avoid_: snap, mount

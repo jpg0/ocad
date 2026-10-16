@@ -52,6 +52,11 @@ pub fn default_backend() -> Backend {
     backend
 }
 
+#[cfg(feature = "occt")]
+pub fn text_metrics_module() -> Result<String> {
+    occt::text::metrics_module()
+}
+
 pub fn realize(backend: Backend, tree: &Tree, tessellation: Tessellation) -> Result<Evaluation> {
     match backend {
         Backend::Vcad => realize_vcad(tree, tessellation),
