@@ -319,14 +319,15 @@ fn unknown_named_arguments_are_refused_by_name() {
 }
 
 #[test]
-fn minkowski_and_text_are_still_refused() {
+fn a_set_operation_the_tree_cannot_carry_is_refused() {
     let d = diag("minkowski() { cube(1); cube(1); }");
     assert_eq!(d.phase, Phase::Eval);
     assert!(d.message.contains("minkowski"), "{}", d.message);
-
-    let d = diag("text(\"x\");");
-    assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("text"), "{}", d.message);
+    assert!(
+        d.message.contains("not supported by the OpenSCAD importer"),
+        "{}",
+        d.message
+    );
 }
 
 #[test]
