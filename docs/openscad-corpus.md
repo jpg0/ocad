@@ -56,6 +56,27 @@ the 36 Models that rendered before are **bit-identical** in volume, and the two
 that changed moved *toward* OpenSCAD (`magnifica drip tray v2` 0.2994% → 0.0002%
 and `v3` 0.3043% → 0.0007%).
 
+Four Models are not failures: `experiments/compare.scad`,
+`flipflop/flipflop with cutout.scad`, `totoro-plug/xmas totoro.scad` and
+`trucky/trucky1.scad` render **empty in OpenSCAD too** ("Current top level object
+is empty"). Their `import()` targets and library files are missing, and the author
+commented the dependent code out. They are not counted as gaps, and the importer
+now reports each as "the model produced no geometry". Reaching that diagnosis
+turned up a silent bug: the importer dropped empty children, so
+`difference(){ empty(); cube(10); }` returned the cube and `intersection(){ empty();
+cube(10); }` did too, where OpenSCAD yields nothing (volume 1001 against 1 on the
+probe). `difference`, `intersection`, `intersection_for`, `hull`, `offset`,
+`rotate_extrude`, `projection` and `resize` now treat an empty child as an empty
+operand, pinned in `crates/scad-import/tests/empty_children.rs`.
+
+`egg-sucker/egg sucker.scad` is the one Model that needs `minkowski`, and it needs
+it only to offset a body of revolution by a sphere. `egg sucker rewrite.scad`,
+beside it, does that as `rotate_extrude(offset(r=1) profile)`, which the importer
+and OCCT already render. Against the original at a matched resolution it is
++0.46% in volume under OpenSCAD (10911.9 against 10861.5) and has the same
+bounds; the original as written uses a 5-facet sphere and is 6% smaller than
+either.
+
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by
 name (ADR-0013); the question is which refusals to turn into features.

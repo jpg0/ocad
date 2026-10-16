@@ -150,6 +150,11 @@ not carry is the 3D `$fn` resolution, which ADR-0009 defers in both languages.
 - BOSL2's partial `ring(angle=…)` refuses a scalar `angle > 360`, a non-default
   `anchor` and `cp`, and errors on `ring(angle=undef)` where BOSL2 treats it as
   absent; its tiny-angle cutover is slightly more permissive than BOSL2's.
+- A child that produces nothing is an operand, as in OpenSCAD: `difference` with an
+  empty first child, or `intersection`/`intersection_for` with any empty child, is
+  empty, and `hull`, `offset`, `projection`, `rotate_extrude` and `resize` of nothing
+  are empty. A braced block contributes its children as separate operands, an `if`,
+  `for` or `let` is one operand, and an untaken `if` or a `*`/`%` child is none.
 - A model that instantiates no geometry is an error.
 
 ## Layout

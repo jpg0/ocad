@@ -35,10 +35,10 @@ fn hull_of_two_cubes_is_a_hull_op() {
 }
 
 #[test]
-fn hull_without_children_is_refused() {
+fn hull_without_children_leaves_a_model_with_no_geometry() {
     let d = diag("hull();");
     assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("hull"), "{}", d.message);
+    assert!(d.message.contains("no geometry"), "{}", d.message);
 }
 
 #[test]

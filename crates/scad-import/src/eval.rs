@@ -133,6 +133,68 @@ impl Evaluator {
         Ok(out)
     }
 
+    fn if_branch<'a>(
+        &mut self,
+        cond: &Expr,
+        then: &'a [Stmt],
+        els: Option<&'a Vec<Stmt>>,
+        env: &Env,
+    ) -> Result<Option<&'a [Stmt]>, Diag> {
+        Ok(if self.eval_expr(cond, env)?.truthy() {
+            Some(then)
+        } else {
+            els.map(Vec::as_slice)
+        })
+    }
+
+    pub(crate) fn eval_slots(
+        &mut self,
+        stmts: &[Stmt],
+        env: &Env,
+    ) -> Result<Vec<Option<Shape>>, Diag> {
+        let mut out = Vec::new();
+        self.collect_slots(stmts, env, &mut out)?;
+        Ok(out)
+    }
+
+    fn collect_slots(
+        &mut self,
+        stmts: &[Stmt],
+        env: &Env,
+        out: &mut Vec<Option<Shape>>,
+    ) -> Result<(), Diag> {
+        for stmt in stmts {
+            match &stmt.node {
+                StmtKind::Call { modifier, .. } if modifier.drops() => {}
+                StmtKind::Call { .. } | StmtKind::For { .. } | StmtKind::Let { .. } => {
+                    out.push(self.eval_stmt(stmt, env)?);
+                }
+                StmtKind::If { cond, then, els } => {
+                    if let Some(body) = self.if_branch(cond, then, els.as_ref(), env)? {
+                        let scope = env.child();
+                        let shapes = self.eval_scoped(body, &scope)?;
+                        out.push(shape::union_all(shapes));
+                    }
+                }
+                StmtKind::Block(body) => {
+                    let scope = env.child();
+                    let definitions = Definitions::new();
+                    self.register_definitions(body, &scope, &definitions);
+                    self.definitions.push(definitions);
+                    let result = self.collect_slots(body, &scope, out);
+                    self.definitions.pop();
+                    result?;
+                }
+                _ => {
+                    if let Some(shape) = self.eval_stmt(stmt, env)? {
+                        out.push(Some(shape));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn eval_stmt(&mut self, stmt: &Stmt, env: &Env) -> Result<Option<Shape>, Diag> {
         match &stmt.node {
             StmtKind::Empty => Ok(None),
@@ -151,11 +213,7 @@ impl Evaluator {
                 Ok(shape::union_all(self.eval_scoped(body, &scope)?))
             }
             StmtKind::If { cond, then, els } => {
-                let branch = if self.eval_expr(cond, env)?.truthy() {
-                    Some(then)
-                } else {
-                    els.as_ref()
-                };
+                let branch = self.if_branch(cond, then, els.as_ref(), env)?;
                 match branch {
                     Some(body) => {
                         let scope = env.child();
@@ -168,7 +226,7 @@ impl Evaluator {
                 bindings,
                 body,
                 intersect,
-            } => self.eval_for(bindings, body, *intersect, env).map(Some),
+            } => self.eval_for(bindings, body, *intersect, env),
             StmtKind::Let { bindings, body } => {
                 let scope = env.child();
                 self.bind_let(bindings, &scope)?;
@@ -325,21 +383,16 @@ impl Evaluator {
         body: &[Stmt],
         intersect: bool,
         env: &Env,
-    ) -> Result<Shape, Diag> {
-        let mut results: Vec<Shape> = Vec::new();
+    ) -> Result<Option<Shape>, Diag> {
+        let mut results: Vec<Option<Shape>> = Vec::new();
         self.for_product(bindings, 0, env, &mut |this, scope| {
-            if let Some(s) = shape::union_all(this.eval_scoped(body, scope)?) {
-                results.push(s);
-            }
+            results.push(shape::union_all(this.eval_scoped(body, scope)?));
             Ok(())
         })?;
         if intersect {
-            shape::intersection_all(results).ok_or_else(|| {
-                Diag::eval(Pos::default(), "`intersection_for` produced no geometry")
-            })
+            Ok(shape::intersection_slots(results))
         } else {
-            shape::union_all(results)
-                .ok_or_else(|| Diag::eval(Pos::default(), "`for` produced no geometry"))
+            Ok(shape::union_all(results.into_iter().flatten().collect()))
         }
     }
 
@@ -780,6 +833,14 @@ impl Evaluator {
         self.frames = saved_frames;
         self.definitions = saved_definitions;
         Ok(shape::union_all(result?))
+    }
+
+    pub(crate) fn child_slots(
+        &mut self,
+        children: &[Stmt],
+        env: &Env,
+    ) -> Result<Vec<Option<Shape>>, Diag> {
+        self.eval_slots(children, env)
     }
 
     pub(crate) fn child_shapes(

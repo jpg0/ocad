@@ -114,8 +114,8 @@ pub(crate) fn call_module(
         "multmatrix" => multmatrix(ev, args, children, pos, env),
 
         "union" => Ok(children_union(ev, children, env)?),
-        "difference" => difference(ev, children, pos, env),
-        "intersection" => intersection(ev, children, pos, env),
+        "difference" => difference(ev, children, env),
+        "intersection" => intersection(ev, children, env),
 
         "linear_extrude" => linear_extrude(ev, args, children, pos, env),
         "hull" => hull(ev, args, children, pos, env),
@@ -684,9 +684,7 @@ fn hull(
     env: &crate::value::Env,
 ) -> Result<Option<Shape>, Diag> {
     known_args(args, pos, "hull()", &["convexity"])?;
-    let child = children_union(ev, children, env)?
-        .ok_or_else(|| Diag::eval(pos, "hull() needs at least one child"))?;
-    Ok(Some(Shape::Hull(Box::new(child))))
+    Ok(children_union(ev, children, env)?.map(|child| Shape::Hull(Box::new(child))))
 }
 
 fn offset(
@@ -720,8 +718,9 @@ fn offset(
         (None, Some(delta)) => (delta, OffsetJoin::Sharp),
         (None, None) => (1.0, OffsetJoin::Round),
     };
-    let child = children_union(ev, children, env)?
-        .ok_or_else(|| Diag::eval(pos, "offset() needs a 2D child"))?;
+    let Some(child) = children_union(ev, children, env)? else {
+        return Ok(None);
+    };
     if !is_2d(&child) {
         return Err(Diag::eval(
             pos,
@@ -816,8 +815,9 @@ fn rotate_extrude(
             ),
         ));
     }
-    let child = children_union(ev, children, env)?
-        .ok_or_else(|| Diag::eval(pos, "rotate_extrude() needs a 2D child"))?;
+    let Some(child) = children_union(ev, children, env)? else {
+        return Ok(None);
+    };
     if !is_2d(&child) {
         return Err(Diag::eval(
             pos,
@@ -844,8 +844,9 @@ fn projection(
 ) -> Result<Option<Shape>, Diag> {
     known_args(args, pos, "projection()", &["cut", "convexity"])?;
     let cut = args.get("cut", 0).map(Value::truthy).unwrap_or(false);
-    let child = children_union(ev, children, env)?
-        .ok_or_else(|| Diag::eval(pos, "projection() needs a child"))?;
+    let Some(child) = children_union(ev, children, env)? else {
+        return Ok(None);
+    };
     Ok(Some(Shape::Projection {
         child: Box::new(child),
         cut,
@@ -873,8 +874,9 @@ fn resize(
         None => [false; 3],
         Some(v) => bools3(v).map_err(|e| Diag::eval(pos, format!("resize(): `auto` {e}")))?,
     };
-    let child = children_union(ev, children, env)?
-        .ok_or_else(|| Diag::eval(pos, "resize() needs a child"))?;
+    let Some(child) = children_union(ev, children, env)? else {
+        return Ok(None);
+    };
     let mut auto = [false; 3];
     for (i, target) in size.iter().enumerate() {
         if *target != 0.0 {
@@ -1070,30 +1072,17 @@ fn multmatrix(
 fn difference(
     ev: &mut Evaluator,
     children: &[Stmt],
-    pos: Pos,
     env: &crate::value::Env,
 ) -> Result<Option<Shape>, Diag> {
-    let shapes = ev.child_shapes(children, env)?;
-    let mut it = shapes.into_iter();
-    let Some(base) = it.next() else {
-        return Err(Diag::eval(pos, "difference() needs at least one child"));
-    };
-    match shape::union_all(it.collect()) {
-        Some(sub) => Ok(Some(base.difference(sub))),
-        None => Ok(Some(base)),
-    }
+    Ok(shape::difference_slots(ev.child_slots(children, env)?))
 }
 
 fn intersection(
     ev: &mut Evaluator,
     children: &[Stmt],
-    pos: Pos,
     env: &crate::value::Env,
 ) -> Result<Option<Shape>, Diag> {
-    let shapes = ev.child_shapes(children, env)?;
-    shape::intersection_all(shapes)
-        .map(Some)
-        .ok_or_else(|| Diag::eval(pos, "intersection() needs at least one child"))
+    Ok(shape::intersection_slots(ev.child_slots(children, env)?))
 }
 
 fn text_renders_nothing(args: &EArgs) -> bool {

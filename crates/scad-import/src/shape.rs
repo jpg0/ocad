@@ -162,6 +162,20 @@ pub fn intersection_all(shapes: Vec<Shape>) -> Option<Shape> {
     Some(it.fold(first, Shape::intersection))
 }
 
+pub fn intersection_slots(slots: Vec<Option<Shape>>) -> Option<Shape> {
+    intersection_all(slots.into_iter().collect::<Option<Vec<_>>>()?)
+}
+
+pub fn difference_slots(slots: Vec<Option<Shape>>) -> Option<Shape> {
+    let mut it = slots.into_iter();
+    let base = it.next()??;
+    let removed: Vec<Shape> = it.flatten().collect();
+    Some(match union_all(removed) {
+        Some(sub) => base.difference(sub),
+        None => base,
+    })
+}
+
 pub fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
