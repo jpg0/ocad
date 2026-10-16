@@ -354,8 +354,7 @@ impl Evaluator {
             && !crate::bosl2::is_bosl2(name)
             && !matches!(
                 name,
-                "text"
-                    | "minkowski"
+                "minkowski"
                     | "surface"
                     | "import"
                     | "import_stl"

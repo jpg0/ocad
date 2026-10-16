@@ -87,11 +87,11 @@ final class ScadImportTests: XCTestCase {
 
     func testUnsupportedConstructSurfacesAnAlert() throws {
         let importer = try makeImporter()
-        let file = try write("text(\"hi\");", named: "unsupported.scad")
+        let file = try write("minkowski() { cube(1); cube(1); }", named: "unsupported.scad")
         defer { try? FileManager.default.removeItem(at: file) }
 
         XCTAssertThrowsError(try importer.toModel(scadFile: file)) { error in
-            XCTAssertTrue("\(error)".contains("text"), "got: \(error)")
+            XCTAssertTrue("\(error)".contains("minkowski"), "got: \(error)")
         }
     }
 
@@ -113,17 +113,44 @@ final class ScadImportTests: XCTestCase {
         XCTAssertEqual(render.mesh.volume, 500.0, accuracy: 2.0)
     }
 
+    func testScadTextRendersThroughOpenCascadeAtTheFrameItAsksFor() throws {
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        let available = try XCTUnwrap(pipeline.kernelBackends())
+        try XCTSkipUnless(
+            available.backends.contains("occt"),
+            "kernel-host is not built with the occt backend")
+
+        pipeline.kernelBackend = "occt"
+        let render = try pipeline.render(
+            source: "linear_extrude(height = 2) text(\"hi\", size = 10);",
+            language: .openscad, tessellationDeg: 5)
+        XCTAssertEqual(render.backend, "occt")
+        XCTAssertFalse(render.mesh.triangles.isEmpty)
+        let bounds = try XCTUnwrap(render.mesh.bounds)
+        XCTAssertEqual(Double(bounds.min.z), 0, accuracy: 0.001)
+        XCTAssertEqual(Double(bounds.max.z), 2, accuracy: 0.001)
+        XCTAssertEqual(Double(bounds.min.y), 0, accuracy: 0.05)
+        XCTAssertGreaterThanOrEqual(Double(bounds.min.x), 0)
+        XCTAssertLessThan(
+            Double(bounds.min.x), 1,
+            "an imported text sits at the pen origin, not centred on it")
+        XCTAssertGreaterThan(render.mesh.volume, 0)
+    }
+
     func testDirectRenderSurfacesAnImportDiagnostic() throws {
         let pipeline = try makePipeline()
         defer { pipeline.close() }
 
         XCTAssertThrowsError(
-            try pipeline.render(source: "text(\"hi\");", language: .openscad)
+            try pipeline.render(
+                source: "minkowski() { cube(1); cube(1); }", language: .openscad)
         ) { error in
             guard case OpenVCADError.openSCAD(let message) = error else {
                 return XCTFail("expected an OpenSCAD diagnostic, got \(error)")
             }
-            XCTAssertTrue(message.contains("text"), "got: \(message)")
+            XCTAssertTrue(message.contains("minkowski"), "got: \(message)")
         }
     }
 

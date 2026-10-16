@@ -178,7 +178,7 @@ are `use`/`include` targets, which block a Model regardless of its own construct
 | `hull` | 8 | 2D convex hull is easy; 3D hull is a real algorithm | 2D feasible, 3D harder |
 | `import` | 7 | STL/STEP readers exist in OCCT, but ADR-0005 excludes them | feasible, needs an ADR decision |
 | `rotate_extrude` | 4 | `BRepPrimAPI_MakeRevol` on a planar face | feasible |
-| `text` | 4 | `Font_BRepFont` is not bridged; needs new FFI + FreeType | not yet |
+| `text` | 4 | `StdPrs_BRepFont`/`StdPrs_BRepTextBuilder` over one bundled font; `halign` and `valign="baseline"` honoured, spacing and shaping refused | done, one font |
 | `projection` | 3 | `cut=true` is `BRepAlgoAPI_Section`; `cut=false` needs HLR | cut=true feasible |
 | `surface` | 2 | heightmap needs a fitting surface builder, not bridged | not yet |
 | `minkowski` | 1 | no OCCT equivalent; a Minkowski sum is not an offset | no |
@@ -214,6 +214,7 @@ every other 2D feature consumes or produces a planar face.
 | feature | where | status |
 |---|---|---|
 | `square` / `circle` / `polygon` | `occt/sketch.rs` | done |
+| `text` | `occt/text.rs`, `engine/lib/text_metrics.ml` | done: `Text2D` from one bundled font, `halign` honoured, unsupported parameters refused by name |
 | `linear_extrude` | `occt/extrude.rs` | done |
 | `rotate_extrude` | `occt/revolve.rs` | done |
 | `offset` (2D, sharp join) | `occt/offset.rs` | done |
@@ -222,6 +223,7 @@ every other 2D feature consumes or produces a planar face.
 | `projection(cut=true)` | `occt/projection.rs` | done |
 | importer: `square`/`circle`/`polygon`/`linear_extrude` | `crates/scad-import` | done |
 | importer: `hull`/`offset`/`rotate_extrude`/`projection`/`resize` | `crates/scad-import` | done |
+| importer: `text` | `crates/scad-import` | done: `halign` sets `alignment`, `valign="baseline"` accepted, `spacing`, `direction`, `language`, `script` and unknown fonts refused by name |
 | BOSL2 modules | `crates/scad-import/src/bosl2/` | see `bosl2-equivalents.md` |
 | BOSL2 **function** forms | `crates/scad-import/src/bosl2/` | done: `circle`, `ellipse`, `ring`, `round_corners`, `arc` (point paths) and `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove` (4×4 matrices) |
 | `offset` (2D) | `occt/offset.rs` | done, both joins (round and sharp); chamfer refused by name |
@@ -232,11 +234,12 @@ every other 2D feature consumes or produces a planar face.
 | per-axis `scale` | `occt/extrude.rs` | done (`scale: [f64; 2]`) |
 | hull/polyhedron shell topology | `occt/hull.rs`, `occt/polyhedron.rs` | done: faces share edges and vertices (see `occt-backend-plan.md`) |
 
-Out of reach with the current FFI bindings, and left as loud refusals: `text`
-(no `Font_BRepFont` bridge), `surface` (no surface-fitting builder),
-`minkowski` (no OCCT equivalent, and not an offset), `projection(cut=false)`
-(silhouette needs hidden-line removal), and every Model that pulls in BOSL2 or
-Round-Anything.
+Out of reach with the current FFI bindings, and left as loud refusals: `surface`
+(no surface-fitting builder), `minkowski` (no OCCT equivalent, and not an offset),
+`projection(cut=false)` (silhouette needs hidden-line removal), and every Model
+that pulls in BOSL2 or Round-Anything. `text` is no longer among them: it is
+`StdPrs_BRepFont` over a bundled font (`docs/specs/text.md`), with every parameter
+it cannot honour refused by name.
 
 ### `offset` join semantics (done)
 

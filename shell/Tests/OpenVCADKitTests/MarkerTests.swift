@@ -106,7 +106,7 @@ final class MarkerTests: XCTestCase {
         let markers = ErrorMarkers()
         let console = Console()
         do {
-            _ = try importer.request(source: "cube(1);\ntext(\"hi\");\n")
+            _ = try importer.request(source: "cube(1);\nminkowski() { cube(1); cube(1); }\n")
             XCTFail("expected the import to fail")
         } catch let error as ScadImportError {
             let entries = Console.entries(
@@ -117,7 +117,7 @@ final class MarkerTests: XCTestCase {
         let marker = try XCTUnwrap(markers.marker(for: "part.scad"))
         XCTAssertEqual(marker.position, SourcePosition(line: 2, col: 1))
         XCTAssertEqual(marker.severity, .error)
-        XCTAssertTrue(marker.message.contains("text"), marker.message)
+        XCTAssertTrue(marker.message.contains("minkowski"), marker.message)
         XCTAssertNil(markers.marker(for: "other.scad"))
     }
 
@@ -141,7 +141,7 @@ final class MarkerTests: XCTestCase {
             }
         }
 
-        try render("cube(1);\ntext(\"hi\");\n")
+        try render("cube(1);\nminkowski() { cube(1); cube(1); }\n")
         XCTAssertEqual(markers.marker(for: "part.scad")?.position, SourcePosition(line: 2, col: 1))
 
         try render("cube(1);\n")

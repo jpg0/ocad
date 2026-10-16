@@ -67,7 +67,7 @@ final class ConsoleTests: XCTestCase {
         var diagnostics: [DiagnosticItem] = []
         var thrown: Error?
         do {
-            _ = try importer.request(source: "cube(1);\ntext(\"hi\");\n")
+            _ = try importer.request(source: "cube(1);\nminkowski() { cube(1); cube(1); }\n")
         } catch {
             thrown = error
         }
@@ -75,8 +75,8 @@ final class ConsoleTests: XCTestCase {
         let scad = try XCTUnwrap(error as? ScadImportError)
         diagnostics = scad.diagnostics
         XCTAssertEqual(scad.position, SourcePosition(line: 2, col: 1))
-        XCTAssertTrue(scad.message.contains("text"), scad.message)
-        XCTAssertTrue("\(error)".contains("text"), "\(error)")
+        XCTAssertTrue(scad.message.contains("minkowski"), scad.message)
+        XCTAssertTrue("\(error)".contains("minkowski"), "\(error)")
 
         let entries = Console.entries(
             failure: error, diagnostics: diagnostics, documentName: "part.scad")
@@ -84,7 +84,7 @@ final class ConsoleTests: XCTestCase {
         XCTAssertEqual(entries[0].severity, .error)
         XCTAssertEqual(entries[0].source, .frontEnd)
         XCTAssertEqual(entries[0].position, SourcePosition(line: 2, col: 1))
-        XCTAssertTrue(entries[0].message.contains("text"), entries[0].message)
+        XCTAssertTrue(entries[0].message.contains("minkowski"), entries[0].message)
         XCTAssertFalse(entries[0].message.contains("scad-import:"), entries[0].message)
     }
 
@@ -92,7 +92,7 @@ final class ConsoleTests: XCTestCase {
         let importer = try makeImporter()
         var thrown: Error?
         do {
-            _ = try importer.request(source: "cube(1);\ntext(\"hi\");\n")
+            _ = try importer.request(source: "cube(1);\nminkowski() { cube(1); cube(1); }\n")
         } catch {
             thrown = error
         }
@@ -106,7 +106,7 @@ final class ConsoleTests: XCTestCase {
         process.standardError = err
         process.standardInput = input
         try process.run()
-        input.fileHandleForWriting.write(Data("cube(1);\ntext(\"hi\");\n".utf8))
+        input.fileHandleForWriting.write(Data("cube(1);\nminkowski() { cube(1); cube(1); }\n".utf8))
         try? input.fileHandleForWriting.close()
         let text = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         _ = out.fileHandleForReading.readDataToEndOfFile()
@@ -121,7 +121,7 @@ final class ConsoleTests: XCTestCase {
         let importer = try makeImporter()
         var thrown: Error?
         do {
-            _ = try importer.request(source: "echo(\"first\");\ntext(\"hi\");\n")
+            _ = try importer.request(source: "echo(\"first\");\nminkowski() { cube(1); cube(1); }\n")
         } catch {
             thrown = error
         }

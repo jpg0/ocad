@@ -505,9 +505,9 @@ fn a_negative_index_is_undef_like_open_scad() {
 
 #[test]
 fn unsupported_construct_is_named() {
-    let d = diag("text(\"x\");");
+    let d = diag("minkowski() { cube(1); cube(1); }");
     assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("text"), "{}", d.message);
+    assert!(d.message.contains("minkowski"), "{}", d.message);
     assert_eq!(d.pos.line, 1);
 }
 

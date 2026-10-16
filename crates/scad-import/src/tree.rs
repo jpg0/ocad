@@ -144,6 +144,22 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
         Shape::Polygon(points) => Op::Polygon {
             points: points.iter().map(|p| clean2(*p)).collect(),
         },
+        Shape::Text2D {
+            text,
+            font,
+            size,
+            alignment,
+        } => Op::Text2D {
+            origin: [0.0; 3],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, 1.0, 0.0],
+            text: text.clone(),
+            font: font.clone(),
+            height: clean(*size),
+            letter_spacing: None,
+            line_spacing: None,
+            alignment: *alignment,
+        },
         Shape::LinearExtrude {
             child,
             height,

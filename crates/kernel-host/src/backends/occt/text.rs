@@ -5,7 +5,7 @@ use opencascade_sys as ffi;
 use super::{clone_shape, translated, Shape};
 use crate::geometry::TextAlignment;
 
-pub const BUNDLED_FONT_NAME: &str = "Noto Sans";
+pub use crate::fonts::BUNDLED_FONT_NAME;
 
 pub const BUNDLED_FONT: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
