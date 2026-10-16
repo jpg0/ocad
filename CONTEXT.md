@@ -17,7 +17,7 @@ The immutable, content-hashable value a Model evaluates to; the single descripti
 _Avoid_: Scene graph, CSG tree, AST
 
 **Kernel**:
-The geometry engine (vcad, in Rust) that turns a Geometry tree into a Mesh.
+The geometry engine (in Rust) that turns a Geometry tree into a Mesh. Two implementations are compiled in selectably — vcad and OpenCascade (ADR-0015) — and a build carrying both uses OpenCascade by default (ADR-0018).
 _Avoid_: Backend, CAD engine
 
 **Engine**:

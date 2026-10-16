@@ -5,7 +5,8 @@ Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_but
 are excluded from the corpus at the owner's request, which leaves **63 Models**.
 
 Current: **51 of 63 import, 50 render**, measured by importing and then rendering
-every Model through the OCCT backend. The Shell needs `--backend occt` (or
+every Model through the OCCT backend, which is the default in an OCCT-bearing
+build, so no flag is needed there; a vcad-only build needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The one that imports
 but does not render is `magnifica/v2_render_check.scad`, and the gap is in the
 **importer, not the Kernel**. The Model stubs `cuboid` before including the real

@@ -23,6 +23,25 @@ public struct KernelBackends: Decodable, Equatable {
     }
 }
 
+extension KernelBackends {
+    public static let occtRebuildCommand =
+        "CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build -p kernel-host --features occt-builtin"
+
+    public var missingOcctNotice: String? {
+        guard !backends.contains("occt") else { return nil }
+        return """
+            this kernel-host was built without the OpenCascade backend, so Models that need it (2D \
+            shapes, extrusions, offsets and the rest) will not render. Rebuild it with \
+            `\(Self.occtRebuildCommand)`.
+            """
+    }
+
+    public func resolvedBackend(selected: String?) -> String {
+        if let selected, backends.contains(selected) { return selected }
+        return defaultBackend
+    }
+}
+
 public struct Degradation: Decodable, Equatable {
     public let kind: String
     public let message: String

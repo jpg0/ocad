@@ -42,6 +42,8 @@ which produces the same Geometry tree, skipping the Engine.
 - **ADR-0012**: a Model is an `.ocad` file; the Shell is deliberately not an
   `NSDocument` app; recents go through `RecentFiles` in the Kit.
 - **ADR-0015**: View ▸ Kernel selects the backend at runtime.
+- **ADR-0018**: OCCT is the default Kernel backend when it is compiled in; vcad
+  stays compiled and selectable, and a vcad-only build still defaults to vcad.
 - **ADR-0005**: fidelity is explicit. A Model that renders degraded says so;
   nothing is silently wrong.
 - **ADR-0009** (amended): `$fn`/`$fa`/`$fs` are read for curved primitives and the

@@ -1,8 +1,8 @@
 # AGENTS.md
 
 OpenVCAD is a code-first desktop CAD app: OCaml **Models** evaluate to a
-**Geometry tree**, the Rust **Kernel** (vcad) tessellates it to a **Mesh**, and a
-macOS AppKit **Shell** shows a live preview.
+**Geometry tree**, the Rust **Kernel** (vcad or OpenCascade) tessellates it to a
+**Mesh**, and a macOS AppKit **Shell** shows a live preview.
 
 - Vocabulary: `CONTEXT.md`. Decisions: `docs/adr/`.
 - Component notes: `engine/README.md`, `shell/README.md`, `crates/*/README.md`.
@@ -40,17 +40,22 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build -p kernel-host --features occt-buil
 (cd shell && swift run OpenVCAD)
 ```
 
-Build the OCCT-enabled `kernel-host` **last**: `target/debug/kernel-host` is one
-binary, so a later `cargo build -p kernel-host` without the feature overwrites it,
-and then `--backend occt` fails and the Shell's OpenCascade e2e test is silently
-skipped rather than failed. `CMAKE_POLICY_VERSION_MINIMUM=3.5` is required or
-CMake refuses OCCT's minimum-version declaration.
+Build the OCCT-enabled `kernel-host` **last, and keep it that way**:
+`target/debug/kernel-host` is one binary, so a later `cargo build -p kernel-host`
+without the feature overwrites it. That no longer merely removes an option — OCCT
+is the default backend when it is compiled in (ADR-0018), so a stale binary
+silently renders everything through vcad, fails every 2D op, and makes the Shell's
+OpenCascade e2e test skip rather than fail, which is exactly what hides it. The
+Shell records a Console warning when the Kernel it launched has no OpenCascade
+backend, so that is the symptom to look for.
+`CMAKE_POLICY_VERSION_MINIMUM=3.5` is required or CMake refuses OCCT's
+minimum-version declaration.
 
 ## Layout
 
 | path | what |
 |---|---|
-| `crates/kernel-host` | Rust: Geometry tree → Mesh via the vcad kernel |
+| `crates/kernel-host` | Rust: Geometry tree → Mesh via the selected Kernel backend (vcad or OpenCascade; ADR-0015, ADR-0018) |
 | `crates/scad-import` | Rust: `.scad` → Geometry tree front-end |
 | `engine/` | OCaml: the Modelling DSL + the warm evaluator pool |
 | `shell/` | Swift/AppKit app; `OpenVCADKit` is AppKit-free and headless-testable |

@@ -57,8 +57,8 @@ screen: `preview` or `exact`. Every field after it is unchanged — latency, tri
 fidelity, backend, degradations (`:563-567`):
 
 ```
-preview · 12 ms · 3402 triangles · analytic · vcad
-exact · 61 ms · 84118 triangles · analytic · vcad
+preview · 12 ms · 3402 triangles · analytic · OpenCascade
+exact · 61 ms · 84118 triangles · analytic · OpenCascade
 ```
 
 **R8.** The distinction is a word, not a colour. Colour already means fidelity — the line
@@ -74,11 +74,11 @@ restores the Mesh and its line, including the latency it originally took — the
 "this Mesh took 61 ms", which stays true.
 
 **R11.** The fidelity field does not change with the tessellation, and that is expected. For
-vcad the fidelity is read from the solid and the Mesh is tessellated from it
-(`crates/kernel-host/src/backends/vcad.rs:16-35`); for OCCT it is always `analytic` with no
-degradations (`crates/kernel-host/src/backends/occt/mod.rs:26-35`). So an `exact` line will
-normally read `analytic`, exactly as the preview does. What changes is the triangle count and
-the surface.
+OCCT it is always `analytic` with no degradations
+(`crates/kernel-host/src/backends/occt/mod.rs:26-35`); for vcad the fidelity is read from the
+solid and the Mesh is tessellated from it (`crates/kernel-host/src/backends/vcad.rs:16-35`).
+So an `exact` line will normally read `analytic`, exactly as the preview does. What changes is
+the triangle count and the surface.
 
 **R12.** The line's text is produced by a Kit function taking the quality, milliseconds,
 triangle count, fidelity, degradations and backend and returning the string, so the marker
@@ -103,7 +103,7 @@ nothing in flight to redo.
 **R15.** **A Kernel backend change clears it, for every document.** The backend is one
 app-wide setting (ADR-0015; `selectedBackend`, `:97` and `:142-151`) and `selectKernel`
 re-renders the active document at preview quality (`:1075-1080`). A held Mesh produced by
-vcad must not be shown beside a status line naming OpenCascade — `present` prints the
+OpenCascade must not be shown beside a status line naming vcad — `present` prints the
 backend from the render itself (`:564`) — so a backend change discards every held render,
 not only the active one, and the active document re-renders at preview quality exactly as
 today.

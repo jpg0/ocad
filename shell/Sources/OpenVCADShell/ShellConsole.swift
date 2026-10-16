@@ -130,6 +130,11 @@ final class ShellConsole: NSObject, NSMenuItemValidation {
         reload()
     }
 
+    func record(missingBackend message: String) {
+        console.append(Console.entry(missingBackend: message))
+        reload()
+    }
+
     func refresh(textView: NSTextView, documentName: String) {
         editorMarkers.apply(markers.marker(for: documentName), to: textView)
     }
