@@ -79,6 +79,20 @@ pub enum Op {
     Polygon {
         points: Vec<[f64; 2]>,
     },
+    Text2D {
+        origin: [f64; 3],
+        x_dir: [f64; 3],
+        y_dir: [f64; 3],
+        text: String,
+        font: String,
+        height: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        letter_spacing: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_spacing: Option<f64>,
+        #[serde(default)]
+        alignment: TextAlignment,
+    },
     LinearExtrude {
         child: NodeId,
         height: f64,
@@ -151,6 +165,15 @@ pub enum OffsetJoin {
     #[default]
     Sharp,
     Chamfer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,6 +323,7 @@ impl Op {
             Op::Square { .. }
             | Op::Circle { .. }
             | Op::Polygon { .. }
+            | Op::Text2D { .. }
             | Op::LinearExtrude { .. }
             | Op::RotateExtrude { .. }
             | Op::Offset { .. }
