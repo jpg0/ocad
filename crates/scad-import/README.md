@@ -71,6 +71,7 @@ itself still never reaches the Geometry tree.
 | primitives | `cube`, `sphere`, `cylinder` (incl. `r1`/`r2` cones), `center=`, `r`/`d`/`r1`/`r2`/`d1`/`d2` |
 | 2D | `square` (scalar or `[w, d]`, `center=`), `circle` (`r`/`d`, `$fn` → `segments`), `polygon` (a single `points` outline, in order) |
 | extrusion | `linear_extrude` (`height=`, `center=`, `twist=`, `scale=`, `slices=`) over a 2D child; `rotate_extrude` (`angle=`, `$fn`) |
+| text | `text(...)` as a `Text2D` in the one bundled font: `size=`, `font=` (the bundled name, or absent), `halign=` sets the tree's alignment; `valign="baseline"` is the only vertical frame the tree carries, and `spacing` (unless 1), `direction`, `language`, `script`, an argument outside the signature, and any other font name are refused by name (`docs/specs/text.md`) |
 | resolution | `projection(cut=true)` (a cross-section); `resize` (`newsize`, `auto=`) |
 | set ops | `hull` (2D and 3D convex hull); `offset` — the round join for the positional form and `r=`, the sharp (mitered) join for `delta=` |
 | transforms | `translate`, `rotate` (Euler and axis-angle), `scale`, `mirror`, `multmatrix` (any affine matrix, shear included) |
@@ -82,11 +83,14 @@ itself still never reaches the Geometry tree.
 | polyhedron | `polyhedron(points=…, faces=…)` — polygon or triangle faces, either winding; `convexity` is accepted and dropped (OpenSCAD's own manual says it has no effect) |
 | pass-through | `color`, `render`, `group` (geometry kept, attributes dropped), `echo`, `assert` |
 
-Everything else — `text`, `polygon(paths=…)`, `minkowski`, `surface`, `import*`,
+Everything else — `polygon(paths=…)`, `minkowski`, `surface`, `import*`,
 `offset(chamfer=)` (the Kernel has no chamfer join), 3D `offset`, and
 `projection(cut=false)` — is **refused by name** with a source position,
 because none has a Geometry-tree op (ADR-0005). That is deliberate: a silent drop
-is the bug ADR-0005's fidelity reporting exists to catch.
+is the bug ADR-0005's fidelity reporting exists to catch. The one conversion that
+turns out not to fit is a `text` whose `halign` is `center` or `right`: the
+Modelling DSL lays text out one way and exposes no alignment, so `--to ml` prints
+a `failwith` naming the alignment rather than a Model that would render elsewhere.
 
 ## BOSL2
 

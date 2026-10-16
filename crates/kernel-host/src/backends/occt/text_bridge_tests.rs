@@ -62,6 +62,27 @@ fn the_bundled_font_loads_and_reports_latin_metrics() {
 }
 
 #[test]
+fn the_metrics_scale_linearly_with_the_height() {
+    let mut ten = TextFont::bundled(10.0).expect("the bundled font loads");
+    let mut twenty = TextFont::bundled(20.0).expect("the bundled font loads");
+    for (name, one, two) in [
+        ("ascender", ten.ascender(), twenty.ascender()),
+        ("descender", ten.descender(), twenty.descender()),
+        ("line spacing", ten.line_spacing(), twenty.line_spacing()),
+        (
+            "advance",
+            ten.advance_x('W', 'o'),
+            twenty.advance_x('W', 'o'),
+        ),
+    ] {
+        assert!(
+            (two - 2.0 * one).abs() < 1e-9 * one.abs().max(1.0),
+            "{name} at 10 mm is {one} and at 20 mm is {two}, not twice"
+        );
+    }
+}
+
+#[test]
 fn a_builder_without_a_font_is_unready_and_reports_no_metrics() {
     let builder = ffi::text::OcvTextBuilder_new();
     assert!(!builder.is_ready());

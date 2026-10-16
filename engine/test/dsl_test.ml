@@ -154,12 +154,15 @@ let test_edge_blend () =
   must_contain "z edges json" z_edges
     {|"edges":[[false,false,false,false],[false,false,false,false],[true,true,true,true]]|}
 
-let raises name f =
-  match (try ignore (f ()); false with Invalid_argument _ -> true) with
-  | true -> ()
-  | false ->
+let raises name needle f =
+  match (try ignore (f ()); None with Invalid_argument message -> Some message) with
+  | None ->
       Printf.printf "FAIL %s: expected Invalid_argument\n" name;
       exit 1
+  | Some message ->
+      if not (contains message needle) then (
+        Printf.printf "FAIL %s: %S does not name %S\n" name message needle;
+        exit 1)
 
 let check_span name s ~width ~height =
   let (lo, hi) = bounds s in
@@ -222,13 +225,17 @@ let test_golden_text3d () =
     exit 1)
 
 let test_text_validation () =
-  raises "text empty" (fun () -> text ~text:"" ~size:10. ());
-  raises "text size" (fun () -> text ~text:"A" ~size:0. ());
-  raises "text font" (fun () -> text ~font:"Liberation Sans" ~text:"A" ~size:10. ());
-  raises "text codepoint" (fun () -> text ~text:"\xe4\xb8\xad" ~size:10. ());
-  raises "text ink" (fun () -> text ~text:"  " ~size:10. ());
-  raises "text control" (fun () -> text ~text:"A\tB" ~size:10. ());
-  raises "text3d height" (fun () -> text3d ~text:"A" ~size:10. ~height:0. ())
+  raises "text empty" "must not be empty" (fun () -> text ~text:"" ~size:10. ());
+  raises "text size" "size must be positive" (fun () -> text ~text:"A" ~size:0. ());
+  raises "text font" "Liberation Sans" (fun () ->
+      text ~font:"Liberation Sans" ~text:"A" ~size:10. ());
+  raises "text font names what it has" "Noto Sans" (fun () ->
+      text ~font:"Liberation Sans" ~text:"A" ~size:10. ());
+  raises "text codepoint" "U+4E2D" (fun () -> text ~text:"\xe4\xb8\xad" ~size:10. ());
+  raises "text codepoint range" "U+00FF" (fun () -> text ~text:"\xe4\xb8\xad" ~size:10. ());
+  raises "text ink" "no ink" (fun () -> text ~text:"  " ~size:10. ());
+  raises "text control" "U+0009" (fun () -> text ~text:"A\tB" ~size:10. ());
+  raises "text3d height" "height" (fun () -> text3d ~text:"A" ~size:10. ~height:0. ())
 
 let () =
   test_centred ();
