@@ -1,8 +1,10 @@
 # OpenSCAD corpus: `~/Documents/OpenSCAD/projects`
 
 Status: analysis of 90 `.scad` files (65 excluding `backups/` and `_unsaved-backups/`).
+Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_button.v1.scad`,
+are excluded from the corpus at the owner's request, which leaves **63 Models**.
 
-Current: **48 of 65 import, 47 render**, measured by importing and then rendering
+Current: **50 of 63 import, 49 render**, measured by importing and then rendering
 every Model through the OCCT backend. The Shell needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The one that imports
 but does not render is `magnifica/v2_render_check.scad`, and the gap is in the
@@ -42,7 +44,7 @@ This pass gained three Models and changed one Model's geometry:
 
 Nothing else moved. The `$fn` deferral is **loud** (ADR-0009): the importer warns
 when a Model's requested facet count would move a curved surface by more than ~1%
-of its radius, so **59 of the 65 Models are warning-free**, with
+of its radius, so **57 of the 63 Models are warning-free**, with
 `bulkhead-connector`, `bulkhead-connector-v2`, `iphone_wall_cradle`,
 `iphone-wall-cradle/.build/test_notch_clip`, `secateurs clip` and
 `v2_render_check` warning.
@@ -82,13 +84,7 @@ either.
 implemented (`bosl2-equivalents.md`, "VNF subset"), and the Model matches OpenSCAD at
 5863.11 mm³ with identical bounds. `tap-button/tap_button.v2.scad` gets past
 `sphere()` and stops at `cyl()` as a function; after that it needs `vnf_bend`, so it
-stays out. `tap_button.v1.scad` still needs `mb_sphere` from `isosurface.scad`.
-
-`gopro-mount/gopro_mounts_mooncactus.scad` is not an importer gap: line 527 has a
-stray comma (`translate([pw-gopro_wall_th,,gopro_wall_th+...])`) and OpenSCAD itself
-refuses the file with a parser error. With the comma removed it imports (OpenSCAD:
-9690.52 mm³), and the OCCT union of nodes 127 and 128 then drops an operand, which
-the fuse guard reports; that is the known OCCT silent-fuse class, not new.
+stays out.
 
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by
@@ -112,94 +108,91 @@ are `use`/`include` targets, which block a Model regardless of its own construct
 | 6 | `dishwasher-spacer/Dishwasher spacer.scad` | 17 | — | — | std.scad |
 | 7 | `magnifica/test_poly.scad` | 20 | — | — | std.scad |
 | 8 | `magnifica/v2_render_check.scad` | 20 | cube, cylinder | — | magnifica drip tray v2.scad |
-| 9 | `tap-button/tap_button.v1.scad` | 23 | — | — | isosurface.scad, std.scad |
-| 10 | `treadmill-clip/treadmill clip 1.1.scad` | 27 | cube, cylinder | — |  |
-| 11 | `treadmill-clip/treadmill clip 1.2.scad` | 27 | cube, cylinder | — |  |
-| 12 | `treadmill-clip/treadmill clip 1.scad` | 27 | cube, cylinder | — |  |
-| 13 | `experiments/Untitled.scad` | 31 | cylinder | — | std.scad |
-| 14 | `shower-door-limiter/shower_door_limiter.scad` | 31 | cylinder | — | std.scad |
-| 15 | `shower-door-limiter/cat_shower_door_limiter.scad` | 42 | cylinder | — | std.scad |
-| 16 | `dryer-waste-adapter/dryer-waste-adapter.scad` | 46 | — | — | std.scad |
-| 17 | `gopro-mount/GoPro_Mount.scad` | 49 | cube, cylinder | — |  |
-| 18 | `treadmill-clip/treadmill_ipad_part.scad` | 66 | cube, cylinder | — |  |
-| 19 | `campbed-foot/campbed_foot.scad` | 68 | — | — | polyround.scad, rounding.scad, std.scad |
-| 20 | `treadmill-clip/treadmill_ipad_v2.scad` | 73 | cube, cylinder | — |  |
-| 21 | `treadmill-clip/treadmill_ipad_clip_new_v2.scad` | 78 | — | — | polyround.scad |
-| 22 | `gopro-mount/GoPro_Mount(1).scad` | 81 | cube, cylinder | — |  |
-| 23 | `zipper-pull-loop/zipper_pull_loop.v1.scad` | 33 | circle | circle | skin.scad, std.scad |
-| 24 | `powder-doser/powder_doser.scad` | 34 | cube, linear_extrude | linear_extrude | rounding.scad, std.scad |
-| 25 | `zipper-pull-loop/zipper_pull_loop.v2.scad` | 37 | circle | circle | skin.scad, std.scad |
-| 26 | `treadmill-clip/treadmill_ipad_clip_v2.scad` | 131 | cube, surface | surface | std.scad |
-| 27 | `treadmill-clip/treadmill_ipad_clip_new_v1.scad` | 164 | cube, cylinder, square | square | polyround.scad |
-| 28 | `experiments/compare.scad` | 16 | import, projection | import, projection |  |
-| 29 | `packer/packer2.scad` | 18 | linear_extrude, polygon | linear_extrude, polygon | rounding.scad, std.scad |
-| 30 | `shower-door-limiter/sliding_door_finger_pull.scad` | 35 | polygon, rotate_extrude | polygon, rotate_extrude | rounding.scad, std.scad |
-| 31 | `flipflop/flipflop with cutout.scad` | 36 | hull, import | hull, import | isosurface.scad, rounding.scad, std.scad |
-| 32 | `trucky/trucky1.scad` | 41 | linear_extrude, square | linear_extrude, square | fillets2d.scad, fillets3d.scad |
-| 33 | `iphone-wall-cradle/.build/test_notch_clip.scad` | 70 | cube, hull, linear_extrude | hull, linear_extrude | iphone_wall_cradle.scad |
-| 34 | `shower-door-limiter/shower_rail_support.v1.scad` | 74 | linear_extrude, polygon | linear_extrude, polygon | isosurface.scad, std.scad |
-| 35 | `secateurs-clip/secateurs clip.scad` | 102 | circle, square | circle, square | polyround.scad |
-| 36 | `smash-container-clip/smash_container_clip.scad` | 107 | linear_extrude, text | linear_extrude, text | rounding.scad, std.scad |
-| 37 | `tap-button/tap_button.v2.scad` | 203 | cylinder, hull, sphere, surface | hull, surface | isosurface.scad, std.scad |
-| 38 | `bottle-base/bottle_base.scad` | 9 | import, linear_extrude, text | import, linear_extrude, text | bend.scad |
-| 39 | `totoro-plug/xmas totoro.scad` | 14 | circle, import, rotate_extrude | circle, import, rotate_extrude |  |
-| 40 | `egg-sucker/egg sucker.scad` | 31 | cylinder, linear_extrude, minkowski, projection, sphere | linear_extrude, minkowski, projection |  |
-| 41 | `blinds/blind_adapter_v1.scad` | 38 | circle, linear_extrude, square | circle, linear_extrude, square |  |
-| 42 | `blinds/blind_adapter_v2.scad` | 39 | circle, linear_extrude, square | circle, linear_extrude, square |  |
-| 43 | `bookmarks/bookmark holder v2.scad` | 49 | cube, import, linear_extrude, polygon | import, linear_extrude, polygon | std.scad |
-| 44 | `hairbrush-shelf/hairbrush_shelf.scad` | 66 | cube, linear_extrude, polygon, square | linear_extrude, polygon, square |  |
-| 45 | `blinds/blind_adapter_v3.scad` | 72 | circle, linear_extrude, square | circle, linear_extrude, square |  |
-| 46 | `roof-wall-clamshell/roof-wall-clamshell-v2.scad` | 84 | hull, linear_extrude, polygon, sphere | hull, linear_extrude, polygon | std.scad |
-| 47 | `magnifica/magnifica tray.scad` | 85 | circle, linear_extrude, square | circle, linear_extrude, square | polyround.scad |
-| 48 | `roof-wall-clamshell/roof-wall-clamshell.scad` | 93 | hull, linear_extrude, polygon, sphere | hull, linear_extrude, polygon | std.scad |
-| 49 | `rc-battery-cover/rc_battery_cover.scad` | 96 | circle, polygon, square | circle, polygon, square | polyround.scad |
-| 50 | `frank-green-strap/frank green strap.scad` | 126 | import, resize, torus | import, resize, torus | polyround.scad, rounding.scad, std.scad |
-| 51 | `bulkhead-connector/bulkhead-connector-v2.scad` | 238 | circle, cube, rotate_extrude, square | circle, rotate_extrude, square | std.scad, threading.scad |
-| 52 | `bulkhead-connector/bulkhead-connector.scad` | 245 | circle, cube, rotate_extrude, square | circle, rotate_extrude, square | std.scad, threading.scad |
-| 53 | `blinds/blind_end_cap_remix.scad` | 80 | cylinder, import, linear_extrude, offset, polygon | import, linear_extrude, offset, polygon | nurbs.scad, rounding.scad, std.scad |
-| 54 | `magnifica/magnifica_drip_tray_bosl2.scad` | 143 | circle, linear_extrude, offset, polygon | circle, linear_extrude, offset, polygon | std.scad |
-| 55 | `magnifica/magnifica drip tray.scad` | 196 | circle, cube, cylinder, linear_extrude, offset, polygon | circle, linear_extrude, offset, polygon |  |
-| 56 | `magnifica/magnifica drip tray v2.scad` | 259 | hull, linear_extrude, offset, polygon | hull, linear_extrude, offset, polygon | std.scad |
-| 57 | `magnifica/magnifica drip tray v3.scad` | 303 | hull, linear_extrude, offset, polygon | hull, linear_extrude, offset, polygon | std.scad |
-| 58 | `experiments/fillets2d.scad` | 54 | circle, linear_extrude, offset, square, text | circle, linear_extrude, offset, square, text |  |
-| 59 | `magnifica/magnifica tray+collector v2.scad` | 213 | circle, cube, linear_extrude, offset, polygon, square | circle, linear_extrude, offset, polygon, square | std.scad |
-| 60 | `magnifica/magnifica tray+collector v3.scad` | 291 | circle, cube, linear_extrude, offset, polygon, square | circle, linear_extrude, offset, polygon, square | std.scad |
-| 61 | `magnifica/magnifica tray+collector.scad` | 303 | circle, cylinder, linear_extrude, offset, polygon, square | circle, linear_extrude, offset, polygon, square | polyround.scad, std.scad |
-| 62 | `magnifica/magnifica tray+collector v4.scad` | 389 | circle, cube, linear_extrude, offset, polygon, square | circle, linear_extrude, offset, polygon, square | std.scad |
-| 63 | `iphone-wall-cradle/iphone_wall_cradle.scad` | 609 | circle, cylinder, hull, linear_extrude, offset, sphere, square | circle, hull, linear_extrude, offset, square | std.scad |
-| 64 | `experiments/fillets3d.scad` | 162 | circle, linear_extrude, offset, projection, square, text | circle, linear_extrude, offset, projection, square, text | fillets2d.scad |
-| 65 | `gopro-mount/gopro_mounts_mooncactus.scad` | 702 | circle, cube, cylinder, fill, hull, linear_extrude, polygon, rotate_extrude, square | circle, fill, hull, linear_extrude, polygon, rotate_extrude, square | gopro_mounts_mooncactus.scad |
+| 9 | `treadmill-clip/treadmill clip 1.1.scad` | 27 | cube, cylinder | — |  |
+| 10 | `treadmill-clip/treadmill clip 1.2.scad` | 27 | cube, cylinder | — |  |
+| 11 | `treadmill-clip/treadmill clip 1.scad` | 27 | cube, cylinder | — |  |
+| 12 | `experiments/Untitled.scad` | 31 | cylinder | — | std.scad |
+| 13 | `shower-door-limiter/shower_door_limiter.scad` | 31 | cylinder | — | std.scad |
+| 14 | `shower-door-limiter/cat_shower_door_limiter.scad` | 42 | cylinder | — | std.scad |
+| 15 | `dryer-waste-adapter/dryer-waste-adapter.scad` | 46 | — | — | std.scad |
+| 16 | `gopro-mount/GoPro_Mount.scad` | 49 | cube, cylinder | — |  |
+| 17 | `treadmill-clip/treadmill_ipad_part.scad` | 66 | cube, cylinder | — |  |
+| 18 | `campbed-foot/campbed_foot.scad` | 68 | — | — | polyround.scad, rounding.scad, std.scad |
+| 19 | `treadmill-clip/treadmill_ipad_v2.scad` | 73 | cube, cylinder | — |  |
+| 20 | `treadmill-clip/treadmill_ipad_clip_new_v2.scad` | 78 | — | — | polyround.scad |
+| 21 | `gopro-mount/GoPro_Mount(1).scad` | 81 | cube, cylinder | — |  |
+| 22 | `zipper-pull-loop/zipper_pull_loop.v1.scad` | 33 | circle | circle | skin.scad, std.scad |
+| 23 | `powder-doser/powder_doser.scad` | 34 | cube, linear_extrude | linear_extrude | rounding.scad, std.scad |
+| 24 | `zipper-pull-loop/zipper_pull_loop.v2.scad` | 37 | circle | circle | skin.scad, std.scad |
+| 25 | `treadmill-clip/treadmill_ipad_clip_v2.scad` | 131 | cube, surface | surface | std.scad |
+| 26 | `treadmill-clip/treadmill_ipad_clip_new_v1.scad` | 164 | cube, cylinder, square | square | polyround.scad |
+| 27 | `experiments/compare.scad` | 16 | import, projection | import, projection |  |
+| 28 | `packer/packer2.scad` | 18 | linear_extrude, polygon | linear_extrude, polygon | rounding.scad, std.scad |
+| 29 | `shower-door-limiter/sliding_door_finger_pull.scad` | 35 | polygon, rotate_extrude | polygon, rotate_extrude | rounding.scad, std.scad |
+| 30 | `flipflop/flipflop with cutout.scad` | 36 | hull, import | hull, import | isosurface.scad, rounding.scad, std.scad |
+| 31 | `trucky/trucky1.scad` | 41 | linear_extrude, square | linear_extrude, square | fillets2d.scad, fillets3d.scad |
+| 32 | `iphone-wall-cradle/.build/test_notch_clip.scad` | 70 | cube, hull, linear_extrude | hull, linear_extrude | iphone_wall_cradle.scad |
+| 33 | `shower-door-limiter/shower_rail_support.v1.scad` | 74 | linear_extrude, polygon | linear_extrude, polygon | isosurface.scad, std.scad |
+| 34 | `secateurs-clip/secateurs clip.scad` | 102 | circle, square | circle, square | polyround.scad |
+| 35 | `smash-container-clip/smash_container_clip.scad` | 107 | linear_extrude, text | linear_extrude, text | rounding.scad, std.scad |
+| 36 | `tap-button/tap_button.v2.scad` | 203 | cylinder, hull, sphere, surface | hull, surface | isosurface.scad, std.scad |
+| 37 | `bottle-base/bottle_base.scad` | 9 | import, linear_extrude, text | import, linear_extrude, text | bend.scad |
+| 38 | `totoro-plug/xmas totoro.scad` | 14 | circle, import, rotate_extrude | circle, import, rotate_extrude |  |
+| 39 | `egg-sucker/egg sucker.scad` | 31 | cylinder, linear_extrude, minkowski, projection, sphere | linear_extrude, minkowski, projection |  |
+| 40 | `blinds/blind_adapter_v1.scad` | 38 | circle, linear_extrude, square | circle, linear_extrude, square |  |
+| 41 | `blinds/blind_adapter_v2.scad` | 39 | circle, linear_extrude, square | circle, linear_extrude, square |  |
+| 42 | `bookmarks/bookmark holder v2.scad` | 49 | cube, import, linear_extrude, polygon | import, linear_extrude, polygon | std.scad |
+| 43 | `hairbrush-shelf/hairbrush_shelf.scad` | 66 | cube, linear_extrude, polygon, square | linear_extrude, polygon, square |  |
+| 44 | `blinds/blind_adapter_v3.scad` | 72 | circle, linear_extrude, square | circle, linear_extrude, square |  |
+| 45 | `roof-wall-clamshell/roof-wall-clamshell-v2.scad` | 84 | hull, linear_extrude, polygon, sphere | hull, linear_extrude, polygon | std.scad |
+| 46 | `magnifica/magnifica tray.scad` | 85 | circle, linear_extrude, square | circle, linear_extrude, square | polyround.scad |
+| 47 | `roof-wall-clamshell/roof-wall-clamshell.scad` | 93 | hull, linear_extrude, polygon, sphere | hull, linear_extrude, polygon | std.scad |
+| 48 | `rc-battery-cover/rc_battery_cover.scad` | 96 | circle, polygon, square | circle, polygon, square | polyround.scad |
+| 49 | `frank-green-strap/frank green strap.scad` | 126 | import, resize, torus | import, resize, torus | polyround.scad, rounding.scad, std.scad |
+| 50 | `bulkhead-connector/bulkhead-connector-v2.scad` | 238 | circle, cube, rotate_extrude, square | circle, rotate_extrude, square | std.scad, threading.scad |
+| 51 | `bulkhead-connector/bulkhead-connector.scad` | 245 | circle, cube, rotate_extrude, square | circle, rotate_extrude, square | std.scad, threading.scad |
+| 52 | `blinds/blind_end_cap_remix.scad` | 80 | cylinder, import, linear_extrude, offset, polygon | import, linear_extrude, offset, polygon | nurbs.scad, rounding.scad, std.scad |
+| 53 | `magnifica/magnifica_drip_tray_bosl2.scad` | 143 | circle, linear_extrude, offset, polygon | circle, linear_extrude, offset, polygon | std.scad |
+| 54 | `magnifica/magnifica drip tray.scad` | 196 | circle, cube, cylinder, linear_extrude, offset, polygon | circle, linear_extrude, offset, polygon |  |
+| 55 | `magnifica/magnifica drip tray v2.scad` | 259 | hull, linear_extrude, offset, polygon | hull, linear_extrude, offset, polygon | std.scad |
+| 56 | `magnifica/magnifica drip tray v3.scad` | 303 | hull, linear_extrude, offset, polygon | hull, linear_extrude, offset, polygon | std.scad |
+| 57 | `experiments/fillets2d.scad` | 54 | circle, linear_extrude, offset, square, text | circle, linear_extrude, offset, square, text |  |
+| 58 | `magnifica/magnifica tray+collector v2.scad` | 213 | circle, cube, linear_extrude, offset, polygon, square | circle, linear_extrude, offset, polygon, square | std.scad |
+| 59 | `magnifica/magnifica tray+collector v3.scad` | 291 | circle, cube, linear_extrude, offset, polygon, square | circle, linear_extrude, offset, polygon, square | std.scad |
+| 60 | `magnifica/magnifica tray+collector.scad` | 303 | circle, cylinder, linear_extrude, offset, polygon, square | circle, linear_extrude, offset, polygon, square | polyround.scad, std.scad |
+| 61 | `magnifica/magnifica tray+collector v4.scad` | 389 | circle, cube, linear_extrude, offset, polygon, square | circle, linear_extrude, offset, polygon, square | std.scad |
+| 62 | `iphone-wall-cradle/iphone_wall_cradle.scad` | 609 | circle, cylinder, hull, linear_extrude, offset, sphere, square | circle, hull, linear_extrude, offset, square | std.scad |
+| 63 | `experiments/fillets3d.scad` | 162 | circle, linear_extrude, offset, projection, square, text | circle, linear_extrude, offset, projection, square, text | fillets2d.scad |
 
 ## Missing features by frequency
 
 
 | feature | models | OCCT backend | verdict |
 |---|---|---|---|
-| `linear_extrude` | 29 | `BRepPrimAPI_MakePrism` on a planar face | feasible |
-| `circle` | 21 | planar face from a sampled polygon | feasible |
-| `square` | 19 | planar face from four points | feasible |
-| `polygon` | 18 | planar face from points/arcs | feasible |
+| `linear_extrude` | 28 | `BRepPrimAPI_MakePrism` on a planar face | feasible |
+| `circle` | 20 | planar face from a sampled polygon | feasible |
+| `square` | 18 | planar face from four points | feasible |
+| `polygon` | 17 | planar face from points/arcs | feasible |
 | `offset` | 12 | `BRepOffsetAPI_MakeOffset` on a planar wire | feasible |
-| `hull` | 9 | 2D convex hull is easy; 3D hull is a real algorithm | 2D feasible, 3D harder |
+| `hull` | 8 | 2D convex hull is easy; 3D hull is a real algorithm | 2D feasible, 3D harder |
 | `import` | 7 | STL/STEP readers exist in OCCT, but ADR-0005 excludes them | feasible, needs an ADR decision |
-| `rotate_extrude` | 5 | `BRepPrimAPI_MakeRevol` on a planar face | feasible |
+| `rotate_extrude` | 4 | `BRepPrimAPI_MakeRevol` on a planar face | feasible |
 | `text` | 4 | `Font_BRepFont` is not bridged; needs new FFI + FreeType | not yet |
 | `projection` | 3 | `cut=true` is `BRepAlgoAPI_Section`; `cut=false` needs HLR | cut=true feasible |
 | `surface` | 2 | heightmap needs a fitting surface builder, not bridged | not yet |
 | `minkowski` | 1 | no OCCT equivalent; a Minkowski sum is not an offset | no |
 | `resize` | 1 | bounding box + `gp_GTrsf`, both already available | feasible |
 | `torus` | 1 | not an OpenSCAD builtin; a user module name | n/a |
-| `fill` | 1 | a BOSL2 function, not an OpenSCAD builtin | n/a |
 
 ## Library blockers
 
 
 | library | models | note |
 |---|---|---|
-| `std.scad` | 37 | BOSL2 — thousands of lines; needs the Kernel and tree to grow hugely. Its `attachments.scad` semantics (`attach`/`position`/`align`/`attachable`) are now provided natively, so it blocks only the Models that use the rest |
+| `std.scad` | 36 | BOSL2 — thousands of lines; needs the Kernel and tree to grow hugely. Its `attachments.scad` semantics (`attach`/`position`/`align`/`attachable`) are now provided natively, so it blocks only the Models that use the rest |
 | `polyround.scad` | 8 | Round-Anything — built on `polygon` + `offset`, so 2D support unlocks part of it |
 | `rounding.scad` | 8 | BOSL2 rounding |
-| `isosurface.scad` | 4 | BOSL2 isosurface — needs implicit surfaces |
+| `isosurface.scad` | 3 | BOSL2 isosurface — needs implicit surfaces |
 | `magnifica drip tray v2.scad` | 2 |  |
 | `skin.scad` | 2 | BOSL2 skin — needs loft |
 | `fillets2d.scad` | 2 |  |
@@ -208,7 +201,6 @@ are `use`/`include` targets, which block a Model regardless of its own construct
 | `iphone_wall_cradle.scad` | 1 |  |
 | `bend.scad` | 1 |  |
 | `nurbs.scad` | 1 | BOSL2 NURBS — needs spline construction |
-| `gopro_mounts_mooncactus.scad` | 1 |  |
 
 ## Implementation plan
 
