@@ -1,4 +1,4 @@
-use kernel_host::geometry::{EdgeKind, EdgeSet, OffsetJoin, SweepCap};
+use kernel_host::geometry::{EdgeKind, EdgeSet, OffsetJoin, SweepCap, TextAlignment};
 
 use crate::shape::Shape;
 
@@ -141,6 +141,20 @@ fn emit(s: &Shape, out: &mut String) {
             scale,
             slices,
         } => {
+            if *twist == 0.0 && *scale == [1.0, 1.0] && *slices == 0 {
+                if let Shape::Text2D {
+                    text,
+                    font,
+                    size,
+                    alignment,
+                } = child.as_ref()
+                {
+                    if *alignment == TextAlignment::Left {
+                        text3d(text, font, *size, *height, *center, out);
+                        return;
+                    }
+                }
+            }
             out.push_str("(linear_extrude ~height:");
             num(*height, out);
             out.push_str(&format!(" ~center:{center} ~twist:"));
@@ -150,6 +164,30 @@ fn emit(s: &Shape, out: &mut String) {
             out.push_str(&format!(" ~slices:{slices} "));
             emit(child, out);
             out.push(')');
+        }
+        Shape::Text2D {
+            text,
+            font,
+            size,
+            alignment,
+        } => {
+            if *alignment != TextAlignment::Left {
+                let halign = match alignment {
+                    TextAlignment::Center => "center",
+                    TextAlignment::Right => "right",
+                    TextAlignment::Left => "left",
+                };
+                let message = format!(
+                    "the Modelling DSL lays text out left-aligned only, so it cannot express \
+                     halign \"{halign}\" here; the Geometry tree keeps it, so render this document \
+                     as a tree rather than as a Model"
+                );
+                out.push_str("(failwith ");
+                str_lit(&message, out);
+                out.push(')');
+                return;
+            }
+            text2d(text, font, *size, out);
         }
         Shape::EdgeBlend {
             child,
@@ -357,6 +395,53 @@ fn tuple3(v: &[f64; 3], out: &mut String) {
     out.push(' ');
     num(v[2], out);
     out.push(')');
+}
+
+fn text2d(text: &str, font: &str, size: f64, out: &mut String) {
+    out.push_str("(text ~font:");
+    str_lit(font, out);
+    out.push_str(" ~text:");
+    str_lit(text, out);
+    out.push_str(" ~anchor:(dir [left; front]) ~size:");
+    num(size, out);
+    out.push_str(" ())");
+}
+
+fn text3d(text: &str, font: &str, size: f64, height: f64, center: bool, out: &mut String) {
+    out.push_str("(text3d ~font:");
+    str_lit(font, out);
+    out.push_str(" ~text:");
+    str_lit(text, out);
+    out.push_str(&format!(" ~center:{center} ~anchor:"));
+    if center {
+        out.push_str("(dir [left; front])");
+    } else {
+        out.push_str("(dir [left; front; bottom])");
+    }
+    out.push_str(" ~size:");
+    num(size, out);
+    out.push_str(" ~height:");
+    num(height, out);
+    out.push_str(" ())");
+}
+
+fn str_lit(s: &str, out: &mut String) {
+    use std::fmt::Write;
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                let _ = write!(out, "\\{:03}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 fn num(x: f64, out: &mut String) {

@@ -242,9 +242,9 @@ fn an_unknown_module_is_reported_as_undefined_not_as_an_importer_gap() {
 
 #[test]
 fn a_refused_builtin_is_still_named_rather_than_called_undefined() {
-    let d = diag("text(\"x\");");
+    let d = diag("minkowski() { cube(1); cube(1); }");
     assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("text"), "{}", d.message);
+    assert!(d.message.contains("minkowski"), "{}", d.message);
     assert!(
         d.message.contains("not supported by the OpenSCAD importer"),
         "{}",

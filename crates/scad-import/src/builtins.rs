@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
-use kernel_host::geometry::OffsetJoin;
+use kernel_host::fonts::BUNDLED_FONT_NAME;
+use kernel_host::geometry::{OffsetJoin, TextAlignment};
 
 use crate::ast::{Pos, Stmt};
 use crate::bosl2::{attachments, shapes3d};
@@ -125,7 +126,7 @@ pub(crate) fn call_module(
         "resize" => resize(ev, args, children, pos, env),
         "polyhedron" => crate::polyhedron::polyhedron(args, pos),
 
-        "text" if text_renders_nothing(args) => Ok(None),
+        "text" => prim_text(args, pos),
 
         "color" => Ok(children_union(ev, children, env)?),
         "render" => Ok(children_union(ev, children, env)?),
@@ -624,6 +625,151 @@ the OpenSCAD importer lowers a single outline, given by `points` in order",
         );
     }
     Ok(Some(Shape::Polygon(out)))
+}
+
+fn prim_text(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+    if text_renders_nothing(args) {
+        return Ok(None);
+    }
+    known_args(
+        args,
+        pos,
+        "text()",
+        &[
+            "text",
+            "size",
+            "font",
+            "halign",
+            "valign",
+            "spacing",
+            "direction",
+            "language",
+            "script",
+        ],
+    )?;
+    for (name, why) in [
+        (
+            "direction",
+            "`direction` picks a writing direction, and this importer lays every string out left \
+             to right",
+        ),
+        (
+            "language",
+            "`language` selects OpenType shaping rules, and this importer does no shaping",
+        ),
+        (
+            "script",
+            "`script` selects a writing system's shaping rules, and this importer does no shaping",
+        ),
+    ] {
+        if args.named(name).is_some() {
+            return Err(Diag::eval(
+                pos,
+                format!(
+                    "text(): {why}; a parameter it cannot honour is refused rather than ignored, \
+                     so omit `{name}` to get the one layout there is"
+                ),
+            ));
+        }
+    }
+    if let Some(value) = args.named("spacing").or_else(|| args.pos(5)) {
+        if value.strict_num() != Some(1.0) {
+            return Err(Diag::eval(
+                pos,
+                "text(): `spacing` is refused unless it is 1, which is the spacing this importer \
+                 produces; any other value multiplies the advance between characters, which the \
+                 Geometry tree cannot carry",
+            ));
+        }
+    }
+    let label = args
+        .named("text")
+        .or_else(|| args.pos(0))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let size = match args.named("size").or_else(|| args.pos(1)) {
+        None | Some(Value::Undef) => 10.0,
+        Some(value) => value.strict_num().ok_or_else(|| {
+            Diag::eval(
+                pos,
+                format!("text(): `size` must be a number, got {}", value.type_name()),
+            )
+        })?,
+    };
+    if !(size.is_finite() && size > 0.0) {
+        return Err(Diag::eval(
+            pos,
+            format!("text(): `size` must be positive, got {size}"),
+        ));
+    }
+    let font = match args.named("font").or_else(|| args.pos(2)) {
+        None | Some(Value::Undef) => BUNDLED_FONT_NAME.to_string(),
+        Some(Value::Str(name)) if name.is_empty() => BUNDLED_FONT_NAME.to_string(),
+        Some(Value::Str(name)) => {
+            if name.as_ref() != BUNDLED_FONT_NAME {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
+                        "text(): the font \"{name}\" is not the one this build carries, and \
+                         substituting another would silently render a typeface the model did not \
+                         ask for; the bundled font is {BUNDLED_FONT_NAME:?}, and an absent `font` \
+                         selects it"
+                    ),
+                ));
+            }
+            name.to_string()
+        }
+        Some(value) => {
+            return Err(Diag::eval(
+                pos,
+                format!("text(): `font` must be a string, got {}", value.type_name()),
+            ))
+        }
+    };
+    let alignment = match args.named("halign").or_else(|| args.pos(3)) {
+        None | Some(Value::Undef) => TextAlignment::Left,
+        Some(value) => match value.as_str() {
+            Some("left") => TextAlignment::Left,
+            Some("center" | "centre") => TextAlignment::Center,
+            Some("right") => TextAlignment::Right,
+            other => {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
+                        "text(): `halign` must be \"left\", \"center\" or \"right\", got {}",
+                        other
+                            .map(|name| format!("\"{name}\""))
+                            .unwrap_or_else(|| value.type_name().to_string())
+                    ),
+                ))
+            }
+        },
+    };
+    match args.named("valign").or_else(|| args.pos(4)) {
+        None | Some(Value::Undef) => {}
+        Some(value) => match value.as_str() {
+            Some("baseline") => {}
+            other => {
+                return Err(Diag::eval(
+                    pos,
+                    format!(
+                        "text(): `valign` is refused other than \"baseline\", which is the frame \
+                         the Geometry tree carries; got {}",
+                        other
+                            .map(|name| format!("\"{name}\""))
+                            .unwrap_or_else(|| value.type_name().to_string())
+                    ),
+                ))
+            }
+        },
+    }
+    Ok(Some(Shape::Text2D {
+        text: label,
+        font,
+        size,
+        alignment,
+    }))
 }
 
 fn linear_extrude(
@@ -1172,7 +1318,6 @@ fn fold_numbers(args: &EArgs, min: bool, pos: Pos, name: &str) -> Result<f64, Di
 
 pub(crate) fn unsupported_module(name: &str, pos: Pos) -> Diag {
     let reason = match name {
-        "text" => "it has no Geometry-tree op yet",
         "minkowski" => "`minkowski` is a set operation the Geometry tree does not carry",
         "surface" | "import" | "import_stl" | "import_dxf" | "import_off" | "import_obj" => {
             "file imports read external data, which cannot be content-addressed (ADR-0005)"

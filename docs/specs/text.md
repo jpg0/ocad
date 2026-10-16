@@ -264,6 +264,20 @@ which, and the message is the part that has to be right.
   exactly for a single glyph; for a string they can differ by the glyphs' side
   bearings, which is a different and smaller effect than the kerning caveat and is
   bounded by the same test family.
+- **An absent `font` becomes the bundled font, and that is a named divergence.**
+  OpenSCAD's own default is Liberation Sans; we carry neither it nor an alias for
+  it, and refusing every script that leaves `font` out would refuse most of the
+  corpus. Naming `Liberation Sans` explicitly is still **refused by name**, naming
+  both it and `Noto Sans`, so a script that asks for a typeface never gets a
+  different one silently; a script that asks for none gets ours, in the different
+  typeface that follows from that.
+- **`halign = "left"` places the pen origin on the frame origin, not the ink.**
+  The tree's `Text2D` is `HTA_LEFT`/`VTA_BOTTOM` (the pen's start, on the
+  baseline), so an imported string sits a left-side-bearing to the right of where
+  OpenSCAD draws its left-aligned text, which aligns the ink's left edge. This is
+  the same frame the DSL uses, and it is the frame the Kernel draws; the difference
+  is named here rather than corrected by a `Translate` the importer cannot compute
+  (it has no metrics).
 - Whether our advance-based centring matches OpenSCAD's own convention is
   **unverified** here (no OpenSCAD source in this repository). It is the closest
   honest answer available, because the importer has no metrics table and cannot
@@ -272,9 +286,22 @@ which, and the message is the part that has to be right.
   **named divergence**: an imported multi-line string can sit a line away from
   where OpenSCAD would place it. Single-line imports have no such divergence.
 - `linear_extrude(text(...))` composes: the importer produces `LinearExtrude`
-  over the `Text2D` node, which is the same tree `text3d` produces in the DSL, and
-  `--to ml` prints `text3d`, so an imported script converts to a Model that
-  renders identically (ADR-0017's round-trip property).
+  over the `Text2D` node, which is the same tree `text3d` produces in the DSL.
+- **`--to ml` prints `text` for `Text2D` and `text3d` for a plain extrusion of
+  it**, and it has to say *where*: the DSL's `text` centres the ink box, while the
+  tree sits at the pen origin, so the printed Model carries
+  `~anchor:(dir [left; front])` (and `bottom` too when the solid is not centred) to
+  put the ink box's near corner back on the origin. That recovers the frame up to
+  the first glyph's left side bearing and any ink below the baseline — the
+  divergence named just above, made visible. A non-default `twist`, `scale` or
+  `slices` keeps the plain `(linear_extrude … (text …))`, because `text3d` takes
+  none of them.
+- **A `Text2D` whose `alignment` is not `left` cannot be printed as a Model**, and
+  the conversion says so: the DSL lays text out one way and exposes no alignment,
+  so `--to ml` emits `(failwith "…")` naming the `halign` instead of dropping it
+  (the same mechanism `--to ml` used before ADR-0017 for ops the DSL lacked). That
+  is the one Geometry-tree field the DSL does not reach, and it is recorded here
+  rather than hidden behind a Model that would render somewhere else.
 
 ## Where it lives
 
@@ -426,9 +453,13 @@ Headless, against the real binaries, using the commands in `AGENTS.md`.
    position; `spacing = 1` is accepted.
 4. `font = "Liberation Sans"` is refused, naming the requested font and the known
    one.
-5. `text("")` still produces nothing and does not fail (`builtins.rs:128`).
-6. `--to ml` on a script that uses `text` prints a Model that round-trips to the
-   same tree.
+5. `text("")` still produces nothing and does not fail — `prim_text` keeps
+   `text_renders_nothing`'s old arm — and it is not an error about `text()`.
+6. `--to ml` on a left-aligned text prints `(text …)`, and on a plain extrusion of
+   one prints `(text3d …)`, each with the anchor that recovers the pen frame; a
+   centred or right-aligned one prints a `failwith` naming the `halign`; a
+   non-default extrusion keeps the plain `(linear_extrude …)` form; and a string
+   with a quote, a backslash or a newline is printed as valid OCaml for it.
 
 **Shell** — `(cd shell && swift test)`:
 
@@ -553,9 +584,13 @@ therefore land on the geometry by measurement rather than by assertion.
 - The `text` dispatch arm, the `Shape` variant and its `tree.rs`/`dsl.rs`
   mappings, and the parameter refusals.
 
-*Ship criteria:* the front-end validation items pass; the `text` row in
-`docs/openscad-corpus.md:184` and the paragraph at `:238-242` say what is now
-true; the corpus models that only needed `text` import and render.
+*Ship criteria, and how it landed:* the front-end items above pass in
+`crates/scad-import/tests/text.rs`, the `text` row and the "out of reach"
+paragraph in `docs/openscad-corpus.md` say what is now true, and the Shell renders
+an imported `linear_extrude(2) text("hi")` through OpenCascade at the frame the
+import asks for (`ScadImportTests: testScadTextRendersThroughOpenCascadeAtTheFrameItAsksFor`).
+The corpus models that only needed `text` are the check a person still has to make:
+they carry BOSL2 includes, so the importer's own blockers decide them, not text.
 
 ### M5 — The record
 

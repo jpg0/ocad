@@ -1,4 +1,5 @@
 pub mod backends;
+pub mod fonts;
 pub mod geometry;
 pub mod kernel;
 pub mod stl;

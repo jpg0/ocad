@@ -1,4 +1,4 @@
-use kernel_host::geometry::{EdgeTreatment, LoftLayer, OffsetJoin, SweepCap};
+use kernel_host::geometry::{EdgeTreatment, LoftLayer, OffsetJoin, SweepCap, TextAlignment};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -37,6 +37,12 @@ pub enum Shape {
         segments: u32,
     },
     Polygon(Vec<[f64; 2]>),
+    Text2D {
+        text: String,
+        font: String,
+        size: f64,
+        alignment: TextAlignment,
+    },
     LinearExtrude {
         child: Box<Shape>,
         height: f64,
