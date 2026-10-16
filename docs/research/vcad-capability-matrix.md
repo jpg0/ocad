@@ -4,6 +4,11 @@ What can and cannot be expressed in the pinned Kernel, and why. Two audiences:
 the OpenSCAD importer (what to refuse, what to lower) and anyone weighing a vcad
 fork for BOSL2-style modeling.
 
+**This audits one backend, not the Kernel.** The marks below answer "can vcad
+express this?", so an op marked ❌ or 🔶 is absent from vcad, not from the app:
+many of them are implemented by the OCCT backend, which is the default when it is
+compiled in (ADR-0018).
+
 Provenance: audited against `third_party/vcad` at `eba7a2e` (2026-09-17),
 `vcad_ir::CsgOp`, the `vcad-kernel` `Solid` constructors, and
 `vcad-kernel-{primitives,geom,booleans,nurbs,sheet,sweep,sketch}`. Re-audit on

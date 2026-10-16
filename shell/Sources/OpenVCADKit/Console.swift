@@ -170,6 +170,12 @@ extension Console {
             documentName: "", sequence: 0)
     }
 
+    public static func entry(missingBackend message: String) -> ConsoleEntry {
+        ConsoleEntry(
+            severity: .warning, source: .shell, position: nil, message: message, documentName: "",
+            sequence: 0)
+    }
+
     public static func truncationEntry(documentName: String) -> ConsoleEntry {
         ConsoleEntry(
             severity: .info, source: .frontEnd, position: nil, message: truncationMessage,

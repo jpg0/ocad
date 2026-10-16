@@ -45,10 +45,10 @@ pub fn available() -> Vec<Backend> {
 }
 
 pub fn default_backend() -> Backend {
-    #[cfg(feature = "vcad")]
-    let backend = Backend::Vcad;
-    #[cfg(all(feature = "occt", not(feature = "vcad")))]
+    #[cfg(feature = "occt")]
     let backend = Backend::Occt;
+    #[cfg(all(feature = "vcad", not(feature = "occt")))]
+    let backend = Backend::Vcad;
     backend
 }
 

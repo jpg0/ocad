@@ -520,11 +520,11 @@ otherwise, as `PipelineTests` does (`PipelineTests.swift:19-22`).
    `cube ~size:(v 20. 20. 20.) () -- cylinder ~radius:5. ~height:40. ()` — the
    source `PipelineTests` already uses (`PipelineTests.swift:27-30`), and the
    same shape as `fixtures/cube-minus-cylinder.json` — and assert `degradations`
-   is empty. This is the case measured above at 648 (vcad) and 120 (occt)
+   is empty. This is the case measured above at 120 (occt) and 648 (vcad)
    triangles with zero open edges; it is the regression that catches an
    exact-bit weld that stops reproducing the Kernel's indexing.
-6. **Cost at scale.** Export a sphere at the export tessellation — 32,040
-   triangles on vcad, 38,044 on occt — with no degradations, inside a wall-clock
+6. **Cost at scale.** Export a sphere at the export tessellation — 38,044
+   triangles on occt, 32,040 on vcad — with no degradations, inside a wall-clock
    budget generous enough not to be flaky and tight enough to catch an O(T²)
    test or a per-triangle allocation storm. The measured Python upper bound
    above is the floor for the budget, not the target.
@@ -540,9 +540,9 @@ otherwise, as `PipelineTests` does (`PipelineTests.swift:19-22`).
    third-party app, not part of our build — but it must not pass vacuously when
    it is present, and it must compare the triangle count rather than merely
    asserting no crash. A skip must be visible in the test output: AGENTS.md
-   already records that the OCCT backend's e2e test is "silently skipped rather
-   than failed" when its binary is missing, and that is the failure mode to avoid
-   here. This is the check that keeps us honest about interoperability: the real
+   already records that a stale `kernel-host` makes the OCCT backend's e2e test
+   skip rather than fail, and that is the failure mode to avoid here. This is the
+   check that keeps us honest about interoperability: the real
    OpenSCAD is ground truth this project already trusts over its own output.
 
 Needing a human at the screen, because `OpenVCADShell` has no tests:

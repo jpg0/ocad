@@ -35,6 +35,11 @@ final class PipelineTests: XCTestCase {
 
         let available = try XCTUnwrap(pipeline.kernelBackends())
         XCTAssertTrue(available.backends.contains(available.defaultBackend))
+        if available.backends.contains("occt") {
+            XCTAssertEqual(available.defaultBackend, "occt")
+        } else {
+            XCTAssertEqual(available.defaultBackend, "vcad")
+        }
 
         for backend in available.backends {
             pipeline.kernelBackend = backend

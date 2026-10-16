@@ -33,12 +33,19 @@ The Shell finds the binaries by convention (run it from `shell/`) or via
 The Kernel carries whichever backends it was built with (ADR-0015). A default
 `cargo build` compiles only vcad, so **View ▸ Kernel** lists only vcad. To make
 OpenCascade selectable, build the Kernel with the OCCT backend too — vendored
-OCCT 7.8.1, no system install:
+OCCT 8.0.1, no system install:
 
 ```sh
 CMAKE_POLICY_VERSION_MINIMUM=3.5 \
   cargo build -p kernel-host --features occt-builtin
 ```
+
+A Kernel carrying both renders with **OpenCascade by default** (ADR-0018); vcad
+stays selectable from the menu and with `--backend vcad`. Build that one **last**:
+`target/debug/kernel-host` is a single binary, so a later plain `cargo build`
+replaces it with a vcad-only one, and every Model that needs OpenCascade stops
+rendering. The Shell says so in the Console when the Kernel it launched has no
+OpenCascade backend.
 
 ### The app bundle
 

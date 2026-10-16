@@ -154,10 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private var activeBackend: String? {
-        if let selected = selectedBackend, backends?.backends.contains(selected) == true {
-            return selected
-        }
-        return backends?.defaultBackend
+        backends?.resolvedBackend(selected: selectedBackend)
     }
 
     private static func kernelTitle(_ backend: String) -> String {
@@ -550,6 +547,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 kernelBinary: paths.kernel, scadBinary: paths.scad)
             backends = pipeline.kernelBackends()
             pipeline.kernelBackend = activeBackend
+            if let notice = backends?.missingOcctNotice {
+                shellConsole.record(missingBackend: notice)
+            }
             self.pipeline = pipeline
         } catch {
             let message = "failed to start the Engine: \(error)"

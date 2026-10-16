@@ -2,16 +2,17 @@
 
 Status: **seam landed; the OCCT backend builds and passes the spike suite; the
 Shell can switch engines at runtime.** Per
-[ADR-0015](adr/0015-kernel-backend-seam.md). `vcad` remains the default backend
-and is green (`cargo test --workspace`,
-`cargo clippy --workspace -- -D warnings`). A two-backend build keeps vcad as the
-default and adds OCCT, passes the same spike tests plus clippy, and can switch per
-invocation:
+[ADR-0015](adr/0015-kernel-backend-seam.md), amended by
+[ADR-0018](adr/0018-occt-is-the-default-kernel-backend.md). A vcad-only build
+(`default = ["vcad"]`) still defaults to vcad and is green
+(`cargo test --workspace`, `cargo clippy --workspace -- -D warnings`). A
+two-backend build adds OCCT, passes the same spike tests plus clippy, defaults to
+OCCT, and can switch per invocation:
 
 ```sh
 CMAKE_POLICY_VERSION_MINIMUM=3.5 \
   cargo build -p kernel-host --features occt-builtin   # compiles vcad AND occt
-target/debug/kernel-host --backends                    # {"backends":["vcad","occt"],"default":"vcad"}
+target/debug/kernel-host --backends                    # {"backends":["vcad","occt"],"default":"occt"}
 ```
 
 The Shell exposes that as **View ▸ Kernel ▸ {vcad, OpenCascade}**, re-renders on
@@ -275,8 +276,8 @@ modules, so `occt-sys` now switches modules off with
       the active backend in the status bar (`OPENVCAD_KERNEL` still overrides the
       binary path).
 - [ ] Record the backend choice in `AGENTS.md` / `CONTEXT.md`.
-- [ ] Decide whether OCCT replaces vcad or ships beside it long-term; the seam
-      makes either a configuration change.
+- [x] Decide whether OCCT replaces vcad or ships beside it long-term: OCCT leads
+      when it is compiled in and vcad stays compiled and selectable (ADR-0018).
 - [ ] Add the OCCT build to CI (vendored 8.0.1 with the CMake policy floor), or
       accept it stays a local-only build.
 
