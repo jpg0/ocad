@@ -53,9 +53,9 @@ gitlink must point at a pushed commit (ADR-0016).
 
 **One font, named honestly.** The Kernel compiles in the bytes of a single
 OFL-licensed font — Noto Sans Regular, vendored in our repo with its licence — and
-`font` is a name in that registry, defaulting to it. A name outside the registry is
-refused by name, in the Kernel and again in the Engine, rather than mapped to
-something else. Inline font bytes or a filesystem path in the tree were rejected
+the tree's `font` field is that font's name; omitting `~font` selects it. Any other
+name is refused by name, in the Kernel and again in the Engine, rather than
+mapped to something else. Inline font bytes or a filesystem path in the tree were rejected
 for the same reason ADR-0005 excludes `StepImport`: bytes bloat every node hash and
 a path is not content-addressable. An alias table for OpenSCAD's habitual names
 (`Liberation Sans`, `Arial`) was rejected because it would silently render a
@@ -116,11 +116,11 @@ second op with its own evidence, not a flag on this one.
 
 - Text is OCCT-only. The vcad backend gains `Text2D` in its catch-all refusal list
   and in `to_csg_op`'s `None` arm, exactly like every other 2D op
-  (`backends/vcad.rs:97-114`, `geometry.rs:300-313`).
-- Adding a font means adding its bytes, a registry entry, a licence and a
-  regenerated Engine table. A test asserts that the Kernel's registry and the
-  Engine's generated table name the same fonts, so the two cannot drift into
-  disagreeing about what exists.
+  (`backends/vcad.rs:97-114`, `geometry.rs:323-337`).
+- Adding a font means adding its bytes, its licence, the name constant in
+  `crates/kernel-host/src/fonts.rs` and a regenerated Engine table. They cannot
+  drift: `gen-text-metrics` prints the name it reads from that constant, and a Rust
+  test compares its output with the checked-in table byte for byte (ADR-0020).
 - The Engine's box is exact for kerning-free strings and is defined by the
   generated table otherwise; anything that depends on text bounds inherits that
   bound, which is why the tolerance is a spec constant and not prose.

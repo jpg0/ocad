@@ -1319,6 +1319,11 @@ fn fold_numbers(args: &EArgs, min: bool, pos: Pos, name: &str) -> Result<f64, Di
 pub(crate) fn unsupported_module(name: &str, pos: Pos) -> Diag {
     let reason = match name {
         "minkowski" => "`minkowski` is a set operation the Geometry tree does not carry",
+        "text3d" => {
+            "BOSL2's `text3d` draws single-stroke lettering, a line per stem and no glyph \
+             outlines, which is a different op from the filled glyphs the tree's `Text2D` \
+             carries"
+        }
         "surface" | "import" | "import_stl" | "import_dxf" | "import_off" | "import_obj" => {
             "file imports read external data, which cannot be content-addressed (ADR-0005)"
         }

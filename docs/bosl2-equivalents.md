@@ -85,7 +85,9 @@ follow-on.
 
 The rest of the VNF algebra (mesh algebra; only the subset below exists), `metaballs`/`mb_sphere` (implicit
 surfaces), `thread_helix` and the rest of `threading.scad` beyond the threaded
-rods (helical thread sweeps), `text3d` (no font bridge), `beziers`/`nurbs`
+rods (helical thread sweeps), `text3d` (stroke lettering: a different, unbuilt op —
+filled glyph outlines exist as `text`/`text3d` in the Modelling DSL, single-stroke
+fonts do not), `beziers`/`nurbs`
 constructions, and `isosurface`. These should refuse loudly by name, never be
 approximated.
 

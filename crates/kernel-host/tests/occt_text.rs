@@ -220,7 +220,10 @@ fn an_unknown_font_and_an_unimplemented_parameter_are_refused_by_name() {
     let error = kernel_host::realize_with(Backend::Occt, &one(spaced), Tessellation { deg: 5.0 })
         .expect_err("letter spacing is refused");
     assert!(error.to_string().contains("letter_spacing"), "{error}");
+}
 
+#[test]
+fn a_rotated_frame_is_refused_naming_both_directions() {
     let mut rotated = text("Hi", 10.0, TextAlignment::Left);
     if let Op::Text2D { x_dir, y_dir, .. } = &mut rotated {
         *x_dir = [0.0, 1.0, 0.0];
@@ -228,7 +231,35 @@ fn an_unknown_font_and_an_unimplemented_parameter_are_refused_by_name() {
     }
     let error = kernel_host::realize_with(Backend::Occt, &one(rotated), Tessellation { deg: 5.0 })
         .expect_err("a rotated frame is refused");
-    assert!(error.to_string().contains("x_dir"), "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("x_dir") && message.contains("y_dir"),
+        "{message}"
+    );
+}
+
+#[test]
+fn line_spacing_is_refused_by_name() {
+    let mut spaced = text("Hi", 10.0, TextAlignment::Left);
+    if let Op::Text2D { line_spacing, .. } = &mut spaced {
+        *line_spacing = Some(2.0);
+    }
+    let error = kernel_host::realize_with(Backend::Occt, &one(spaced), Tessellation { deg: 5.0 })
+        .expect_err("line spacing is refused");
+    assert!(error.to_string().contains("line_spacing"), "{error}");
+}
+
+#[test]
+fn a_non_positive_height_is_refused_by_name() {
+    for height in [0.0, -3.0] {
+        let error = kernel_host::realize_with(
+            Backend::Occt,
+            &one(text("Hi", height, TextAlignment::Left)),
+            Tessellation { deg: 5.0 },
+        )
+        .expect_err("a non-positive height is refused");
+        assert!(error.to_string().contains("height"), "{error}");
+    }
 }
 
 #[test]
@@ -239,7 +270,12 @@ fn a_string_with_no_ink_is_an_error_rather_than_an_empty_mesh() {
         Tessellation { deg: 5.0 },
     )
     .expect_err("whitespace is refused");
-    assert!(error.to_string().contains("no geometry"), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("no geometry"), "{message}");
+    assert!(
+        message.contains("\"   \""),
+        "the message names the string: {message}"
+    );
 }
 
 #[cfg(feature = "vcad")]

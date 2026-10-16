@@ -281,3 +281,16 @@ fn a_string_is_printed_as_ocaml_escaping_it() {
         }
     );
 }
+
+#[test]
+fn bosl2s_stroke_lettering_is_refused_for_its_own_reason() {
+    let d = diag("include <BOSL2/std.scad>\ntext3d(\"x\");");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("text3d"), "{}", d.message);
+    assert!(d.message.contains("single-stroke"), "{}", d.message);
+    assert!(
+        !d.message.contains("font bridge") && !d.message.contains("has no Geometry-tree"),
+        "the refusal still blames a missing font bridge: {}",
+        d.message
+    );
+}
