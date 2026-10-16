@@ -239,23 +239,30 @@ which, and the message is the part that has to be right.
 ## Where it lives
 
 - **The fork** (`third_party/opencascade-rs`, ADR-0016). `include/text.hxx` plus
-  `src/text.rs` — the bridge to `StdPrs_BRepFont`, `StdPrs_BRepTextBuilder`,
-  `Font_TextFormatter` and the memory-font subclass, registered in `build.rs` and
-  `src/lib.rs`, following the crate's existing `construct_unique`/`Upcast`
-  idioms. `occt-sys` gains the vendored FreeType and `USE_FREETYPE` and must
-  **fail the build** when FreeType was asked for and not found, rather than
-  letting OCCT unset the option and compile the glyph methods into stubs that
-  return null shapes (`CMakeLists.txt:583`). `opencascade-sys/build.rs` adds
-  `TKService`, `TKV3d` and freetype to `OCCT_LIBS` — both toolkits are already
-  compiled today, as transitive dependencies of the DataExchange toolkits
-  (`CMakeLists.txt:442-464`), but nothing links them.
-- **`crates/kernel-host`**. `Op::Text2D` in `src/geometry.rs`; a `Text2D` arm
-  naming text in the vcad catch-all (`src/backends/vcad.rs:97-114`) and in
-  `to_csg_op`'s `None` arm (`src/geometry.rs:300-313`); `src/backends/occt/text.rs`
-  for the font registry, the font asset with its licence, the bridge calls and the
-  alignment handling; the new op in the OCCT `eval` dispatch; a generator binary
-  that walks the bundled font through the same bridge and prints the OCaml table;
-  and `tests/occt_text.rs`.
+  `src/text.rs` — the bridge to `StdPrs_BRepFont`, `StdPrs_BRepTextBuilder` and
+  the memory-font subclass, registered in `build.rs` and `src/lib.rs`, following
+  the crate's existing `construct_unique`/`rust_name` idioms. `occt-sys` builds
+  the FreeType named by `OCCT_FREETYPE_DIR` and turns `USE_FREETYPE` on, and must
+  **refuse to configure** when that variable is unset, points at something that is
+  not a FreeType tree, or when OCCT still reports `USE_FREETYPE` off afterwards —
+  OCCT otherwise unsets the option silently and compiles the glyph methods into
+  stubs that return null shapes (`CMakeLists.txt:583`).
+  `opencascade-sys/build.rs` adds `TKService`, `TKV3d` and freetype to the link
+  line — both toolkits are already compiled today, as transitive dependencies of
+  the DataExchange toolkits (`CMakeLists.txt:442-464`), but nothing linked them.
+- **`third_party/freetype`** and **`.cargo/config.toml`**. The FreeType source,
+  pinned as a submodule of this repository, and the one line that names it to the
+  fork. Keeping the pin here rather than inside the fork means the fork's own
+  `builtin` build depends on a variable only this repository sets.
+- **`crates/kernel-host`**. `assets/NotoSans-Regular.ttf` and `assets/OFL.txt` —
+  the bundled font and its licence, compiled into the binary. `Op::Text2D` in
+  `src/geometry.rs`; a `Text2D` arm naming text in the vcad catch-all
+  (`src/backends/vcad.rs:97-114`) and in `to_csg_op`'s `None` arm
+  (`src/geometry.rs:300-313`); `src/backends/occt/text.rs` for the font registry,
+  the bridge calls and the alignment handling, with the bridge itself covered by
+  `src/backends/occt/text_bridge_tests.rs`; the new op in the OCCT `eval`
+  dispatch; a generator binary that walks the bundled font through the same bridge
+  and prints the OCaml table; and `tests/occt_text.rs`.
 - **`engine/`**. `text` and `text3d` in `lib/openvcad.ml` and `lib/openvcad.mli`
   (ADR-0017 requires a constructor per op); the `Text2D` arms in `to_request`'s
   hand-rolled JSON writer; a generated `lib/text_metrics.ml` holding the font's
@@ -413,18 +420,23 @@ reports `"default":"occt"`; the Shell shows OpenCascade with nothing persisted.
 
 ### M1 — FreeType and the bridge, with no op yet
 
-- Vendor minimal FreeType inside the fork (static, zlib/png/bzip2/harfbuzz off),
-  with `USE_FREETYPE` on and a hard configure-time failure when it is requested
-  and missing.
-- Link `TKService`, `TKV3d` and freetype from `opencascade-sys/build.rs`, and keep
-  a link-line check so no GUI framework is dragged into the Kernel binary.
-- Add `include/text.hxx` and `src/text.rs`: load a font from memory, build one
-  glyph, read ascender/advance, and build a string into a shape.
+- Add `third_party/freetype` as a submodule of this repository and name it to the
+  fork as `OCCT_FREETYPE_DIR` in `.cargo/config.toml`; have the fork build it
+  static with zlib, png, bzip2, harfbuzz and brotli off, with `USE_FREETYPE` on
+  and a hard failure when the variable is unset, points somewhere that is not a
+  FreeType tree, or when OCCT still reports `USE_FREETYPE` off after configuring.
+- Link `TKService`, `TKV3d` and freetype from `opencascade-sys/build.rs`.
+- Add `include/text.hxx` and `src/text.rs`: load a font from memory, build a glyph
+  and a string, and read ascender/descender/line spacing/advance.
 
-*Ship criteria:* `-DHAVE_FREETYPE` is verifiably in the compile flags and `FT_`
-symbols are verifiably in `libTKService.a`; a gated test gets a non-null shape for
-a glyph and a non-null compound for a string; the build fails, loudly, when
-FreeType is absent.
+*Ship criteria:* `-DHAVE_FREETYPE` is verifiably in `TKService`'s compile defines
+and `FT_` symbols are verifiably in `libTKService.a`; the two `OCCT_FREETYPE_DIR`
+failures are exercised and both name what to do; and
+`src/backends/occt/text_bridge_tests.rs` passes on the real build — a glyph becomes
+one face with a cap height that brackets the requested size, a glyph with a counter
+keeps its second wire, a string builds and scales linearly with the size, an empty
+font slice is refused, building without a font is refused, and a string with no ink
+is an error rather than an empty compound.
 
 ### M2 — The tree op and its OCCT implementation
 

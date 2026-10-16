@@ -29,7 +29,10 @@ cargo clippy --workspace -- -D warnings
 
 Clone with `--recursive` (or `git submodule update --init --recursive`): the
 OCCT-enabled kernel builds OCCT 8.0.1 from a nested submodule under
-`third_party/opencascade-rs/crates/occt-sys/OCCT`, about five minutes cold.
+`third_party/opencascade-rs/crates/occt-sys/OCCT`, and FreeType 2.14.3 from
+`third_party/freetype` (named to the fork by `OCCT_FREETYPE_DIR` in
+`.cargo/config.toml`), which OCCT's text needs and which the build refuses to go
+without. About five minutes cold.
 
 The Shell needs the Engine and Kernel built first:
 
@@ -60,4 +63,5 @@ minimum-version declaration.
 | `engine/` | OCaml: the Modelling DSL + the warm evaluator pool |
 | `shell/` | Swift/AppKit app; `OpenVCADKit` is AppKit-free and headless-testable |
 | `third_party/vcad` | pinned submodule (the kernel); its own workspace |
+| `third_party/freetype` | pinned submodule: the FreeType OCCT's text is built against |
 | `docs/adr/` | architecture decisions — read before changing a design |

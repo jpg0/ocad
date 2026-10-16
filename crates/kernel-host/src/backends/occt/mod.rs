@@ -17,6 +17,8 @@ mod resize;
 mod revolve;
 mod sketch;
 mod sweep;
+#[cfg(test)]
+mod text_bridge_tests;
 
 pub(crate) type Shape = cxx::UniquePtr<ffi::topo_ds::TopoDS_Shape>;
 
