@@ -31,14 +31,14 @@ struct Rounding {
     name: &'static str,
 }
 
-struct Segs {
+pub(super) struct Segs {
     sides: f64,
     fa: f64,
     fs: f64,
 }
 
 impl Segs {
-    fn of(&self, r: f64) -> f64 {
+    pub(super) fn of(&self, r: f64) -> f64 {
         if self.sides > 0.0 {
             if self.sides > 3.0 {
                 self.sides
@@ -2008,7 +2008,7 @@ fn path2(v: &Value, pos: Pos, ctx: &str) -> Result<Vec<[f64; 2]>, Diag> {
     Ok(out)
 }
 
-fn segs_of(args: &EArgs, env: &Env) -> Segs {
+pub(super) fn segs_of(args: &EArgs, env: &Env) -> Segs {
     Segs {
         sides: special(args, env, "$fn", 0.0),
         fa: special(args, env, "$fa", 12.0),

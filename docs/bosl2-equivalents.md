@@ -83,7 +83,7 @@ follow-on.
 
 ## Out of reach with these bindings
 
-`vnf_polyhedron`/`vnf_bend` (mesh algebra), `metaballs`/`mb_sphere` (implicit
+`vnf_bend` and the rest of the VNF algebra (mesh algebra; only the subset below exists), `metaballs`/`mb_sphere` (implicit
 surfaces), `thread_helix` and the rest of `threading.scad` beyond the threaded
 rods (helical thread sweeps), `text3d` (no font bridge), `beziers`/`nurbs`
 constructions, and `isosurface`. These should refuse loudly by name, never be
@@ -112,7 +112,7 @@ tests, `cargo test -p kernel-host --features occt-builtin` is 149):
 | `edge_blend` (Kernel) | 4 | the fillet/chamfer the `cuboid` rounding lowers to |
 | attachments | 29 | `attach`/`position`/`align`/`attachable`, with the parent geometry published through a thread-local scope stack |
 | threading | 41 | `trapezoidal_threaded_rod`/`threaded_rod`; `thread_helix` refused by name |
-| function forms | 12 | `circle`/`ellipse`/`ring`/`round_corners`/`arc` return point paths; `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove` return 4×4 matrices |
+| function forms | 12 | `circle`/`ellipse`/`ring`/`round_corners`/`arc` return point paths; `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove`/`zscale` return 4×4 matrices, or move/scale `p=` when given; `sphere` returns a VNF; `top_half`/`bottom_half` cut a VNF |
 
 ### Function forms
 
@@ -244,12 +244,36 @@ is exact; the same gap appears in constructs containing no partial ring (a full
 ring is +0.33%, `tube()` +0.33%, `cylinder()` −0.05%). It is the same known
 ADR-0009 gap, not a new one.
 
+### VNF subset
+
+A BOSL2 VNF is an ordinary `[points, faces]` list, so the importer carries it as a
+list value rather than a new type. Only the pieces below exist, and everything
+else on a VNF is refused by name:
+
+- `sphere()` as a function is `spheroid(style="orig")`: `hsides` from `$fn`/`$fa`/
+  `$fs` exactly as BOSL2's `segs()`, `ceil(hsides/2)` rings offset half a step from
+  the poles, and the two polygon caps. `anchor`/`spin`/`orient` are refused.
+- `top_half`/`bottom_half` as functions run `vnf_halfspace` with `closed=true`.
+  Each face is clipped against the plane, cut points and vertices within 1e-7 are
+  welded (BOSL2 leaves duplicates), and the cut edges are chained into one cap
+  polygon. A cut that leaves more than one outline (holes or islands) needs
+  BOSL2's region triangulation and is refused, as is a concave face or an open
+  outline. Paths and regions are refused.
+- `zmove`/`up`/`down`/`left`/`right`/`fwd`/`back` and `zscale` with `p=` move or scale a
+  VNF, a point or a list of points; a negative `zscale` reverses the faces.
+- `vnf_polyhedron(vnf)` lowers to the tree's `Polyhedron`; an empty VNF renders
+  nothing, and any argument other than `vnf` and `convexity` is refused.
+
+`scaled-dome/scaled_dome.scad` uses exactly this chain and matches OpenSCAD's volume
+and bounds to the digit (5863.11). `tap-button/tap_button.v2.scad` goes further
+(`cyl()` as a function, `vnf_bend`) and stays refused.
+
 ### Refused by design
 
 Refused rather than approximated, with the reason:
 
-- `sphere()` as a **function** (it returns a VNF) and the `ring()` **function**
-  with no `angle` (a region of two paths) — the tree carries neither;
+- the `ring()` **function** with no `angle` (a region of two paths) — the tree
+  carries neither;
 - the rest of the tag family — `tag_diff`, `intersect`, `tag_intersect`,
   `tag_conv_hull`, `tag_scope`, `recolor`, `hide_this` — and `face_mask`,
   `corner_mask`, `face_profile`, `edge_profile`;

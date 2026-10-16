@@ -228,12 +228,5 @@ fn axis_functions_return_bosl2_translation_matrices() {
 fn axis_function_refuses_the_point_form() {
     let d = diag("multmatrix(left(5, p=[1,2])) cube(1);");
     assert!(d.message.contains("left"), "{}", d.message);
-    assert!(d.message.contains("`p=`"), "{}", d.message);
-}
-
-#[test]
-fn sphere_function_is_refused_by_name() {
-    let d = diag("v = sphere(5); cube(1);");
-    assert!(d.message.contains("`sphere()`"), "{}", d.message);
     assert!(d.message.contains("VNF"), "{}", d.message);
 }

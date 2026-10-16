@@ -8,6 +8,7 @@ pub(crate) mod shapes3d;
 mod tags;
 mod threading;
 mod transforms;
+mod vnf;
 
 use crate::ast::{Pos, Stmt};
 use crate::diag::Diag;
@@ -67,6 +68,7 @@ pub(crate) fn is_bosl2(name: &str) -> bool {
             | "edge_mask"
             | "rounding_edge_mask"
             | "chamfer_edge_mask"
+            | "vnf_polyhedron"
     )
 }
 
@@ -103,6 +105,7 @@ pub(crate) fn call_module(
         "edge_mask" | "rounding_edge_mask" | "chamfer_edge_mask" => {
             rounding_masks::call(ev, name, args, children, pos, env)
         }
+        "vnf_polyhedron" => vnf::polyhedron(args, pos),
         _ => Err(crate::builtins::unsupported_module(name, pos)),
     }
 }
@@ -125,6 +128,9 @@ pub(crate) fn is_bosl2_function(name: &str) -> bool {
             | "sphere"
             | "os_circle"
             | "offset"
+            | "top_half"
+            | "bottom_half"
+            | "zscale"
     )
 }
 
@@ -139,17 +145,12 @@ pub(crate) fn call_function(
         "circle" | "ellipse" | "ring" | "arc" | "round_corners" => {
             shapes2d::call_function(ev, name, args, pos, env)
         }
-        "left" | "right" | "up" | "down" | "fwd" | "back" | "zmove" => {
+        "left" | "right" | "up" | "down" | "fwd" | "back" | "zmove" | "zscale" => {
             transforms::call_function(name, args, pos)
         }
+        "top_half" | "bottom_half" => vnf::half(name, args, pos),
         "os_circle" | "offset" => offset_sweep::call_function(ev, name, args, pos, env),
-        "sphere" => Err(Diag::eval(
-            pos,
-            "`sphere()` as a BOSL2 function returns a VNF, a 3D mesh value (a point list plus \
-triangles), and the Geometry tree cannot carry a mesh; the importer refuses it rather than \
-inventing a shape. Build the sphere with the `sphere()` module, or use `vnf_polyhedron()`'s \
-input, which the importer does not implement",
-        )),
+        "sphere" => vnf::sphere(args, pos, env),
         other => Err(Diag::eval(
             pos,
             format!("`{other}()` is a BOSL2 function the importer does not implement yet"),

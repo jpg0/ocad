@@ -319,7 +319,7 @@ fn right_angle(x: f64) -> Option<RightAngle> {
     })
 }
 
-fn sin_degrees(x: f64) -> f64 {
+pub(crate) fn sin_degrees(x: f64) -> f64 {
     match right_angle(x) {
         Some(RightAngle::Zero) | Some(RightAngle::Half) => 0.0,
         Some(RightAngle::Quarter) => 1.0,
@@ -328,7 +328,7 @@ fn sin_degrees(x: f64) -> f64 {
     }
 }
 
-fn cos_degrees(x: f64) -> f64 {
+pub(crate) fn cos_degrees(x: f64) -> f64 {
     match right_angle(x) {
         Some(RightAngle::Zero) => 1.0,
         Some(RightAngle::Half) => -1.0,

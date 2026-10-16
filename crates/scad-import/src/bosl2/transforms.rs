@@ -605,6 +605,9 @@ fn children_union(ev: &mut Evaluator, children: &[Stmt], env: &Env) -> Result<Op
 }
 
 pub(crate) fn call_function(name: &str, args: &EArgs, pos: Pos) -> Result<Value, Diag> {
+    if name == "zscale" {
+        return zscale_function(args, pos);
+    }
     let (param, index, sign) = match name {
         "left" => ("x", 0, -1.0),
         "right" => ("x", 0, 1.0),
@@ -620,22 +623,13 @@ pub(crate) fn call_function(name: &str, args: &EArgs, pos: Pos) -> Result<Value,
         }
     };
     check_named(args, name, &[param, "p"], pos)?;
-    if args.positional.len() > 1 {
+    if args.positional.len() > 2 {
         return Err(Diag::eval(
             pos,
-            format!("{name}() takes one positional argument, the amount to move"),
+            format!("{name}() takes the amount to move and the thing to move"),
         ));
     }
-    if args.named("p").is_some() {
-        return Err(Diag::eval(
-            pos,
-            format!(
-                "{name}(): `p=` moves the given point, path or VNF, which needs the VNF algebra the \
-importer does not have; the importer builds only the matrix form (no `p=`)"
-            ),
-        ));
-    }
-    let amount = match args.get(param, 0) {
+    let amount = match args.named(param).or_else(|| args.pos(0)) {
         None => 0.0,
         Some(v) => v
             .as_num()
@@ -647,12 +641,80 @@ importer does not have; the importer builds only the matrix form (no `p=`)"
             format!("{name}(): `{param}` must be a finite number"),
         ));
     }
+    let target = args
+        .named("p")
+        .or_else(|| args.pos(1))
+        .filter(|v| !v.is_undef());
+    if let Some(target) = target {
+        return super::vnf::transform(
+            target,
+            |mut point| {
+                point[index] += sign * amount;
+                point
+            },
+            false,
+            pos,
+            &format!("{name}()"),
+        );
+    }
     let mut matrix = [0.0f64; 16];
     matrix[0] = 1.0;
     matrix[5] = 1.0;
     matrix[10] = 1.0;
     matrix[15] = 1.0;
     matrix[index * 4 + 3] = sign * amount;
+    Ok(matrix_value(matrix))
+}
+
+fn zscale_function(args: &EArgs, pos: Pos) -> Result<Value, Diag> {
+    check_named(args, "zscale", &["z", "p", "cp"], pos)?;
+    if args.positional.len() > 2 {
+        return Err(Diag::eval(
+            pos,
+            "zscale() takes the factor and the thing to scale",
+        ));
+    }
+    let z = match args.named("z").or_else(|| args.pos(0)) {
+        None => 1.0,
+        Some(v) => v
+            .as_num()
+            .ok_or_else(|| Diag::eval(pos, "zscale(): the function form takes a numeric `z`"))?,
+    };
+    let cp = match args.named("cp").or_else(|| args.pos(2)) {
+        None => 0.0,
+        Some(v) if v.is_undef() => 0.0,
+        Some(v) => match v.as_num() {
+            Some(n) => n,
+            None => v
+                .as_vec3(false)
+                .map_err(|e| Diag::eval(pos, format!("zscale(): `cp` {e}")))?[2],
+        },
+    };
+    if !z.is_finite() || !cp.is_finite() {
+        return Err(Diag::eval(pos, "zscale(): `z` and `cp` must be finite"));
+    }
+    let target = args
+        .named("p")
+        .or_else(|| args.pos(1))
+        .filter(|v| !v.is_undef());
+    if let Some(target) = target {
+        return super::vnf::transform(
+            target,
+            |mut point| {
+                point[2] = cp + (point[2] - cp) * z;
+                point
+            },
+            z < 0.0,
+            pos,
+            "zscale()",
+        );
+    }
+    let mut matrix = [0.0f64; 16];
+    matrix[0] = 1.0;
+    matrix[5] = 1.0;
+    matrix[10] = z;
+    matrix[11] = cp * (1.0 - z);
+    matrix[15] = 1.0;
     Ok(matrix_value(matrix))
 }
 

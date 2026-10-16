@@ -2,7 +2,7 @@
 
 Status: analysis of 90 `.scad` files (65 excluding `backups/` and `_unsaved-backups/`).
 
-Current: **47 of 65 import, 46 render**, measured by importing and then rendering
+Current: **48 of 65 import, 47 render**, measured by importing and then rendering
 every Model through the OCCT backend. The Shell needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The one that imports
 but does not render is `magnifica/v2_render_check.scad`, and the gap is in the
@@ -76,6 +76,19 @@ and OCCT already render. Against the original at a matched resolution it is
 +0.46% in volume under OpenSCAD (10911.9 against 10861.5) and has the same
 bounds; the original as written uses a 5-facet sphere and is 6% smaller than
 either.
+
+`scaled-dome/scaled_dome.scad` now realises: the BOSL2 `sphere()` function, `top_half`/
+`bottom_half` on a VNF, `zmove`/`zscale` with `p=` and `vnf_polyhedron` are
+implemented (`bosl2-equivalents.md`, "VNF subset"), and the Model matches OpenSCAD at
+5863.11 mm³ with identical bounds. `tap-button/tap_button.v2.scad` gets past
+`sphere()` and stops at `cyl()` as a function; after that it needs `vnf_bend`, so it
+stays out. `tap_button.v1.scad` still needs `mb_sphere` from `isosurface.scad`.
+
+`gopro-mount/gopro_mounts_mooncactus.scad` is not an importer gap: line 527 has a
+stray comma (`translate([pw-gopro_wall_th,,gopro_wall_th+...])`) and OpenSCAD itself
+refuses the file with a parser error. With the comma removed it imports (OpenSCAD:
+9690.52 mm³), and the OCCT union of nodes 127 and 128 then drops an operand, which
+the fuse guard reports; that is the known OCCT silent-fuse class, not new.
 
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by
