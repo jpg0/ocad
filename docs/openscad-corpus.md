@@ -4,11 +4,12 @@ Status: analysis of 91 `.scad` files (66 excluding `backups/` and `_unsaved-back
 Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_button.v1.scad`,
 are excluded from the corpus at the owner's request, which leaves **64 Models**.
 
-Current: **52 of 64 import, 51 render**, measured by importing and then rendering
+Current: **54 of 64 import, 51 render**, measured by importing and then rendering
 every Model through the OCCT backend, which is the default in an OCCT-bearing
 build, so no flag is needed there; a vcad-only build needs `--backend occt` (or
-View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The one that imports
-but does not render is `magnifica/v2_render_check.scad`, and the gap is in the
+View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. Three import and do
+not render: `experiments/fillets2d.scad` and `fillets3d.scad` (both in the Kernel's
+2D `offset()`, below) and `magnifica/v2_render_check.scad`, whose gap is in the
 **importer, not the Kernel**. The Model stubs `cuboid` before including the real
 one: line 14 is `module cuboid(s) { cube(s, center=true); }`, then line 22
 includes the real Model, whose own `include <BOSL2/std.scad>` defines BOSL2's
@@ -42,16 +43,34 @@ is where the 52 and 51 come from. What the four `text` callers actually need:
   one tree field away, not one workaround: neutralising the `valign` by hand makes
   the Model import, but the render then fails — the intersection that held the
   label has nothing left in it;
-- `experiments/fillets2d.scad` and `fillets3d.scad` reach 3D `offset()` first;
+- `experiments/fillets2d.scad` and `fillets3d.scad` do **not** need a 3D offset,
+  which this note said when it was first written and the measurement contradicted:
+  both offset 2D children. They import now that `Text2D` and `projection()` are
+  classified as the 2D shapes they are (below), and both stop at the Kernel's 2D
+  `offset()`: `fillets2d` chains `offset(r = -r) offset(delta = r)` over a region
+  with a hole, where the sharp inward case is the OCCT crash `offset.rs` refuses
+  outright and the round one simply fails; `fillets3d` meets the same guard first,
+  and behind it the three `projection()` nodes it builds with `cut = false` still
+  need hidden-line removal;
 - `frank-green-strap/frank green strap.scad` calls BOSL2's `text3d()`, which is
   single-stroke lettering: a different, unbuilt op, refused by name for that reason
   rather than for a missing font bridge.
 
-So the corpus's distance from OpenSCAD, by kind: **6** Models that produce no
-geometry at all, **2** needing 3D `offset()`, and **1** each needing vertical text
-alignment, BOSL2's stroke `text3d()`, `stroke()`, or `minkowski()` — plus
-`magnifica/v2_render_check.scad`, which imports and fails in the module-precedence
-gap described above.
+The ten Models that do not import, by kind: **6** produce no geometry at all, and
+**1** each needs vertical text alignment, BOSL2's stroke `text3d()`, `stroke()`, or
+`minkowski()`. The three that import and do not render: the two fillet Models above
+and `magnifica/v2_render_check.scad`, which fails in the module-precedence gap
+described at the top.
+
+**A defect the text work left behind, and what it cost.** `is_2d` classifies a
+Model's shape for the ops that need a 2D child — `offset()` and `rotate_extrude()`
+— and it had no arm for `Text2D`: a text child was called 3D, so
+`offset(r = 1) text("x")` and `rotate_extrude() text("x")` were refused as "offset
+of a 3D child", which is both wrong and misleading, and `projection()` was called
+3D whenever `cut = false`. Both arms are fixed, which is what moves the corpus from
+52 to 54 import: the Kernel already renders `offset(text)` analytically, and a
+`projection()` is a 2D object in OpenSCAD whatever the Kernel then does with it —
+so the refusal now comes from the Kernel, at the layer that actually cannot do it.
 
 The pass before this one gained three Models and changed one Model's geometry:
 

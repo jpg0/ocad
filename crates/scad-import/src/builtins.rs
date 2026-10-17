@@ -1058,7 +1058,9 @@ fn resize(
 
 fn is_2d(s: &Shape) -> bool {
     match s {
-        Shape::Square { .. } | Shape::Circle { .. } | Shape::Polygon(_) => true,
+        Shape::Square { .. } | Shape::Circle { .. } | Shape::Polygon(_) | Shape::Text2D { .. } => {
+            true
+        }
         Shape::Union(a, b) | Shape::Difference(a, b) | Shape::Intersection(a, b) => {
             is_2d(a) && is_2d(b)
         }
@@ -1067,7 +1069,7 @@ fn is_2d(s: &Shape) -> bool {
         Shape::Scale(by, child) => by[2] != 0.0 && is_2d(child),
         Shape::Mirror { normal, child, .. } => normal[2] == 0.0 && is_2d(child),
         Shape::Offset { child, .. } => is_2d(child),
-        Shape::Projection { cut, .. } => *cut,
+        Shape::Projection { .. } => true,
         Shape::Hull(child) => is_2d(child),
         _ => false,
     }
