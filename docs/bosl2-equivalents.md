@@ -101,7 +101,7 @@ single new `Op` plus its OCCT implementation.
 
 ## Status
 
-Implemented (each with its own test suite; `cargo test -p scad-import` is 486
+Implemented (each with its own test suite; `cargo test -p scad-import` is 578
 tests, `cargo test -p kernel-host --features occt-builtin` is 149):
 
 | group | tests | notes |
