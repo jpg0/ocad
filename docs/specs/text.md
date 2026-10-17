@@ -613,8 +613,12 @@ therefore land on the geometry by measurement rather than by assertion.
 paragraph in `docs/openscad-corpus.md` say what is now true, and the Shell renders
 an imported `linear_extrude(2) text("hi")` through OpenCascade at the frame the
 import asks for (`ScadImportTests: testScadTextRendersThroughOpenCascadeAtTheFrameItAsksFor`).
-The corpus models that only needed `text` are the check a person still has to make:
-they carry BOSL2 includes, so the importer's own blockers decide them, not text.
+The corpus models that call `text(` are the check a person still has to make, and
+it has been made: importing and rendering every Model with the importer built
+before and after this work gives the identical table, because the one live caller
+(`bottle-base`) needs vertical alignment the tree does not carry, one passes `undef`
+and renders nothing either way, one calls BOSL2's stroke `text3d()`, and two reach
+3D `offset()` first (`docs/openscad-corpus.md` records the measurement).
 
 ### M5 — The record
 
