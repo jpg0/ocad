@@ -115,7 +115,15 @@ the real warm Engine pool and the real Kernel.
   tolerance is a per-request field on the front-end protocol; preview and export
   share one warm Engine (for a Model) or one importer (for a script).
 - The viewport is SceneKit with a fixed three-quarter camera; `allowsCameraControl`
-  gives free orbit.
+  gives free orbit. It is lit by a **headlight** that follows the camera, a dimmer
+  world-space key and a little ambient, over a pale base colour — so a surface
+  facing the viewer is never unlit, and the shading does not swing round as you
+  orbit. The headlight copies its transform from `SCNRenderer.pointOfView` every
+  frame, deliberately **not** from the Shell's own `cameraNode`: with
+  `allowsCameraControl` on, SceneKit creates its own camera node and leaves the
+  camera objects already in the graph alone, so a light parented to `cameraNode`
+  stays in world space and reads as a second fixed key no matter how the light is
+  aimed.
 - **OpenSCAD scripts** (`.scad`) render their preview *directly*: `.scad` →
   Geometry tree (`scad-import`) → Kernel (ADR-0013/0014), no DSL round-trip. The
   language **badge** floats in the editor pane's top-right corner and names the

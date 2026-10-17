@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var status: NSTextField!
     private var content = SCNNode()
     private let cameraNode = SCNNode()
+    private let headlight = SCNNode()
     private let axesNode = SCNNode()
     private var axesVisible = true
     private var axesButton: NSButton!
@@ -515,12 +516,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         scene.rootNode.addChildNode(cameraNode)
         let key = SCNNode()
         key.light = SCNLight(); key.light?.type = .directional
-        key.light?.intensity = 900
+        key.light?.intensity = 400
         key.eulerAngles = SCNVector3(-0.9, 0.7, 0)
         scene.rootNode.addChildNode(key)
+        headlight.light = SCNLight(); headlight.light?.type = .directional
+        headlight.light?.intensity = 700
+        scene.rootNode.addChildNode(headlight)
         let fill = SCNNode()
         fill.light = SCNLight(); fill.light?.type = .ambient
-        fill.light?.intensity = 350
+        fill.light?.intensity = 220
         scene.rootNode.addChildNode(fill)
         scene.rootNode.addChildNode(axesNode)
         scene.rootNode.addChildNode(content)
@@ -1160,7 +1164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-        guard gizmoVisible, let pov = renderer.pointOfView else { return }
+        guard let pov = renderer.pointOfView else { return }
+        headlight.transform = pov.presentation.worldTransform
+        guard gizmoVisible else { return }
         let q = pov.presentation.orientation
         gizmoContent.orientation = SCNQuaternion(x: -q.x, y: -q.y, z: -q.z, w: q.w)
     }
@@ -1327,8 +1333,8 @@ enum SceneGeometry {
             elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
         let material = SCNMaterial()
         material.lightingModel = .physicallyBased
-        material.diffuse.contents = NSColor.systemTeal
-        material.metalness.contents = 0.1
+        material.diffuse.contents = NSColor(calibratedRed: 0.70, green: 0.76, blue: 0.78, alpha: 1)
+        material.metalness.contents = 0.0
         material.roughness.contents = 0.5
         material.isDoubleSided = true
         geometry.materials = [material]
