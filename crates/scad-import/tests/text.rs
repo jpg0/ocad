@@ -294,3 +294,29 @@ fn bosl2s_stroke_lettering_is_refused_for_its_own_reason() {
         d.message
     );
 }
+
+#[test]
+fn text_is_a_2d_shape_for_offset_and_rotate_extrude() {
+    for src in [
+        "offset(r = 1) text(\"x\", size = 10);",
+        "offset(delta = 1) text(\"x\", size = 10);",
+        "rotate_extrude() text(\"x\", size = 10);",
+    ] {
+        let op = root_op(src);
+        assert!(
+            matches!(op, Op::Offset { .. } | Op::RotateExtrude { .. }),
+            "{src}: expected a 2D op, got {op:?}"
+        );
+    }
+    let d = diag("offset(r = 1) cube(1);");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("3D child"), "{}", d.message);
+}
+
+#[test]
+fn a_projection_is_a_2d_shape_whatever_the_kernel_does_with_it() {
+    let op = root_op("offset(delta = 1) projection() cube(1);");
+    assert!(matches!(op, Op::Offset { .. }), "{op:?}");
+    let op = root_op("rotate_extrude() projection(cut = true) cube(1);");
+    assert!(matches!(op, Op::RotateExtrude { .. }), "{op:?}");
+}
