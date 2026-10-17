@@ -4,12 +4,15 @@ Status: analysis of 91 `.scad` files (66 excluding `backups/` and `_unsaved-back
 Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_button.v1.scad`,
 are excluded from the corpus at the owner's request, which leaves **64 Models**.
 
-Current: **54 of 64 import, 51 render**, measured by importing and then rendering
+Current: **55 of 64 import, 52 render**, measured by importing and then rendering
 every Model through the OCCT backend, which is the default in an OCCT-bearing
 build, so no flag is needed there; a vcad-only build needs `--backend occt` (or
-View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. Three import and do
-not render: `experiments/fillets2d.scad` and `fillets3d.scad` (both in the Kernel's
-2D `offset()`, below) and `magnifica/v2_render_check.scad`, whose gap is in the
+View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. One Model sets the
+budget for a pass: `bulkhead-connector/bulkhead-connector-v2.scad` renders in about
+3m45s, so a pass that allows each Model less than that reports 51 rather than 52,
+and the shortfall reads as a failure. Three import and do not render:
+`experiments/fillets2d.scad` and `fillets3d.scad` (both in the Kernel's 2D
+`offset()`, below) and `magnifica/v2_render_check.scad`, whose gap is in the
 **importer, not the Kernel**. The Model stubs `cuboid` before including the real
 one: line 14 is `module cuboid(s) { cube(s, center=true); }`, then line 22
 includes the real Model, whose own `include <BOSL2/std.scad>` defines BOSL2's
@@ -128,6 +131,10 @@ and OCCT already render. Against the original at a matched resolution it is
 +0.46% in volume under OpenSCAD (10911.9 against 10861.5) and has the same
 bounds; the original as written uses a 5-facet sphere and is 6% smaller than
 either.
+
+`shower-door-limiter/shower_rail_support.v1.scad` now realises: BOSL2's `stroke()` module
+is built for 2D open and closed paths and regions (`bosl2-equivalents.md`, "stroke").
+The Model matches OpenSCAD at 49420.02 mm³ with identical bounds.
 
 `scaled-dome/scaled_dome.scad` now realises: the BOSL2 `sphere()` function, `top_half`/
 `bottom_half` on a VNF, `zmove`/`zscale` with `p=` and `vnf_polyhedron` are

@@ -114,6 +114,7 @@ tests, `cargo test -p kernel-host --features occt-builtin` is 149):
 | `edge_blend` (Kernel) | 4 | the fillet/chamfer the `cuboid` rounding lowers to |
 | attachments | 29 | `attach`/`position`/`align`/`attachable`, with the parent geometry published through a thread-local scope stack |
 | threading | 41 | `trapezoidal_threaded_rod`/`threaded_rod`; `thread_helix` refused by name |
+| `stroke` | 16 | 2D open/closed paths and regions; round/square joints; butt/round/square/chisel caps |
 | function forms | 12 | `circle`/`ellipse`/`ring`/`round_corners`/`arc` return point paths; `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove`/`zscale` return 4×4 matrices, or move/scale `p=` when given; `sphere` and `cyl` return a VNF; `top_half`/`bottom_half` cut a VNF; `xrot`/`yrot`/`zrot` return rotation matrices or rotate `p=`; `vnf_bend` bends a VNF |
 
 ### Function forms
@@ -282,6 +283,27 @@ else on a VNF is refused by name:
   face is refused, and the shape must lie wholly on one side of the bend plane.
 - `vnf_polyhedron(vnf)` lowers to the tree's `Polyhedron`; an empty VNF renders
   nothing, and any argument other than `vnf` and `convexity` is refused.
+
+### `stroke`
+
+`stroke(path, width, closed, endcaps, endcap1, endcap2, joints)` is built from the
+same parts as BOSL2's 2D branch, one polygon each, unioned: a rectangle per segment
+(BOSL2's trapezoid with equal widths), a round or square joint wedge at every
+corner (the `arc(d=width)` fan with BOSL2's overshoot points, its facet count from
+`quantup(segs(width/2), 4)`), and an endcap at each end of an open path. `closed`
+defaults to true for a region (a list of paths, each stroked) and false for a point
+list; endcaps are refused on a closed path, as BOSL2 does. Endcaps are `"butt"`/
+`false`, `"round"`/`true` (the default, `max(8, segs(0.5))` facets as in BOSL2's
+`_shape_path`), `"square"` and `"chisel"`; joints are `"round"` and `"square"`.
+Verified against OpenSCAD with `linear_extrude(1)` on six paths (corner, closed,
+square cap and joint, mixed caps, a two-path region, an irregular polyline): the
+volume and bounds agree to the printed digit, and `shower_rail_support.v1.scad`
+matches at 49420.02.
+
+Refused by name: per-vertex widths, `dots`, arrow/tail/`x`/`cross`/`line`/
+`diamond`/`dot`/`block` endcaps and custom endcap paths, other joint shapes,
+`endcap_*`/`joint_*`/`dots_*` parameters, `trim*`, `singleton_scale` and a one-point
+path, 3D paths and children.
 
 `scaled-dome/scaled_dome.scad` uses the first chain and matches OpenSCAD's volume
 and bounds to the digit (5863.11). `tap-button/tap_button.v2.scad` uses all of it

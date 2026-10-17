@@ -38,6 +38,14 @@ pub(super) struct Segs {
 }
 
 impl Segs {
+    pub(super) fn with_sides(&self, sides: f64) -> Segs {
+        Segs {
+            sides,
+            fa: self.fa,
+            fs: self.fs,
+        }
+    }
+
     pub(super) fn of(&self, r: f64) -> f64 {
         if self.sides > 0.0 {
             if self.sides > 3.0 {
@@ -657,7 +665,7 @@ importer does not resolve)",
     Ok(path_value(points))
 }
 
-fn arc_angle_points(
+pub(super) fn arc_angle_points(
     n: Option<f64>,
     radius: f64,
     start: f64,
@@ -818,7 +826,7 @@ fn det2(u: [f64; 2], v: [f64; 2]) -> f64 {
     u[0] * v[1] - u[1] * v[0]
 }
 
-fn posmod(x: f64, m: f64) -> f64 {
+pub(super) fn posmod(x: f64, m: f64) -> f64 {
     let r = x % m;
     if r < 0.0 {
         r + m
@@ -1830,7 +1838,7 @@ fn children_union(
     Ok(shape::union_all(shapes))
 }
 
-fn known_args(args: &EArgs, pos: Pos, ctx: &str, allowed: &[&str]) -> Result<(), Diag> {
+pub(super) fn known_args(args: &EArgs, pos: Pos, ctx: &str, allowed: &[&str]) -> Result<(), Diag> {
     for name in args.named.keys() {
         if name.starts_with('$') || allowed.contains(&name.as_str()) {
             continue;
@@ -1966,7 +1974,7 @@ fn spin(args: &EArgs, pos: Pos, ctx: &str, idx: usize) -> Result<f64, Diag> {
     }
 }
 
-fn pick<'a>(args: &'a EArgs, name: &str, idx: usize) -> Option<&'a Value> {
+pub(super) fn pick<'a>(args: &'a EArgs, name: &str, idx: usize) -> Option<&'a Value> {
     args.named(name).or_else(|| args.pos(idx))
 }
 
@@ -1974,7 +1982,7 @@ fn flag(args: &EArgs, name: &str, idx: usize) -> bool {
     pick(args, name, idx).map(Value::truthy).unwrap_or(false)
 }
 
-fn number(v: &Value, pos: Pos, ctx: &str, name: &str) -> Result<f64, Diag> {
+pub(super) fn number(v: &Value, pos: Pos, ctx: &str, name: &str) -> Result<f64, Diag> {
     v.as_num().ok_or_else(|| {
         Diag::eval(
             pos,
@@ -1988,7 +1996,7 @@ fn vector2(v: &Value, pos: Pos, ctx: &str, name: &str) -> Result<[f64; 2], Diag>
         .map_err(|e| Diag::eval(pos, format!("{ctx}: `{name}` {e}")))
 }
 
-fn path2(v: &Value, pos: Pos, ctx: &str) -> Result<Vec<[f64; 2]>, Diag> {
+pub(super) fn path2(v: &Value, pos: Pos, ctx: &str) -> Result<Vec<[f64; 2]>, Diag> {
     let items = v.as_list().ok_or_else(|| {
         Diag::eval(
             pos,
@@ -2057,7 +2065,7 @@ fn dedup(points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     out
 }
 
-fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+pub(super) fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     [a[0] - b[0], a[1] - b[1]]
 }
 
@@ -2069,7 +2077,7 @@ fn scale2(a: [f64; 2], k: f64) -> [f64; 2] {
     [a[0] * k, a[1] * k]
 }
 
-fn norm2(a: [f64; 2]) -> f64 {
+pub(super) fn norm2(a: [f64; 2]) -> f64 {
     (a[0] * a[0] + a[1] * a[1]).sqrt()
 }
 
@@ -2082,7 +2090,7 @@ fn unit2(a: [f64; 2]) -> [f64; 2] {
     }
 }
 
-fn approx2(a: [f64; 2], b: [f64; 2]) -> bool {
+pub(super) fn approx2(a: [f64; 2], b: [f64; 2]) -> bool {
     (a[0] - b[0]).abs() < EPSILON && (a[1] - b[1]).abs() < EPSILON
 }
 

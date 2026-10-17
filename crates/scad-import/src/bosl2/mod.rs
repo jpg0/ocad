@@ -5,6 +5,7 @@ mod path_sweep;
 mod rounding_masks;
 mod shapes2d;
 pub(crate) mod shapes3d;
+mod stroke;
 mod tags;
 mod threading;
 mod transforms;
@@ -58,6 +59,7 @@ pub(crate) fn is_bosl2(name: &str) -> bool {
             | "path_sweep"
             | "offset_sweep"
             | "offset_stroke"
+            | "stroke"
             | "tag"
             | "tag_this"
             | "default_tag"
@@ -102,6 +104,7 @@ pub(crate) fn call_module(
         }
         "path_sweep" => path_sweep::call(ev, name, args, children, pos, env),
         "offset_sweep" | "offset_stroke" => offset_sweep::call(ev, name, args, children, pos, env),
+        "stroke" => stroke::call(ev, args, children, pos, env),
         "tag" | "tag_this" | "default_tag" | "force_tag" | "diff" | "hide" | "show_only"
         | "show_all" | "show_int" => tags::call(ev, name, args, children, pos, env),
         "edge_mask" | "rounding_edge_mask" | "chamfer_edge_mask" => {
