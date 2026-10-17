@@ -1,10 +1,10 @@
 # OpenSCAD corpus: `~/Documents/OpenSCAD/projects`
 
-Status: analysis of 90 `.scad` files (65 excluding `backups/` and `_unsaved-backups/`).
+Status: analysis of 91 `.scad` files (66 excluding `backups/` and `_unsaved-backups/`).
 Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_button.v1.scad`,
-are excluded from the corpus at the owner's request, which leaves **63 Models**.
+are excluded from the corpus at the owner's request, which leaves **64 Models**.
 
-Current: **51 of 63 import, 50 render**, measured by importing and then rendering
+Current: **52 of 64 import, 51 render**, measured by importing and then rendering
 every Model through the OCCT backend, which is the default in an OCCT-bearing
 build, so no flag is needed there; a vcad-only build needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. The one that imports
@@ -23,7 +23,37 @@ semantics here are not "last wins" — the stub's `FWD = 0` makes BOSL2's
 `FWD = FRONT` evaluate to undef — and letting BOSL2's definitions win renders the
 Model at **−10.157%**. The Model is not buggy.
 
-This pass gained three Models and changed one Model's geometry:
+**The text pass did not move the corpus.** `text` and `text3d` were built
+(`docs/specs/text.md`), and re-measuring every Model before and after — importing
+each one with the importer built from `dc8ab64`, the last commit before `text`
+reached the front-end, and again with the current one, rendering both trees through
+the OCCT backend — gives the **identical table**: 51 of the 63 Models of the
+analysis above import and 50 render, before and after. The one Model added to the
+corpus since (`egg-sucker/egg sucker rewrite.scad`) imports and renders too, which
+is where the 52 and 51 come from. What the four `text` callers actually need:
+
+- `smash-container-clip/smash_container_clip.scad` passes `text(undef, …)`: its
+  label is a variable whose only assignment is commented out, so the text renders
+  as nothing — it imports and renders both before and after, and never needed the
+  op;
+- `bottle-base/bottle_base.scad` wants `valign="bottom"`, and the tree's `Text2D`
+  carries a horizontal alignment only, so the importer refuses the vertical one by
+  name rather than place the string a line away from where OpenSCAD would. It is
+  one tree field away, not one workaround: neutralising the `valign` by hand makes
+  the Model import, but the render then fails — the intersection that held the
+  label has nothing left in it;
+- `experiments/fillets2d.scad` and `fillets3d.scad` reach 3D `offset()` first;
+- `frank-green-strap/frank green strap.scad` calls BOSL2's `text3d()`, which is
+  single-stroke lettering: a different, unbuilt op, refused by name for that reason
+  rather than for a missing font bridge.
+
+So the corpus's distance from OpenSCAD, by kind: **6** Models that produce no
+geometry at all, **2** needing 3D `offset()`, and **1** each needing vertical text
+alignment, BOSL2's stroke `text3d()`, `stroke()`, or `minkowski()` — plus
+`magnifica/v2_render_check.scad`, which imports and fails in the module-precedence
+gap described above.
+
+The pass before this one gained three Models and changed one Model's geometry:
 
 - `experiments/Untitled.scad` and `shower-door-limiter/shower_door_limiter.scad`
   import and render now that BOSL2's anchored `cube`/`sphere`/`cylinder` are
