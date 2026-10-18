@@ -194,6 +194,20 @@ themselves do not, because `clone_shape` is a shallow
   at **−0.46%**: `hull()` samples its child at a hard-coded `deg 5`, and refining
   the request's `deg` does not move it (deg 15, 5 and 2 all give 435042.292 against
   436803.743 converged at `$fn=1000`).
+- **A loft cannot rule between layers whose edge counts differ.** `Loft` builds each
+  layer by offsetting the profile with OCCT's `BRepOffsetAPI_MakeOffset`, and that
+  offset does not always keep the profile's edge structure — a roundover deeper than
+  a concave corner's own edges swallows them, so two neighbouring layers come back
+  with, say, 10 and 14 edges and `BRepOffsetAPI_ThruSections` refuses to pair them up
+  ("OCCT left the two layers unjoined"). It is the Kernel's, not a front-end's: the
+  same profile handed to BOSL2's own `offset_sweep` fails identically, and
+  `CheckCompatibility(false)` only turns the refusal into a wrong band that `is_band`
+  then rejects. It is what stops `polyRoundExtrude` from lowering to a sweep, since
+  Round-Anything's own `polyhedron` renders those Models today and lowering them would
+  trade a working mesh for a refused sweep — `treadmill-clip/treadmill_ipad_clip_new_v2.scad`
+  is the Model that shows it. The fix is a band built by matching the two layers'
+  outlines instead of handing OCCT two wires it cannot pair, and `is_band` already
+  validates the volume, so a fallback is checkable.
 - **A general transform makes a solid approximate, and the next boolean can fail.**
   A non-uniform `Scale` cannot be a `gp_Trsf`, so `scaled()` goes through
   `apply_general_transform` (`gp_GTrsf`), which OCCT answers by approximating the
