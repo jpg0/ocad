@@ -46,14 +46,16 @@ four `text` callers actually need:
   op;
 - `bottle-base/bottle_base.scad` wants `valign="bottom"`, and it gets it: the
   importer emits `"vertical_alignment": "bottom"` and the Kernel shifts the label
-  to the frame that name means. It renders now (2864 triangles for `"bottom"` and
-  `"baseline"`, 1748 for `"center"`; `"top"` still stops at an empty union), but a
-  vertical frame was never what was missing. Its label is 97.155 mm long, the bend
-  it is cut into is 150 mm long, and the slices past y = 103.125 have no label ink
-  left under *any* of the four frames — a vertical shift moves a label's height,
-  never its length. What stopped it was the Kernel refusing a boolean whose result
-  has no faces, and that is a **degradation for intersections now** rather than an
-  error (`occt-backend-plan.md`), so the Model renders carrying eight of them. The
+  to the frame that name means. It renders now (3118 triangles for `"bottom"`,
+  3120 for `"baseline"`, 1920 for `"center"`; `"top"` still stops at an empty
+  union), but a vertical frame was never what was missing. Its label is 135 mm long
+  once `size` is scaled as OpenSCAD scales it (below), the bend it is cut into is
+  150 mm long, and the slices past the label's end have no ink left under *any* of
+  the four frames — a vertical shift moves a label's height, never its length. What
+  stopped it was the Kernel refusing a boolean whose result has no faces, and that is
+  a **degradation for intersections now** rather than an error
+  (`occt-backend-plan.md`), so the Model renders carrying two of them — it carried
+  eight before the scale was corrected, because a 0.72x label is a shorter one. The
   old note that neutralising the `valign` by hand left "the intersection that held
   the label with nothing left in it" was this same slice, and vertical alignment
   was never its cause: the measurement is in `docs/specs/text.md` (M6);
@@ -85,15 +87,23 @@ at the top.
 draws single-stroke lettering — so `frank-green-strap/frank green strap.scad` was
 counted as a text gap. Lowering it to `linear_extrude` over the `Text2D` is what the
 Model needed: re-measured with `tools/measure-corpus.py`, the corpus goes from
-**56 and 53 to 57 and 54**, and the Model renders at **24,204 triangles, analytic**,
+**56 and 53 to 57 and 54**, and the Model renders at **24,208 triangles, analytic**,
 with no degradations. Its `font=":style=bold"` is the other half of the pass: the
 importer draws the bundled face and **warns** that the style was not applied, rather
 than refusing the whole Model for a weight the build does not carry. Nothing else
-moved. A like-for-like volume against OpenSCAD is **not** verified for this Model,
-and cannot be on this machine: it has no plain Noto Sans, so OpenSCAD substitutes a
-different face — it returns byte-identical geometry for `font="Noto Sans"` and
-`font="Liberation Sans"`, so its face resolution cannot be trusted here — and the
-comparison would be between different typefaces.
+moved.
+
+**And the Model is volume-verified, which needed the text scale corrected first.**
+It read 2.5% heavy against OpenSCAD until then, and the cause was not the Model:
+OpenSCAD drives FreeType at 100 dpi where 72 was meant, so its `size` is an em of
+`size × 100/72` (its own bug #4304, `FreetypeRenderer.cc`), while ours was a true em.
+With the importer scaling `size` by 100/72, and OpenSCAD given the same face through
+`OPENSCAD_FONT_PATH`, the two agree: **3722.81 mm³ against OpenSCAD's 3722.60**, or
+**+0.0057%**. Matching the face is what makes that check possible at all — this
+machine has no plain Noto Sans, so OpenSCAD substitutes its bundled Liberation Sans
+and returns byte-identical geometry for two different family names, which is why the
+earlier comparisons here were between typefaces. The isolated op agrees exactly:
+`text("H", size=100)` is 99.167 tall in both, **-0.000%**.
 
 **A defect the text work left behind, and what it cost.** `is_2d` classifies a
 Model's shape for the ops that need a 2D child — `offset()` and `rotate_extrude()`

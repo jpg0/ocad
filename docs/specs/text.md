@@ -22,8 +22,11 @@ is the record of what they do.
 
 - **`text ~text:"hi" ~size:10. ()`** is a 2D shape in the z = 0 plane, reading
   along +X with the glyph height along +Y — the same frame as `square` and
-  `circle` (ADR-0006, ADR-0017:16-20). `~size` is the font size in millimetres and
-  becomes the tree's `Text2D.height`. An optional `~font` names a font; `~anchor`
+  `circle` (ADR-0006, ADR-0017:16-20). `~size` is the **em size** in millimetres and
+  becomes the tree's `Text2D.height`. A `.scad` reaches that same field through
+  OpenSCAD's `size`, which is not an em size: the importer scales it by 100/72 to
+  reproduce OpenSCAD bug #4304 (FreeType driven at 100 dpi where 72 was meant), so
+  `size=10` arrives as an em of 13.888. An optional `~font` names a font; `~anchor`
   and `~orient` place it exactly as they place every other primitive (ADR-0008).
 - **`text3d ~text:"hi" ~size:10. ~height:3. ()`** is sugar: `text` placed by
   `~anchor`/`~orient`, extruded by `linear_extrude ~center ~height`. Its tree is
@@ -54,7 +57,7 @@ subset of that vocabulary (ADR-0005) and the drift check keeps meaning something
 | `y_dir` | `[f64; 3]` | `[0, 1, 0]` |
 | `text` | string | the string, UTF-8, `\n` separating lines |
 | `font` | string | `"Noto Sans"` unless `~font` says otherwise |
-| `height` | number | `~size`, the font size in mm |
+| `height` | number | the em size in mm: `~size`, or OpenSCAD's `size` × 100/72 |
 | `letter_spacing` | number? | omitted — the field is carried, unused, in v1 |
 | `line_spacing` | number? | omitted — carried, unused, in v1 |
 | `alignment` | `"left"` | serialized lowercase like vcad's `TextAlignment` (`lib.rs:410-421`); the Engine always emits `"left"` |

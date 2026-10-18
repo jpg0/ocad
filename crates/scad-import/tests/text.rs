@@ -30,6 +30,8 @@ fn printed(src: &str) -> String {
     dsl::to_dsl(&shape(src))
 }
 
+const OPENSCAD_SIZE_TO_EM: f64 = 100.0 / 72.0;
+
 #[test]
 fn text_is_a_text2d_at_the_frame_it_was_asked_for() {
     match root_op("text(\"hi\", size=10);") {
@@ -50,7 +52,7 @@ fn text_is_a_text2d_at_the_frame_it_was_asked_for() {
             assert_eq!(y_dir, [0.0, 1.0, 0.0]);
             assert_eq!(text, "hi");
             assert_eq!(font, "Noto Sans");
-            assert_eq!(height, 10.0);
+            assert_eq!(height, 10.0 * OPENSCAD_SIZE_TO_EM);
             assert_eq!(letter_spacing, None);
             assert_eq!(line_spacing, None);
             assert_eq!(alignment, TextAlignment::Left);
@@ -64,7 +66,7 @@ fn text_is_a_text2d_at_the_frame_it_was_asked_for() {
 fn size_defaults_to_ten_and_must_be_positive() {
     for src in ["text(\"hi\");", "text(text=\"hi\", size=10);"] {
         match root_op(src) {
-            Op::Text2D { height, .. } => assert_eq!(height, 10.0),
+            Op::Text2D { height, .. } => assert_eq!(height, 10.0 * OPENSCAD_SIZE_TO_EM),
             other => panic!("{src}: expected a Text2D, got {other:?}"),
         }
     }
@@ -246,20 +248,47 @@ fn an_argument_outside_the_signature_is_refused_by_name() {
 }
 
 #[test]
+fn a_scad_size_becomes_the_em_openscads_hundred_dpi_bug_produces() {
+    for size in [1.0, 8.0, 10.0, 72.0] {
+        let src = format!("text(\"hi\", size={size});");
+        match root_op(&src) {
+            Op::Text2D { height, .. } => {
+                assert_eq!(height, size * OPENSCAD_SIZE_TO_EM, "{src}");
+            }
+            other => panic!("{src}: expected a Text2D, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        72.0 * OPENSCAD_SIZE_TO_EM,
+        100.0,
+        "OpenSCAD's own words: a specified size of 72 yields an em size of 100"
+    );
+}
+
+#[test]
 fn the_dsl_prints_text_and_text3d() {
     assert_eq!(
         printed("text(\"hi\", size=10);"),
-        "(text ~font:\"Noto Sans\" ~text:\"hi\" ~anchor:(dir [left; front]) ~size:10.0 ())"
+        format!(
+            "(text ~font:\"Noto Sans\" ~text:\"hi\" ~anchor:(dir [left; front]) ~size:{} ())",
+            10.0 * OPENSCAD_SIZE_TO_EM
+        )
     );
     assert_eq!(
         printed("linear_extrude(2) text(\"hi\");"),
-        "(text3d ~font:\"Noto Sans\" ~text:\"hi\" ~center:false \
-         ~anchor:(dir [left; front; bottom]) ~size:10.0 ~height:2.0 ())"
+        format!(
+            "(text3d ~font:\"Noto Sans\" ~text:\"hi\" ~center:false \
+             ~anchor:(dir [left; front; bottom]) ~size:{} ~height:2.0 ())",
+            10.0 * OPENSCAD_SIZE_TO_EM
+        )
     );
     assert_eq!(
         printed("linear_extrude(2, center=true) text(\"hi\");"),
-        "(text3d ~font:\"Noto Sans\" ~text:\"hi\" ~center:true \
-         ~anchor:(dir [left; front]) ~size:10.0 ~height:2.0 ())"
+        format!(
+            "(text3d ~font:\"Noto Sans\" ~text:\"hi\" ~center:true \
+             ~anchor:(dir [left; front]) ~size:{} ~height:2.0 ())",
+            10.0 * OPENSCAD_SIZE_TO_EM
+        )
     );
     for src in ["text(\"hi\");", "linear_extrude(2) text(\"hi\");"] {
         assert!(!printed(src).contains("failwith"), "{}", printed(src));
@@ -332,7 +361,7 @@ fn a_string_is_printed_as_ocaml_escaping_it() {
             y_dir: [0.0, 1.0, 0.0],
             text: "a\"b\\c\nd".to_string(),
             font: "Noto Sans".to_string(),
-            height: 10.0,
+            height: 10.0 * OPENSCAD_SIZE_TO_EM,
             letter_spacing: None,
             line_spacing: None,
             alignment: TextAlignment::Left,
@@ -381,7 +410,7 @@ fn bosl2s_text3d_lowers_to_a_centred_extrusion_over_the_text() {
                     }) => {
                         assert_eq!(text, "hi", "{src}");
                         assert_eq!(font, "Noto Sans", "{src}");
-                        assert_eq!(*height, 8.0, "{src}");
+                        assert_eq!(*height, 8.0 * OPENSCAD_SIZE_TO_EM, "{src}");
                         assert_eq!(*alignment, TextAlignment::Left, "{src}");
                         assert_eq!(
                             *vertical_alignment,

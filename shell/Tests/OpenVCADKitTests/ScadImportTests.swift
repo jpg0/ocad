@@ -133,9 +133,10 @@ final class ScadImportTests: XCTestCase {
         XCTAssertEqual(Double(bounds.max.z), 2, accuracy: 0.001)
         XCTAssertEqual(Double(bounds.min.y), 0, accuracy: 0.05)
         XCTAssertGreaterThanOrEqual(Double(bounds.min.x), 0)
+        let em = 10.0 * 100.0 / 72.0
         XCTAssertLessThan(
-            Double(bounds.min.x), 1,
-            "an imported text sits at the pen origin, not centred on it")
+            Double(bounds.min.x), em / 8,
+            "an imported text sits at the pen origin, not centred on it: its left edge is a sidebearing, not half the advance")
         XCTAssertGreaterThan(render.mesh.volume, 0)
     }
 

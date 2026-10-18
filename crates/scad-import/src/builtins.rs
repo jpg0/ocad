@@ -627,6 +627,8 @@ the OpenSCAD importer lowers a single outline, given by `points` in order",
     Ok(Some(Shape::Polygon(out)))
 }
 
+const OPENSCAD_SIZE_TO_EM: f64 = 100.0 / 72.0;
+
 pub(crate) fn prim_text(ev: &mut Evaluator, args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     if text_renders_nothing(args) {
         return Ok(None);
@@ -782,7 +784,7 @@ pub(crate) fn prim_text(ev: &mut Evaluator, args: &EArgs, pos: Pos) -> Result<Op
     Ok(Some(Shape::Text2D {
         text: label,
         font,
-        size,
+        size: size * OPENSCAD_SIZE_TO_EM,
         alignment,
         vertical_alignment,
     }))
