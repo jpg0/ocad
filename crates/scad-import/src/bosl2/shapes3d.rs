@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::f64::consts::PI;
+use std::rc::Rc;
 
 use kernel_host::geometry::{EdgeKind, EdgeSet, EdgeTreatment};
 
@@ -134,6 +136,24 @@ const PIE_ARGS: &[&str] = &[
     "spin", "orient",
 ];
 
+const TEXT3D_ARGS: &[&str] = &[
+    "text",
+    "h",
+    "size",
+    "font",
+    "spacing",
+    "direction",
+    "language",
+    "script",
+    "height",
+    "thickness",
+    "atype",
+    "center",
+    "anchor",
+    "spin",
+    "orient",
+];
+
 pub(crate) fn call(
     ev: &mut Evaluator,
     name: &str,
@@ -148,6 +168,7 @@ pub(crate) fn call(
         "tube" => tube(ev, args, children, pos, env),
         "wedge" => wedge(ev, args, children, pos, env),
         "pie_slice" => pie_slice(ev, args, children, pos, env),
+        "text3d" => text3d(ev, args, children, pos, env),
         other => Err(Diag::eval(
             pos,
             format!("`{other}()` is not a BOSL2 3D shape the importer handles"),
@@ -1345,6 +1366,213 @@ fn pie_slice(
         spin,
         orient,
     )))
+}
+
+fn text3d(
+    ev: &mut Evaluator,
+    args: &EArgs,
+    children: &[Stmt],
+    pos: Pos,
+    _env: &Env,
+) -> Result<Option<Shape>, Diag> {
+    check_named(args, "text3d", TEXT3D_ARGS, pos)?;
+    check_positional(args, "text3d", TEXT3D_ARGS.len(), pos)?;
+    if !children.is_empty() {
+        return Err(Diag::eval(pos, "text3d() takes no children"));
+    }
+    let height = text3d_height(args, pos)?;
+    if !is_positive(height) {
+        return Err(Diag::eval(
+            pos,
+            format!("text3d(): `h` is {height}; the extrusion height must be positive"),
+        ));
+    }
+    refuse_text3d_center(args, pos)?;
+    let anchor = text3d_anchor(args, pos)?;
+    let atype = text3d_atype(args, pos)?;
+    refuse_text3d_placement(args, pos)?;
+    let Some(text) = crate::builtins::prim_text(ev, &text3d_text_args(args, anchor, atype), pos)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Shape::LinearExtrude {
+        child: Box::new(text),
+        height,
+        center: true,
+        twist: 0.0,
+        scale: [1.0, 1.0],
+        slices: 0,
+    }))
+}
+
+fn text3d_arg<'a>(args: &'a EArgs, name: &str, index: usize) -> Option<&'a Value> {
+    args.named(name)
+        .or_else(|| args.pos(index))
+        .filter(|value| !value.is_undef())
+}
+
+fn text3d_height(args: &EArgs, pos: Pos) -> Result<f64, Diag> {
+    let mut found: Option<f64> = None;
+    for (name, index) in [("h", 1), ("height", 8), ("thickness", 9)] {
+        let Some(value) = text3d_arg(args, name, index) else {
+            continue;
+        };
+        let number = value
+            .as_num()
+            .ok_or_else(|| Diag::eval(pos, format!("text3d(): `{name}` must be a number")))?;
+        if found.is_some() {
+            return Err(Diag::eval(
+                pos,
+                "text3d(): give at most one of `h`, `height` and `thickness`; BOSL2 reads them as \
+                 one value",
+            ));
+        }
+        found = Some(number);
+    }
+    Ok(found.unwrap_or(1.0))
+}
+
+fn refuse_text3d_center(args: &EArgs, pos: Pos) -> Result<(), Diag> {
+    if !text3d_arg(args, "center", 11).is_some_and(Value::truthy) {
+        return Ok(());
+    }
+    Err(Diag::eval(
+        pos,
+        "text3d(): `center=true` is BOSL2's shorthand for a centred anchor with \
+         `atype=\"ycenter\"`, and \"ycenter\" names the ink box's vertical centre, which the \
+         importer cannot compute without font metrics — the Kernel's `center` is the line box, a \
+         different frame — so it refuses it rather than draw the text on another frame",
+    ))
+}
+
+fn text3d_anchor(args: &EArgs, pos: Pos) -> Result<[f64; 3], Diag> {
+    let Some(value) = text3d_arg(args, "anchor", 12) else {
+        return Ok([-1.0, 0.0, 0.0]);
+    };
+    let anchor = anchor_components(value, pos, "text3d")?;
+    if same3(anchor, [-1.0, 0.0, 0.0]) {
+        return Ok(anchor);
+    }
+    Err(Diag::eval(
+        pos,
+        format!(
+            "text3d(): `anchor` is {anchor:?}; BOSL2 places the text through its attachment \
+             machinery, which the importer does not implement, so it refuses any anchor but the \
+             default LEFT ([-1, 0, 0]) rather than put the text somewhere else"
+        ),
+    ))
+}
+
+fn text3d_atype(args: &EArgs, pos: Pos) -> Result<&'static str, Diag> {
+    let dflt = "baseline";
+    let Some(value) = text3d_arg(args, "atype", 10) else {
+        return Ok(dflt);
+    };
+    let Some(atype) = value.as_str() else {
+        return Err(Diag::eval(
+            pos,
+            "text3d(): `atype` must be \"baseline\" or \"ycenter\"",
+        ));
+    };
+    if atype == dflt {
+        return Ok(dflt);
+    }
+    Err(Diag::eval(
+        pos,
+        format!(
+            "text3d(): `atype` is \"{atype}\"; \"ycenter\" names the ink box's vertical centre, \
+             which the importer cannot compute without font metrics, and the Kernel's `center` is \
+             the line box, a different frame, so the importer refuses it rather than draw the text \
+             on another frame (only the default \"{dflt}\" is implemented)"
+        ),
+    ))
+}
+
+fn refuse_text3d_placement(args: &EArgs, pos: Pos) -> Result<(), Diag> {
+    let spin = match text3d_arg(args, "spin", 13) {
+        None => 0.0,
+        Some(value) => value
+            .as_num()
+            .ok_or_else(|| Diag::eval(pos, "text3d(): `spin` must be a number of degrees"))?,
+    };
+    if !spin.is_finite() {
+        return Err(Diag::eval(
+            pos,
+            "text3d(): `spin` must be a finite number of degrees",
+        ));
+    }
+    if !same(spin, 0.0) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "text3d(): `spin` is {spin}; BOSL2 rotates the text through its attachment \
+                 machinery, which the importer does not implement, so it refuses any spin but the \
+                 default 0 rather than ignore it"
+            ),
+        ));
+    }
+    let orient = match text3d_arg(args, "orient", 14) {
+        None => [0.0, 0.0, 1.0],
+        Some(value) => value
+            .as_vec3(false)
+            .map_err(|e| Diag::eval(pos, format!("text3d(): `orient` {e}")))?,
+    };
+    if same(shape::norm(orient), 0.0) {
+        return Err(Diag::eval(
+            pos,
+            "text3d(): `orient` must be a non-zero direction",
+        ));
+    }
+    if !same3(orient, [0.0, 0.0, 1.0]) {
+        return Err(Diag::eval(
+            pos,
+            format!(
+                "text3d(): `orient` is {orient:?}; BOSL2 turns the text through its attachment \
+                 machinery, which the importer does not implement, so it refuses any direction but \
+                 the default UP ([0, 0, 1]) rather than ignore it"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn text3d_text_args(args: &EArgs, anchor: [f64; 3], atype: &str) -> EArgs {
+    let mut named = HashMap::new();
+    for (name, index) in [
+        ("text", 0),
+        ("size", 2),
+        ("font", 3),
+        ("spacing", 4),
+        ("direction", 5),
+        ("language", 6),
+        ("script", 7),
+    ] {
+        if let Some(value) = text3d_arg(args, name, index) {
+            named.insert(name.to_string(), value.clone());
+        }
+    }
+    let halign = if anchor[0] < 0.0 {
+        "left"
+    } else if anchor[0] > 0.0 {
+        "right"
+    } else {
+        "center"
+    };
+    let valign = if anchor[1] < 0.0 {
+        "bottom"
+    } else if anchor[1] > 0.0 {
+        "top"
+    } else if atype == "baseline" {
+        "baseline"
+    } else {
+        "center"
+    };
+    named.insert("halign".to_string(), Value::Str(Rc::from(halign)));
+    named.insert("valign".to_string(), Value::Str(Rc::from(valign)));
+    EArgs {
+        positional: Vec::new(),
+        named,
+    }
 }
 
 fn arc_sides(env: &Env, args: &EArgs, radius: f64, ang: f64) -> usize {

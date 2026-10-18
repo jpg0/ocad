@@ -304,6 +304,23 @@ which, and the message is the part that has to be right.
   both it and `Noto Sans`, so a script that asks for a typeface never gets a
   different one silently; a script that asks for none gets ours, in the different
   typeface that follows from that.
+- **A `font` that names a style and no family draws the bundled face, and says so.**
+  `":style=bold"` has an empty family part, so there is no typeface to substitute —
+  OpenSCAD reads it as the default family with that style. The importer draws the
+  bundled face and emits a **warning** naming the style, because the build carries
+  one face in one weight and the requested weight is therefore **not applied**. That
+  is a named divergence reported at import time rather than a silent one: the tree
+  cannot carry a weight, so nothing else could record it. A family name that is not
+  the bundled one is still refused by name, style or no style.
+- **`text3d` is a lowering, not an op.** BOSL2's `text3d` is
+  `linear_extrude(height=h, center=true)` over OpenSCAD's own filled-glyph `text`,
+  so it lowers to a `LinearExtrude` over the `Text2D` and needs no new tree op and
+  no Kernel work. `h`/`height`/`thickness` are one value; the text arguments go
+  through `text`'s rules unchanged; BOSL2's default `anchor` (`LEFT`) and `atype`
+  (`"baseline"`) become `halign="left"` and `valign="baseline"`; and a non-default
+  `anchor`, `spin`, `orient`, `atype` or `center=true` is refused by name, because
+  BOSL2 places them through the attachment machinery this importer does not
+  implement.
 - **`halign = "left"` places the pen origin on the frame origin, not the ink.**
   The tree's `Text2D` is `HTA_LEFT`/`VTA_BOTTOM` (the pen's start, on the
   baseline), so an imported string sits a left-side-bearing to the right of where
@@ -438,10 +455,12 @@ which, and the message is the part that has to be right.
 - **`crates/scad-import`**. The `text` dispatch arm; the lowered `Text2D` as a
   `Shape` variant with its `tree.rs` and `dsl.rs` mappings, so `--to ml` can print
   it; the `valign` mapping onto OCCT's four frames and the parameter refusals with
-  their reasons beside the existing ones in `builtins.rs`.
+  their reasons beside the existing ones in `builtins.rs`; and, beside them, BOSL2's
+  `text3d` in `bosl2/shapes3d.rs`, which routes the text arguments back through
+  `prim_text` and lowers to a `LinearExtrude` over the `Text2D`.
 - **Docs**. This spec, ADR-0019 and ADR-0020, the `text` rows in
   `docs/openscad-corpus.md`'s done tables and its "out of reach" paragraph, and the
-  `text3d` line in `docs/bosl2-equivalents.md:88`.
+  `text3d` paragraph in `docs/bosl2-equivalents.md`.
 - **The Shell: no UI, one test.** There is no parameter UI to add text fields to,
   no font picker, and no viewport change. Text is written in the editor like
   everything else, and the only Shell-visible consequence is that a Model
@@ -451,15 +470,28 @@ which, and the message is the part that has to be right.
 
 ## Not in this feature
 
-- **Stroke lettering.** BOSL2's `text3d` and OpenLINEFONT-style single-stroke
-  fonts are a different pipeline. OCCT has none — `IsSingleStrokeFont` only marks
-  families whose name starts with `olf `, and they are still loaded as outlines
-  through FreeType. `text3d` stays refused by name, with its reason corrected to
-  say that stroke lettering is a different op we have not built, rather than "no
-  font bridge".
+- **Stroke lettering.** OpenLINEFONT-style single-stroke fonts are a different
+  pipeline, and OCCT has none — `IsSingleStrokeFont` only marks families whose name
+  starts with `olf `, and they are still loaded as outlines through FreeType.
+  BOSL2's `text3d` is **not** that: `shapes3d.scad:3945` is
+  `linear_extrude(height=h, center=true)` over `_text(...)`, and `_text`
+  (`builtins.scad:15`) is a straight pass-through to OpenSCAD's `text()`, so it
+  draws the same filled glyph outlines `text` does. It therefore **lowers** to a
+  `LinearExtrude` over the `Text2D` — a lowering, not a tree op — and the importer
+  builds it. Only BOSL2's default placement is implemented: `h`/`height`/`thickness`
+  are one value, the text arguments go through `text`'s own rules, and a non-default
+  `anchor`, `spin`, `orient`, `atype` or `center=true` is refused by name, because
+  the attachment machinery that would place it is not implemented. The earlier
+  refusal, which called `text3d` single-stroke lettering, was factually wrong and is
+  gone.
 - **Any font but the bundled one.** No font aliases, no system font lookup, no
   font paths or font bytes in the tree, no font fallback for glyphs the bundled
-  font lacks, no CJK/Arabic shaping.
+  font lacks, no CJK/Arabic shaping. A `font` that names a style and no family —
+  `":style=bold"`, whose family part before the `:` is empty — is the one exception,
+  and it is a **named divergence**: the bundled face is drawn, the requested weight
+  is not applied (the build carries one face in one weight), and the importer says
+  so in a warning rather than swallowing the style. A `font` that names a family
+  other than the bundled one is still refused by name, style or no style.
 - **RTL, vertical text, and shaping**: `direction`, `language` and `script`.
 - **Alignment, letter spacing and line spacing in the DSL.** The tree carries
   them and the Engine emits the horizontal default and leaves the vertical field
@@ -581,6 +613,15 @@ Headless, against the real binaries, using the commands in `AGENTS.md`.
    written as, and `"bottom"` prints, extruded or not; a non-default extrusion keeps
    the plain `(linear_extrude …)` form; and a string with a quote, a backslash or a
    newline is printed as valid OCaml for it.
+7. BOSL2's `text3d` lowers to `LinearExtrude` over the `Text2D` with `center` true
+   and the height from `h`, `height` or `thickness` — one value, and two of them are
+   refused — with the text arguments going through `text`'s own rules; a non-default
+   `anchor`, `spin`, `orient`, `atype` or `center=true` is refused by name; and a
+   `text3d`-derived tree prints the `failwith` naming `"baseline"`, because the DSL
+   has no baseline frame and a `(text3d …)` Model would render somewhere else.
+8. `font = ":style=bold"` is accepted, draws the bundled face, and emits a warning
+   naming the style and saying it was not applied; a family name that is not the
+   bundled one is still refused by name, with or without a style.
 
 **Shell** — `(cd shell && swift test)`:
 

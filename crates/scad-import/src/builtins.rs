@@ -126,7 +126,7 @@ pub(crate) fn call_module(
         "resize" => resize(ev, args, children, pos, env),
         "polyhedron" => crate::polyhedron::polyhedron(args, pos),
 
-        "text" => prim_text(args, pos),
+        "text" => prim_text(ev, args, pos),
 
         "color" => Ok(children_union(ev, children, env)?),
         "render" => Ok(children_union(ev, children, env)?),
@@ -627,7 +627,7 @@ the OpenSCAD importer lowers a single outline, given by `points` in order",
     Ok(Some(Shape::Polygon(out)))
 }
 
-fn prim_text(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
+pub(crate) fn prim_text(ev: &mut Evaluator, args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
     if text_renders_nothing(args) {
         return Ok(None);
     }
@@ -707,7 +707,20 @@ fn prim_text(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
         None | Some(Value::Undef) => BUNDLED_FONT_NAME.to_string(),
         Some(Value::Str(name)) if name.is_empty() => BUNDLED_FONT_NAME.to_string(),
         Some(Value::Str(name)) => {
-            if name.as_ref() != BUNDLED_FONT_NAME {
+            if name.as_ref() == BUNDLED_FONT_NAME {
+                name.to_string()
+            } else if let Some(style) = font_style_only(name) {
+                ev.warn(
+                    pos,
+                    format!(
+                        "text(): the font \"{name}\" names the style \"{style}\" and no family, so \
+                         it draws the bundled face {BUNDLED_FONT_NAME:?}; this build carries that \
+                         one face in one weight, so the style is not applied and the regular weight \
+                         is drawn instead"
+                    ),
+                );
+                BUNDLED_FONT_NAME.to_string()
+            } else {
                 return Err(Diag::eval(
                     pos,
                     format!(
@@ -718,7 +731,6 @@ fn prim_text(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
                     ),
                 ));
             }
-            name.to_string()
         }
         Some(value) => {
             return Err(Diag::eval(
@@ -1244,6 +1256,11 @@ fn text_renders_nothing(args: &EArgs) -> bool {
     }
 }
 
+fn font_style_only(name: &str) -> Option<&str> {
+    let style = name.strip_prefix(':')?;
+    Some(style.strip_prefix("style=").unwrap_or(style))
+}
+
 fn children_union(
     ev: &mut Evaluator,
     children: &[Stmt],
@@ -1325,11 +1342,6 @@ fn fold_numbers(args: &EArgs, min: bool, pos: Pos, name: &str) -> Result<f64, Di
 pub(crate) fn unsupported_module(name: &str, pos: Pos) -> Diag {
     let reason = match name {
         "minkowski" => "`minkowski` is a set operation the Geometry tree does not carry",
-        "text3d" => {
-            "BOSL2's `text3d` draws single-stroke lettering, a line per stem and no glyph \
-             outlines, which is a different op from the filled glyphs the tree's `Text2D` \
-             carries"
-        }
         "surface" | "import" | "import_stl" | "import_dxf" | "import_off" | "import_obj" => {
             "file imports read external data, which cannot be content-addressed (ADR-0005)"
         }

@@ -105,10 +105,13 @@ memory-backed `Font_FTFont` and sets the scale, which is legal without patching 
 pinned OCCT headers and keeps the Kernel free of temp files, filesystem reads and
 system font lookups.
 
-**Stroke lettering is not this.** BOSL2's `text3d` and OpenLINEFONT-style
-single-stroke fonts are a different pipeline — OCCT has none (`IsSingleStrokeFont`
-only marks `olf` families, still loaded as outlines through FreeType) — and remain
-refused by name. Filled outlines are what OpenSCAD's `text` and a label on a part
+**Stroke lettering is not this.** OpenLINEFONT-style single-stroke fonts are a
+different pipeline — OCCT has none (`IsSingleStrokeFont` only marks `olf` families,
+still loaded as outlines through FreeType) — and remain refused by name. (This
+originally named BOSL2's `text3d` alongside them; it is not one. `text3d` extrudes
+OpenSCAD's filled `text` — `shapes3d.scad:3945` — so it is this op, extruded, and
+the importer lowers it to a `LinearExtrude` over the `Text2D`.) Filled outlines are
+what OpenSCAD's `text` and a label on a part
 actually mean, and the first thing a stroke-font implementation should be is a
 second op with its own evidence, not a flag on this one.
 

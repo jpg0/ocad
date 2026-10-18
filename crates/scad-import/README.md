@@ -71,7 +71,8 @@ itself still never reaches the Geometry tree.
 | primitives | `cube`, `sphere`, `cylinder` (incl. `r1`/`r2` cones), `center=`, `r`/`d`/`r1`/`r2`/`d1`/`d2` |
 | 2D | `square` (scalar or `[w, d]`, `center=`), `circle` (`r`/`d`, `$fn` → `segments`), `polygon` (a single `points` outline, in order) |
 | extrusion | `linear_extrude` (`height=`, `center=`, `twist=`, `scale=`, `slices=`) over a 2D child; `rotate_extrude` (`angle=`, `$fn`) |
-| text | `text(...)` as a `Text2D` in the one bundled font: `size=`, `font=` (the bundled name, or absent), `halign=` sets the tree's alignment, and `valign=` sets the tree's vertical alignment, one OCCT `Graphic3d_VerticalTextAlignment` frame per name (`"bottom"`, `"center"`, `"top"`, `"baseline"`; `docs/specs/text.md` has the mapping and where it diverges from OpenSCAD); `spacing` (unless 1), `direction`, `language`, `script`, an argument outside the signature, and any other font name are refused by name |
+| text | `text(...)` as a `Text2D` in the one bundled font: `size=`, `font=` (the bundled name, or absent), `halign=` sets the tree's alignment, and `valign=` sets the tree's vertical alignment, one OCCT `Graphic3d_VerticalTextAlignment` frame per name (`"bottom"`, `"center"`, `"top"`, `"baseline"`; `docs/specs/text.md` has the mapping and where it diverges from OpenSCAD); a `font` that names a style and no family (`":style=bold"`) draws the bundled face and **warns** that the requested weight is not applied; `spacing` (unless 1), `direction`, `language`, `script`, an argument outside the signature, and any `font` that names another family are refused by name |
+| text3d | BOSL2's `text3d(...)` **lowers** to `linear_extrude(height=h, center=true)` over the `text` above — a lowering, not a tree op, because BOSL2's `text3d` is `linear_extrude` over a straight pass-through to OpenSCAD's filled-glyph `text()`, not single-stroke lettering. `h=`/`height=`/`thickness=` are one value; `spacing`, `direction`, `language`, `script`, `size`, `font` go through `text`'s own rules; a non-default `anchor`, `spin`, `orient`, `atype` or `center=true` is refused by name (BOSL2's attachment machinery is not implemented) |
 | resolution | `projection(cut=true)` (a cross-section); `resize` (`newsize`, `auto=`) |
 | set ops | `hull` (2D and 3D convex hull); `offset` — the round join for the positional form and `r=`, the sharp (mitered) join for `delta=` |
 | transforms | `translate`, `rotate` (Euler and axis-angle), `scale`, `mirror`, `multmatrix` (any affine matrix, shear included) |
@@ -91,6 +92,9 @@ is the bug ADR-0005's fidelity reporting exists to catch. The one conversion tha
 turns out not to fit is a `text` whose `halign` is `center` or `right`: the
 Modelling DSL lays text out one way and exposes no alignment, so `--to ml` prints
 a `failwith` naming the alignment rather than a Model that would render elsewhere.
+The same goes for a `text3d`, whose `atype="baseline"` default is a vertical frame
+the DSL does not reach: the `failwith` names `"baseline"`, so the tree is what
+renders.
 
 ## BOSL2
 
@@ -100,7 +104,7 @@ uses is provided natively: the directional and single-axis transforms
 (`up`/`down`/`left`/`right`/`fwd`/`back`, `xrot`/`yrot`/`zrot`, `rot`,
 `zmove`, `zscale`, `skew`), `rect`/`ring`/`ellipse`/`round_corners`,
 `cuboid`/`cyl`/`tube`/`wedge`/`pie_slice` (with `anchor`/`spin`/`orient` and
-`rounding`/`chamfer`), `top_half`/`bottom_half`/`grid_copies`/`yflip_copy`,
+`rounding`/`chamfer`), `text3d`, `top_half`/`bottom_half`/`grid_copies`/`yflip_copy`,
 `stroke` (2D paths and regions, constant width, round/square joints, butt/round/square/
 chisel caps), `diff` and the tag modules (`tag`, `tag_this`, `default_tag`, `force_tag`, `hide`,
 `show_only`, `show_all`, `show_int`), `edge_mask` with `rounding_edge_mask` and

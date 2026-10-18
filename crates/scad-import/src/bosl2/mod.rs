@@ -45,6 +45,7 @@ pub(crate) fn is_bosl2(name: &str) -> bool {
             | "tube"
             | "wedge"
             | "pie_slice"
+            | "text3d"
             | "attach"
             | "align"
             | "position"
@@ -90,7 +91,7 @@ pub(crate) fn call_module(
         "rect" | "ring" | "ellipse" | "arc" | "round_corners" | "os_circle" => {
             shapes2d::call(ev, name, args, children, pos, env)
         }
-        "cuboid" | "cyl" | "tube" | "wedge" | "pie_slice" => {
+        "cuboid" | "cyl" | "tube" | "wedge" | "pie_slice" | "text3d" => {
             shapes3d::call(ev, name, args, children, pos, env)
         }
         "attach" | "align" | "position" | "attachable" => {

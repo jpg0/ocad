@@ -341,17 +341,168 @@ fn a_string_is_printed_as_ocaml_escaping_it() {
     );
 }
 
+fn warnings(src: &str) -> Vec<scad_import::Warning> {
+    import(src, ".")
+        .unwrap_or_else(|e| panic!("import {src:?} failed: {e}"))
+        .warnings
+}
+
 #[test]
-fn bosl2s_stroke_lettering_is_refused_for_its_own_reason() {
-    let d = diag("include <BOSL2/std.scad>\ntext3d(\"x\");");
-    assert_eq!(d.phase, Phase::Eval);
-    assert!(d.message.contains("text3d"), "{}", d.message);
-    assert!(d.message.contains("single-stroke"), "{}", d.message);
-    assert!(
-        !d.message.contains("font bridge") && !d.message.contains("has no Geometry-tree"),
-        "the refusal still blames a missing font bridge: {}",
-        d.message
-    );
+fn bosl2s_text3d_lowers_to_a_centred_extrusion_over_the_text() {
+    for src in [
+        "include <BOSL2/std.scad>\ntext3d(\"hi\", h=10, size=8);",
+        "include <BOSL2/std.scad>\ntext3d(\"hi\", height=10, size=8);",
+        "include <BOSL2/std.scad>\ntext3d(\"hi\", thickness=10, size=8);",
+        "include <BOSL2/std.scad>\ntext3d(\"hi\", 10, 8);",
+    ] {
+        match root_op(src) {
+            Op::LinearExtrude {
+                child,
+                height,
+                center,
+                twist,
+                scale,
+                slices,
+            } => {
+                assert_eq!(height, 10.0, "{src}");
+                assert!(center, "{src}: BOSL2 extrudes the text centred");
+                assert_eq!(twist, 0.0, "{src}");
+                assert_eq!(scale, [1.0, 1.0], "{src}");
+                assert_eq!(slices, 0, "{src}");
+                let t = tree::to_tree(&shape(src));
+                match t.nodes.get(&child) {
+                    Some(Op::Text2D {
+                        text,
+                        font,
+                        height,
+                        alignment,
+                        vertical_alignment,
+                        ..
+                    }) => {
+                        assert_eq!(text, "hi", "{src}");
+                        assert_eq!(font, "Noto Sans", "{src}");
+                        assert_eq!(*height, 8.0, "{src}");
+                        assert_eq!(*alignment, TextAlignment::Left, "{src}");
+                        assert_eq!(
+                            *vertical_alignment,
+                            VerticalAlignment::TopFirstLine,
+                            "{src}"
+                        );
+                    }
+                    other => panic!("{src}: expected a Text2D child, got {other:?}"),
+                }
+            }
+            other => panic!("{src}: expected a LinearExtrude, got {other:?}"),
+        }
+    }
+    for src in [
+        "include <BOSL2/std.scad>\ntext3d(\"hi\");",
+        "include <BOSL2/std.scad>\ntext3d(\"hi\", h=1);",
+        "include <BOSL2/std.scad>\ntext3d(\"hi\", h=1, anchor=LEFT, atype=\"baseline\", spin=0, orient=UP);",
+    ] {
+        match root_op(src) {
+            Op::LinearExtrude { height, .. } => assert_eq!(height, 1.0, "{src}"),
+            other => panic!("{src}: expected a LinearExtrude, got {other:?}"),
+        }
+    }
+    let d = diag("include <BOSL2/std.scad>\ntext3d(\"hi\", h=10, height=10);");
+    assert!(d.message.contains("`height`"), "{}", d.message);
+    let d = diag("include <BOSL2/std.scad>\ntext3d(\"hi\", h=0);");
+    assert!(d.message.contains("positive"), "{}", d.message);
+}
+
+#[test]
+fn a_text3d_placement_the_importer_cannot_do_is_refused_by_name() {
+    for (src, named) in [
+        (
+            "include <BOSL2/std.scad>\ntext3d(\"hi\", h=1, anchor=RIGHT);",
+            "`anchor`",
+        ),
+        (
+            "include <BOSL2/std.scad>\ntext3d(\"hi\", h=1, anchor=TOP);",
+            "`anchor`",
+        ),
+        (
+            "include <BOSL2/std.scad>\ntext3d(\"hi\", h=1, spin=30);",
+            "`spin`",
+        ),
+        (
+            "include <BOSL2/std.scad>\ntext3d(\"hi\", h=1, orient=[0, 1, 0]);",
+            "`orient`",
+        ),
+        (
+            "include <BOSL2/std.scad>\ntext3d(\"hi\", h=1, atype=\"ycenter\");",
+            "`atype`",
+        ),
+        (
+            "include <BOSL2/std.scad>\ntext3d(\"hi\", h=1, center=true);",
+            "`center`",
+        ),
+    ] {
+        let d = diag(src);
+        assert_eq!(d.phase, Phase::Eval, "{src}");
+        assert!(d.message.contains("text3d()"), "{src}: {}", d.message);
+        assert!(d.message.contains(named), "{src}: {}", d.message);
+    }
+    let d = diag("include <BOSL2/std.scad>\ntext3d(\"hi\", h=1) cube(1);");
+    assert!(d.message.contains("children"), "{}", d.message);
+    let d = diag("include <BOSL2/std.scad>\ntext3d(\"hi\", h=1, rotate=30);");
+    assert!(d.message.contains("`rotate`"), "{}", d.message);
+}
+
+#[test]
+fn a_text3d_the_dsl_cannot_express_is_refused_by_name() {
+    let src = "include <BOSL2/std.scad>\ntext3d(\"hi\", h=10, size=8);";
+    let printed = printed(src);
+    assert!(printed.contains("failwith"), "{printed}");
+    assert!(printed.contains("baseline"), "{printed}");
+    assert!(!printed.contains("(text3d "), "{printed}");
+}
+
+#[test]
+fn a_style_only_font_draws_the_bundled_face_and_says_so() {
+    let src = "text(\"hi\", font=\":style=bold\");";
+    match root_op(src) {
+        Op::Text2D { font, .. } => assert_eq!(font, "Noto Sans", "{src}"),
+        other => panic!("{src}: expected a Text2D, got {other:?}"),
+    }
+    let emitted = warnings(src);
+    assert_eq!(emitted.len(), 1, "{emitted:?}");
+    let warning = &emitted[0];
+    assert_eq!(warning.pos.line, 1, "{warning}");
+    for part in [":style=bold", "bold", "not applied", "weight", "Noto Sans"] {
+        assert!(
+            warning.message.contains(part),
+            "the warning does not mention {part:?}: {}",
+            warning.message
+        );
+    }
+    let src = "include <BOSL2/std.scad>\ntext3d(\"hi\", h=1, font=\":style=bold\");";
+    match root_op(src) {
+        Op::LinearExtrude { .. } => {}
+        other => panic!("{src}: expected a LinearExtrude, got {other:?}"),
+    }
+    assert_eq!(warnings(src).len(), 1, "{:?}", warnings(src));
+    assert_eq!(warnings("text(\"hi\", font=\":bold\");").len(), 1);
+    assert!(warnings("text(\"hi\");").is_empty());
+    assert!(warnings("text(\"hi\", font=\"\");").is_empty());
+    assert!(warnings("text(\"hi\", font=\"Noto Sans\");").is_empty());
+}
+
+#[test]
+fn a_font_that_names_a_family_is_still_refused_whatever_style_it_asks_for() {
+    for (src, named) in [
+        ("text(\"hi\", font=\"Liberation Sans\");", "Liberation Sans"),
+        (
+            "text(\"hi\", font=\"Liberation Sans:style=bold\");",
+            "Liberation Sans:style=bold",
+        ),
+    ] {
+        let d = diag(src);
+        assert_eq!(d.phase, Phase::Eval, "{src}");
+        assert!(d.message.contains(named), "{src}: {}", d.message);
+        assert!(d.message.contains("Noto Sans"), "{src}: {}", d.message);
+    }
 }
 
 #[test]

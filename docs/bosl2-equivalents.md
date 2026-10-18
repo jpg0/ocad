@@ -85,11 +85,20 @@ follow-on.
 
 The rest of the VNF algebra (mesh algebra; only the subset below exists), `metaballs`/`mb_sphere` (implicit
 surfaces), `thread_helix` and the rest of `threading.scad` beyond the threaded
-rods (helical thread sweeps), `text3d` (stroke lettering: a different, unbuilt op —
-filled glyph outlines exist as `text`/`text3d` in the Modelling DSL, single-stroke
-fonts do not), `beziers`/`nurbs`
+rods (helical thread sweeps), OpenLINEFONT-style single-stroke lettering (OCCT has
+none, and `IsSingleStrokeFont` still loads those families as outlines),
+`beziers`/`nurbs`
 constructions, and `isosurface`. These should refuse loudly by name, never be
 approximated.
+
+`text3d` is **not** on that list, though this document used to put it there on the
+claim that it draws single-stroke lettering. It does not: BOSL2's `text3d` is
+`linear_extrude(height=h, center=true)` over `_text(...)`
+(`shapes3d.scad:3945`), and `_text` (`builtins.scad:15`) is a straight pass-through
+to OpenSCAD's `text()`, so it draws the same filled glyph outlines `text` does and
+**lowers** to `linear_extrude` over a `Text2D` — no new op. The importer builds it,
+with BOSL2's default placement only (a non-default `anchor`/`spin`/`orient`/`atype`
+or `center=true` is refused by name).
 
 ## Plan
 

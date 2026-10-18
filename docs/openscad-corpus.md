@@ -4,17 +4,16 @@ Status: analysis of 91 `.scad` files (66 excluding `backups/` and `_unsaved-back
 Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_button.v1.scad`,
 are excluded from the corpus at the owner's request, which leaves **64 Models**.
 
-Current: **56 of 64 import, 53 render**, measured by importing and then rendering
+Current: **57 of 64 import, 54 render**, measured by importing and then rendering
 every Model through the OCCT backend, which is the default in an OCCT-bearing
 build, so no flag is needed there; a vcad-only build needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. One Model sets the
 budget for a pass: `bulkhead-connector/bulkhead-connector-v2.scad` renders in about
 3m45s, so a pass that allows each Model less than that reports 51 rather than 52,
-and the shortfall reads as a failure. Four import and do not render:
+and the shortfall reads as a failure. Three import and do not render:
 `experiments/fillets2d.scad` and `fillets3d.scad` (both in the Kernel's 2D
-`offset()`, below), `magnifica/v2_render_check.scad`, whose gap is in the
-**importer, not the Kernel**, and `bottle-base/bottle_base.scad`, which is in the
-Kernel's refusal of an empty boolean (below). The Model stubs `cuboid` before including the real
+`offset()`, below) and `magnifica/v2_render_check.scad`, whose gap is in the
+**importer, not the Kernel**. The Model stubs `cuboid` before including the real
 one: line 14 is `module cuboid(s) { cube(s, center=true); }`, then line 22
 includes the real Model, whose own `include <BOSL2/std.scad>` defines BOSL2's
 anchored `cuboid`. OpenSCAD's include is an ordinary definition, so the later one
@@ -67,16 +66,34 @@ four `text` callers actually need:
   outright and the round one simply fails; `fillets3d` meets the same guard first,
   and behind it the three `projection()` nodes it builds with `cut = false` still
   need hidden-line removal;
-- `frank-green-strap/frank green strap.scad` calls BOSL2's `text3d()`, which is
-  single-stroke lettering: a different, unbuilt op, refused by name for that reason
-  rather than for a missing font bridge.
+- `frank-green-strap/frank green strap.scad` calls BOSL2's `text3d()`, which this
+  note called single-stroke lettering and refused for that reason. It is not:
+  `text3d` is `linear_extrude(height=h, center=true)` over `_text(...)`
+  (`shapes3d.scad:3945`), and `_text` (`builtins.scad:15`) is a straight pass-through
+  to OpenSCAD's `text()`, so it draws the same filled glyph outlines `text` does and
+  lowers to `LinearExtrude` over the `Text2D`. The importer builds it, so the Model
+  imports and renders (below).
 
-The nine Models that do not import, by kind: **6** produce no geometry at all, and
-**1** each needs BOSL2's stroke `text3d()`, `stroke()`, or `minkowski()`. The four
-that import and do not render: the two fillet Models above,
+The seven Models that do not import, by kind: **6** produce no geometry at all, and
+**1** needs BOSL2's `minkowski()`. The three
+that import and do not render: the two fillet Models above and
 `magnifica/v2_render_check.scad`, which fails in the module-precedence gap described
-at the top, and `bottle-base/bottle_base.scad`, whose label is shorter than the
-bend it is cut into.
+at the top.
+
+**The `text3d` pass moved one Model, and it was the last one text was blamed for.**
+`text3d` used to be refused by name on a claim that turned out to be false — that it
+draws single-stroke lettering — so `frank-green-strap/frank green strap.scad` was
+counted as a text gap. Lowering it to `linear_extrude` over the `Text2D` is what the
+Model needed: re-measured with `tools/measure-corpus.py`, the corpus goes from
+**56 and 53 to 57 and 54**, and the Model renders at **24,204 triangles, analytic**,
+with no degradations. Its `font=":style=bold"` is the other half of the pass: the
+importer draws the bundled face and **warns** that the style was not applied, rather
+than refusing the whole Model for a weight the build does not carry. Nothing else
+moved. A like-for-like volume against OpenSCAD is **not** verified for this Model,
+and cannot be on this machine: it has no plain Noto Sans, so OpenSCAD substitutes a
+different face — it returns byte-identical geometry for `font="Noto Sans"` and
+`font="Liberation Sans"`, so its face resolution cannot be trusted here — and the
+comparison would be between different typefaces.
 
 **A defect the text work left behind, and what it cost.** `is_2d` classifies a
 Model's shape for the ops that need a 2D child — `offset()` and `rotate_extrude()`
