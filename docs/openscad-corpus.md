@@ -4,7 +4,7 @@ Status: analysis of 91 `.scad` files (66 excluding `backups/` and `_unsaved-back
 Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_button.v1.scad`,
 are excluded from the corpus at the owner's request, which leaves **64 Models**.
 
-Current: **56 of 64 import, 52 render**, measured by importing and then rendering
+Current: **56 of 64 import, 53 render**, measured by importing and then rendering
 every Model through the OCCT backend, which is the default in an OCCT-bearing
 build, so no flag is needed there; a vcad-only build needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. One Model sets the
@@ -45,20 +45,19 @@ four `text` callers actually need:
   label is a variable whose only assignment is commented out, so the text renders
   as nothing — it imports and renders both before and after, and never needed the
   op;
-- `bottle-base/bottle_base.scad` wants `valign="bottom"`, and it now gets it: the
+- `bottle-base/bottle_base.scad` wants `valign="bottom"`, and it gets it: the
   importer emits `"vertical_alignment": "bottom"` and the Kernel shifts the label
-  to the frame that name means. It still does not render, and **not for a reason a
-  vertical frame can reach**. Its label is 97.155 mm long, the bend it is cut into
-  is 150 mm long, and the slices past y = 103.125 have no label ink left under
-  *any* of the four frames — a vertical shift moves a label's height, never its
-  length. The Kernel refuses a boolean whose result has no faces, so the render
-  stops at `OCCT intersection of nodes 4 and 103 produced an empty shape with no
-  faces`. Relaxing that refusal for intersections alone renders the Model (2864
-  triangles, identically for `"bottom"` and `"baseline"`); tolerating an empty
-  boolean is a policy decision of its own and was not taken here. The old note that
-  neutralising the `valign` by hand left "the intersection that held the label with
-  nothing left in it" was this same slice, and vertical alignment was never its
-  cause: the measurement is in `docs/specs/text.md` (M6);
+  to the frame that name means. It renders now (2864 triangles for `"bottom"` and
+  `"baseline"`, 1748 for `"center"`; `"top"` still stops at an empty union), but a
+  vertical frame was never what was missing. Its label is 97.155 mm long, the bend
+  it is cut into is 150 mm long, and the slices past y = 103.125 have no label ink
+  left under *any* of the four frames — a vertical shift moves a label's height,
+  never its length. What stopped it was the Kernel refusing a boolean whose result
+  has no faces, and that is a **degradation for intersections now** rather than an
+  error (`occt-backend-plan.md`), so the Model renders carrying eight of them. The
+  old note that neutralising the `valign` by hand left "the intersection that held
+  the label with nothing left in it" was this same slice, and vertical alignment
+  was never its cause: the measurement is in `docs/specs/text.md` (M6);
 - `experiments/fillets2d.scad` and `fillets3d.scad` do **not** need a 3D offset,
   which this note said when it was first written and the measurement contradicted:
   both offset 2D children. They import now that `Text2D` and `projection()` are

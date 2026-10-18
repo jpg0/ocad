@@ -754,9 +754,10 @@ no vertical shift changes a string's length. The Kernel refuses any boolean resu
 with no faces, so the render stops there (`OCCT intersection of nodes 4 and 103
 produced an empty shape with no faces`). Relaxing that refusal for intersections
 alone makes the Model render (2864 triangles, identically for `"bottom"` and
-`"baseline"`), which is how the diagnosis was checked rather than assumed; the
-refusal itself was left alone, because tolerating an empty boolean is a Kernel
-policy decision of its own and not this feature's.
+`"baseline"`), which is how the diagnosis was checked rather than assumed; a later
+change took exactly that step, so the Model renders and carries the empty
+intersections as degradations (`occt-backend-plan.md`), while an empty difference
+or union is still an error. The vertical frame was never what was missing here.
 
 ### M5 — The record
 

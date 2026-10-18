@@ -93,10 +93,16 @@ protocol.
 
 ## Boolean robustness
 
-A boolean is now checked for an empty result: `boolean()` counts faces with a
-`TopExp_Explorer` over `TopAbs_FACE` and bails naming the operation and both
-nodes, so an empty cut can no longer come back as a mesh and be reported as
-`fidelity: analytic`.
+A boolean is checked for an empty result: `boolean()` counts faces with a
+`TopExp_Explorer` over `TopAbs_FACE`, so an empty cut cannot come back as a mesh
+and be reported as `fidelity: analytic`. An empty **difference** or **union** is
+still refused by name, because both are the shape of a mistake — the thin-wall cut
+below and the `iphone-wall-cradle` unions were both real bugs. An empty
+**intersection** is a *degradation* instead: clipping a child that does not reach
+is ordinary geometry (`cylindric_bend` slices its child into cubes, and every slice
+past the child's end intersects nothing), so the Model renders and says what
+happened, and `isDegraded` turns the Shell's status line. It also gives the OCCT
+backend its first `degradations`, which item 1 of the known gaps wanted.
 
 ### The thin-wall cut, and the face soup behind it
 
@@ -197,11 +203,12 @@ so an OCCT refusal is an error rather than a hard abort.
 
 ## Known gaps (deliberate, for the next pass)
 
-1. **No validity reporting beyond emptiness.** `degradations` / `why_not_brep` are
-   still always empty, and an empty boolean result is now an error rather than a
-   degradation. A boolean can also return a *non-empty but invalid* shape with
-   `IsDone() == true`; `BRepCheck_Analyzer` is not run, and mapping its failures to
-   `Degradation` is the next step.
+1. **No validity reporting beyond emptiness.** `degradations` now carries empty
+   intersections and nothing else, and `why_not_brep` is still always empty. A
+   boolean can also return a *non-empty but invalid* shape with `IsDone() == true`;
+   `BRepCheck_Analyzer` is not run, and mapping its failures to `Degradation` is
+   the next step. An empty difference or union stays an error rather than joining
+   the degradations, which is deliberate and argued under Boolean robustness.
 2. **Boolean failure is coarse.** We `bail!` on `IsDone() == false`; OCCT's
    `Message_Report` / `BOPAlgo_Alert` detail is dropped.
 3. **The weld tolerance is a fixed 1e-6 mm.** Fine for mm-scale parts; a

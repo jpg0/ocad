@@ -3,7 +3,7 @@ use opencascade_sys as ffi;
 use std::collections::HashMap;
 
 use crate::geometry::{Mesh, NodeId, Op, Tessellation, Tree};
-use crate::kernel::{Evaluation, Fidelity, Kernel};
+use crate::kernel::{Degradation, Evaluation, Fidelity, Kernel};
 
 mod affine;
 mod edge_blend;
@@ -23,18 +23,24 @@ mod text_bridge_tests;
 
 pub(crate) type Shape = cxx::UniquePtr<ffi::topo_ds::TopoDS_Shape>;
 
+#[derive(Default)]
+struct Eval {
+    memo: HashMap<NodeId, Shape>,
+    degradations: Vec<Degradation>,
+}
+
 pub struct Occt;
 
 impl Kernel for Occt {
     fn realize(&self, tree: &Tree, tessellation: Tessellation) -> Result<Evaluation> {
-        let mut memo: HashMap<NodeId, Shape> = HashMap::new();
-        let shape = eval(tree, tree.root, &mut memo)?;
+        let mut state = Eval::default();
+        let shape = eval(tree, tree.root, &mut state)?;
         let mesh = mesh_shape(&shape, tessellation.deg)?;
         Ok(Evaluation {
             mesh,
             fidelity: Fidelity::Analytic,
             why_not_brep: None,
-            degradations: Vec::new(),
+            degradations: state.degradations,
         })
     }
 }
@@ -43,8 +49,8 @@ pub(crate) fn clone_shape(shape: &ffi::topo_ds::TopoDS_Shape) -> Shape {
     ffi::topo_ds::TopoDS_Shape_to_owned(shape)
 }
 
-fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Shape> {
-    if let Some(shape) = memo.get(&id) {
+fn eval(tree: &Tree, id: NodeId, state: &mut Eval) -> Result<Shape> {
+    if let Some(shape) = state.memo.get(&id) {
         return Ok(clone_shape(shape));
     }
     let op = tree
@@ -67,19 +73,21 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             minor_radius,
             ..
         } => torus(*major_radius, *minor_radius),
-        Op::Union { left, right } => boolean(tree, *left, *right, Bool::Union, memo)?,
-        Op::Difference { left, right } => boolean(tree, *left, *right, Bool::Difference, memo)?,
-        Op::Intersection { left, right } => boolean(tree, *left, *right, Bool::Intersection, memo)?,
+        Op::Union { left, right } => boolean(tree, *left, *right, Bool::Union, state)?,
+        Op::Difference { left, right } => boolean(tree, *left, *right, Bool::Difference, state)?,
+        Op::Intersection { left, right } => {
+            boolean(tree, *left, *right, Bool::Intersection, state)?
+        }
         Op::Translate { child, offset } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             translated(&inner, *offset)
         }
         Op::Rotate { child, angles } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             rotated(&inner, *angles)
         }
         Op::Scale { child, factor } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             scaled(&inner, *factor)
         }
         Op::Mirror {
@@ -87,7 +95,7 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             plane_origin,
             plane_normal,
         } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             mirrored(&inner, *plane_origin, *plane_normal)?
         }
         Op::Square { size, center } => sketch::square(*size, *center)?,
@@ -128,7 +136,7 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             scale,
             slices,
         } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             extrude::linear_extrude(&inner, *height, *center, *twist, *scale, *slices)?
         }
         Op::RotateExtrude {
@@ -136,7 +144,7 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             angle,
             segments,
         } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             revolve::rotate_extrude(&inner, *angle, *segments)?
         }
         Op::Offset {
@@ -145,19 +153,19 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             segments,
             join,
         } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             offset::offset_2d(&inner, *delta, *segments, *join)?
         }
         Op::Resize { child, size, auto } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             resize::resize(&inner, *size, *auto)?
         }
         Op::Projection { child, cut } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             projection::projection(&inner, *cut)?
         }
         Op::Hull { child } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             hull::hull(&inner)?
         }
         Op::EdgeBlend {
@@ -165,11 +173,11 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             treatments,
             trimcorners,
         } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             edge_blend::edge_blend(&inner, treatments, *trimcorners)?
         }
         Op::Affine { child, matrix } => {
-            let inner = eval(tree, *child, memo)?;
+            let inner = eval(tree, *child, state)?;
             affine::affine(&inner, *matrix)?
         }
         Op::Sweep {
@@ -186,7 +194,7 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
         } => loft::loft(profile, layers, *join, *caps)?,
         Op::Polyhedron { points, faces } => polyhedron::polyhedron(points, faces)?,
     };
-    memo.insert(id, clone_shape(&shape));
+    state.memo.insert(id, clone_shape(&shape));
     Ok(shape)
 }
 
@@ -207,15 +215,9 @@ impl Bool {
     }
 }
 
-fn boolean(
-    tree: &Tree,
-    left: NodeId,
-    right: NodeId,
-    op: Bool,
-    memo: &mut HashMap<NodeId, Shape>,
-) -> Result<Shape> {
-    let a = eval(tree, left, memo)?;
-    let b = eval(tree, right, memo)?;
+fn boolean(tree: &Tree, left: NodeId, right: NodeId, op: Bool, state: &mut Eval) -> Result<Shape> {
+    let a = eval(tree, left, state)?;
+    let b = eval(tree, right, state)?;
     let name = op.name();
     let shape = match op {
         Bool::Union => {
@@ -241,7 +243,19 @@ fn boolean(
         }
     };
     if face_count(&shape) == 0 {
-        bail!("OCCT {name} of nodes {left} and {right} produced an empty shape with no faces");
+        if !matches!(op, Bool::Intersection) {
+            bail!("OCCT {name} of nodes {left} and {right} produced an empty shape with no faces");
+        }
+        state.degradations.push(Degradation {
+            op: name.to_string(),
+            node: Some(format!("{left}/{right}")),
+            kind: "empty-boolean".to_string(),
+            wrong_geometry: false,
+            message: format!(
+                "OCCT {name} of nodes {left} and {right} produced an empty shape with no faces: \
+                 the operands do not overlap there, so it contributes nothing to the Model"
+            ),
+        });
     }
     refuse_a_lost_union(op, &a, &b, &shape, name, left, right)?;
     refuse_a_fused_union_that_dropped_an_operand(op, &a, &b, &shape, name, left, right)?;
@@ -697,8 +711,8 @@ mod coincident_face_tests {
     }
 
     fn realize(tree: &Tree, deg: f64) -> (f64, f64) {
-        let mut memo: HashMap<NodeId, Shape> = HashMap::new();
-        let shape = eval(tree, tree.root, &mut memo).expect("evaluate");
+        let mut state = Eval::default();
+        let shape = eval(tree, tree.root, &mut state).expect("evaluate");
         let mesh = mesh_shape(&shape, deg).expect("mesh");
         (enclosed_volume(&shape), mesh_volume(&mesh))
     }
@@ -755,8 +769,8 @@ mod coincident_face_tests {
     #[test]
     fn a_fuse_at_a_coincident_face_adds_no_material() {
         let tree = stacked_tubes();
-        let mut memo: HashMap<NodeId, Shape> = HashMap::new();
-        let tube = eval(&tree, 5, &mut memo).expect("the tube");
+        let mut state = Eval::default();
+        let tube = eval(&tree, 5, &mut state).expect("the tube");
         let (fused, _) = realize(&tree, 1.0);
         let parts = 2.0 * enclosed_volume(&tube);
 

@@ -248,6 +248,128 @@ fn a_boolean_that_leaves_nothing_is_refused_loudly() {
 }
 
 #[test]
+fn an_empty_intersection_is_reported_and_the_rest_of_the_model_renders() {
+    let tree = Tree {
+        nodes: BTreeMap::from([
+            (
+                1,
+                Op::Cube {
+                    size: [10.0, 10.0, 10.0],
+                },
+            ),
+            (
+                2,
+                Op::Translate {
+                    child: 1,
+                    offset: [100.0, 0.0, 0.0],
+                },
+            ),
+            (3, Op::Intersection { left: 1, right: 2 }),
+            (4, Op::Union { left: 1, right: 3 }),
+        ]),
+        root: 4,
+    };
+    let evaluation = realize(&tree);
+
+    assert!(
+        !evaluation.mesh.triangles.is_empty(),
+        "the operand the intersection does not touch has to render"
+    );
+    assert_eq!(
+        evaluation.degradations.len(),
+        1,
+        "the empty intersection has to be reported once: {:?}",
+        evaluation.degradations
+    );
+    let degradation = &evaluation.degradations[0];
+    assert_eq!(degradation.kind, "empty-boolean");
+    assert_eq!(degradation.op, "intersection");
+    assert_eq!(degradation.node.as_deref(), Some("1/2"));
+    assert!(
+        !degradation.wrong_geometry,
+        "an intersection that clips nothing is not wrong geometry"
+    );
+    assert!(
+        degradation.message.contains("no faces"),
+        "the report does not say what happened: {}",
+        degradation.message
+    );
+}
+
+#[test]
+fn an_empty_intersection_at_the_root_is_an_evaluation_rather_than_a_refusal() {
+    let tree = Tree {
+        nodes: BTreeMap::from([
+            (
+                1,
+                Op::Cube {
+                    size: [10.0, 10.0, 10.0],
+                },
+            ),
+            (
+                2,
+                Op::Translate {
+                    child: 1,
+                    offset: [100.0, 0.0, 0.0],
+                },
+            ),
+            (3, Op::Intersection { left: 1, right: 2 }),
+        ]),
+        root: 3,
+    };
+    let evaluation = realize(&tree);
+
+    assert!(
+        evaluation.mesh.triangles.is_empty(),
+        "nothing overlaps, so there is nothing to mesh"
+    );
+    assert_eq!(
+        evaluation.degradations.len(),
+        1,
+        "the empty result still has to be reported: {:?}",
+        evaluation.degradations
+    );
+}
+
+#[test]
+fn an_empty_union_is_still_refused_loudly() {
+    let mut nodes = BTreeMap::from([
+        (
+            1,
+            Op::Cube {
+                size: [10.0, 10.0, 10.0],
+            },
+        ),
+        (
+            2,
+            Op::Translate {
+                child: 1,
+                offset: [100.0, 0.0, 0.0],
+            },
+        ),
+        (3, Op::Intersection { left: 1, right: 2 }),
+    ]);
+    nodes.insert(4, Op::Union { left: 3, right: 3 });
+    let result = kernel_host::realize_with(
+        Backend::Occt,
+        &Tree { nodes, root: 4 },
+        Tessellation { deg: 5.0 },
+    );
+
+    let message = result
+        .expect_err("an empty union must not come back as an analytic evaluation")
+        .to_string();
+    assert!(
+        message.contains("union"),
+        "the refusal does not name the operation: {message}"
+    );
+    assert!(
+        message.contains("no faces"),
+        "the refusal does not say the result is empty: {message}"
+    );
+}
+
+#[test]
 fn the_clamshell_cut_removes_the_part_of_the_inner_hull_it_contains() {
     let mut nodes = clamshell_nodes();
     nodes.insert(100, Op::Difference { left: 5, right: 13 });
