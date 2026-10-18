@@ -108,6 +108,15 @@ the real warm Engine pool and the real Kernel.
   lifetime, so an edit costs ~3 ms, not a process spawn.
 - **Fidelity is shown, not hidden.** A Model that looks right but degraded to
   triangle soup turns the status bar orange and names the degradation (ADR-0005).
+- **A render in flight says so.** A debounced edit leaves the status bar on the
+  *previous* render's line, so once work is actually running the line becomes
+  `rendering… the viewport still shows the previous mesh` — the viewport is
+  stale, and the line says which way — and is put back when the render settles:
+  a new line on success, the error on failure, and the old line when the result
+  was superseded or its tab is gone. It appears `RenderIndicator.showDelay`
+  (0.15 s) after the render is dispatched, so a ~3 ms preview never flashes one.
+  The 0.35 s debounce before that is not announced: nothing is rendering while
+  the Shell waits for you to stop typing.
 - **The Kernel is selectable.** The status bar names the engine that produced the
   Mesh; **View ▸ Kernel** switches between the backends compiled into
   `kernel-host` and re-renders, and the choice is remembered across launches. A

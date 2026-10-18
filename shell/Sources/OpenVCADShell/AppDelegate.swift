@@ -112,6 +112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var pipeline: Pipeline?
     private var debounce: Timer?
     private let renderQueue = DispatchQueue(label: "openvcad.render")
+    private var indicator = RenderIndicator()
+    private var indicatorTimer: Timer?
+    private var indicatorText: String?
+    private var statusBehindIndicator: (text: String, color: NSColor) = ("", .secondaryLabelColor)
 
     private static let openContentTypes: [UTType] = {
         var types: [UTType] = []
@@ -493,6 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         status = NSTextField(labelWithString: "booting…")
         status.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         status.textColor = .secondaryLabelColor
+        status.setAccessibilityLabel("Render status")
         status.translatesAutoresizingMaskIntoConstraints = false
 
         let root = NSView()
@@ -597,11 +602,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
 
+    private func beginIndicator() -> Int {
+        let token = indicator.begin()
+        indicatorTimer?.invalidate()
+        let timer = Timer(timeInterval: RenderIndicator.showDelay, repeats: false) { [weak self] _ in
+            self?.revealIndicator(token)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        indicatorTimer = timer
+        return token
+    }
+
+    private func revealIndicator(_ token: Int) {
+        guard indicator.isCurrent(token) else { return }
+        indicatorTimer = nil
+        statusBehindIndicator = (status.stringValue, status.textColor ?? .secondaryLabelColor)
+        let text = RenderIndicator.text(hasMesh: lastMesh != nil)
+        indicatorText = text
+        status.stringValue = text
+        status.textColor = .secondaryLabelColor
+    }
+
+    private func endIndicator(_ token: Int) {
+        guard indicator.finish(token) else { return }
+        indicatorTimer?.invalidate()
+        indicatorTimer = nil
+        restoreStatusBehindIndicator()
+    }
+
+    private func cancelIndicator() {
+        indicator.cancel()
+        indicatorTimer?.invalidate()
+        indicatorTimer = nil
+        restoreStatusBehindIndicator()
+    }
+
+    private func restoreStatusBehindIndicator() {
+        guard let shown = indicatorText else { return }
+        indicatorText = nil
+        guard status.stringValue == shown else { return }
+        status.stringValue = statusBehindIndicator.text
+        status.textColor = statusBehindIndicator.color
+    }
+
     private func scheduleRender() {
         guard let pipeline, let doc = activeDocument else { return }
         let stamp = doc.generation.next()
         let source = doc.source
         let language = doc.language
+        let token = beginIndicator()
         renderQueue.async { [weak self] in
             let started = DispatchTime.now()
             do {
@@ -609,14 +658,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e6
                 let diagnostics = pipeline.frontEndDiagnostics
                 DispatchQueue.main.async {
-                    self?.present(
+                    guard let self else { return }
+                    self.endIndicator(token)
+                    self.present(
                         render, ms: ms, for: doc, quality: .preview, stamp: stamp,
                         diagnostics: diagnostics)
                 }
             } catch {
                 let diagnostics = pipeline.frontEndDiagnostics
                 DispatchQueue.main.async {
-                    self?.present(error: error, for: doc, stamp: stamp, diagnostics: diagnostics)
+                    guard let self else { return }
+                    self.endIndicator(token)
+                    self.present(error: error, for: doc, stamp: stamp, diagnostics: diagnostics)
                 }
             }
         }
@@ -695,6 +748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func activate(_ doc: Document) {
+        cancelIndicator()
         tabStrip.show(documents, selected: doc)
         window.representedURL = doc.url
         window.title = doc.name
@@ -1030,16 +1084,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         else { return }
         let source = doc.source
         let language = doc.language
+        let token = beginIndicator()
         ExactRenderCommand.run(
             pipeline, source: source, language: language, on: renderQueue,
             completion: { [weak self] render, ms in
                 guard let self else { return }
+                self.endIndicator(token)
                 self.present(
                     render, ms: ms, for: doc, quality: .exact,
                     diagnostics: self.pipeline?.frontEndDiagnostics ?? [])
             },
             failure: { [weak self] error in
                 guard let self else { return }
+                self.endIndicator(token)
                 self.present(
                     error: error, for: doc, action: "exact render",
                     diagnostics: self.pipeline?.frontEndDiagnostics ?? [])
