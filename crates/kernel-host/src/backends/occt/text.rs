@@ -29,6 +29,13 @@ pub(crate) struct Frame {
     pub y_dir: [f64; 3],
 }
 
+pub(crate) struct Layout {
+    pub letter_spacing: Option<f64>,
+    pub line_spacing: Option<f64>,
+    pub horizontal: TextAlignment,
+    pub vertical: VerticalAlignment,
+}
+
 fn place(shape: &ffi::topo_ds::TopoDS_Shape, frame: Frame) -> Result<Shape> {
     let along_x = [1.0, 0.0, 0.0];
     let along_y = [0.0, 1.0, 0.0];
@@ -73,18 +80,15 @@ pub(crate) fn text_2d(
     label: &str,
     font: &str,
     height: f64,
-    letter_spacing: Option<f64>,
-    line_spacing: Option<f64>,
-    alignment: TextAlignment,
-    vertical_alignment: VerticalAlignment,
+    layout: Layout,
 ) -> Result<Shape> {
     if !height.is_finite() || height <= 0.0 {
         bail!("Text2D needs a positive height, got {height}");
     }
-    if letter_spacing.is_some() {
+    if layout.letter_spacing.is_some() {
         bail!("the OCCT backend does not implement Text2D letter_spacing yet");
     }
-    if line_spacing.is_some() {
+    if layout.line_spacing.is_some() {
         bail!("the OCCT backend does not implement Text2D line_spacing yet");
     }
     let bytes = font_bytes(font)?;
@@ -94,8 +98,8 @@ pub(crate) fn text_2d(
     }
     let built = builder.pin_mut().perform_aligned(
         label,
-        horizontal_code(alignment),
-        vertical_code(vertical_alignment),
+        horizontal_code(layout.horizontal),
+        vertical_code(layout.vertical),
     );
     if !built {
         bail!("the {font:?} font produced no geometry for {label:?}");
@@ -207,10 +211,12 @@ mod tests {
             label,
             BUNDLED_FONT_NAME,
             10.0,
-            None,
-            None,
-            TextAlignment::Left,
-            VerticalAlignment::Bottom,
+            Layout {
+                letter_spacing: None,
+                line_spacing: None,
+                horizontal: TextAlignment::Left,
+                vertical: VerticalAlignment::Bottom,
+            },
         )
         .expect("the bundled font builds")
     }

@@ -113,10 +113,12 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             label,
             font,
             *height,
-            *letter_spacing,
-            *line_spacing,
-            *alignment,
-            *vertical_alignment,
+            text::Layout {
+                letter_spacing: *letter_spacing,
+                line_spacing: *line_spacing,
+                horizontal: *alignment,
+                vertical: *vertical_alignment,
+            },
         )?,
         Op::LinearExtrude {
             child,
