@@ -41,6 +41,12 @@ impl TextFont {
         }
         Ok(())
     }
+
+    fn build_aligned(&mut self, text: &str, horizontal: u8, vertical: u8) -> bool {
+        self.builder
+            .pin_mut()
+            .perform_aligned(text, horizontal, vertical)
+    }
 }
 
 #[test]
@@ -105,6 +111,23 @@ fn a_missing_font_and_empty_bytes_are_refused() {
 fn a_string_with_an_interior_null_is_refused() {
     let mut font = TextFont::bundled(10.0).expect("the bundled font loads");
     assert!(font.build("A\0B").is_err());
+}
+
+#[test]
+fn an_alignment_code_outside_the_occt_enums_is_refused() {
+    let mut font = TextFont::bundled(10.0).expect("the bundled font loads");
+    for (horizontal, vertical) in [(3, 0), (4, 0), (0, 4), (0, 255), (255, 255)] {
+        assert!(
+            !font.build_aligned("A", horizontal, vertical),
+            "horizontal {horizontal} and vertical {vertical} were accepted"
+        );
+    }
+    for (horizontal, vertical) in [(0, 0), (1, 0), (2, 0), (0, 1), (0, 2), (0, 3)] {
+        assert!(
+            font.build_aligned("A", horizontal, vertical),
+            "horizontal {horizontal} and vertical {vertical} were refused"
+        );
+    }
 }
 
 #[test]

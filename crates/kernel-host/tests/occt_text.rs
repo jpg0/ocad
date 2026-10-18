@@ -1,8 +1,10 @@
 #![cfg(feature = "occt")]
 
 use kernel_host::backends::Backend;
-use kernel_host::geometry::{Mesh, Op, Tessellation, TextAlignment, Tree};
+use kernel_host::geometry::{Mesh, Op, Tessellation, TextAlignment, Tree, VerticalAlignment};
 use std::collections::BTreeMap;
+
+const OCCT_FLOAT32_ALIGNMENT_TOLERANCE: f64 = 1e-5;
 
 fn realize(tree: &Tree) -> kernel_host::kernel::Evaluation {
     kernel_host::realize_with(Backend::Occt, tree, Tessellation { deg: 5.0 }).expect("realize")
@@ -80,7 +82,20 @@ fn text(label: &str, height: f64, alignment: TextAlignment) -> Op {
         letter_spacing: None,
         line_spacing: None,
         alignment,
+        vertical_alignment: VerticalAlignment::Bottom,
     }
+}
+
+fn valigned(label: &str, height: f64, vertical_alignment: VerticalAlignment) -> Op {
+    let mut op = text(label, height, TextAlignment::Left);
+    if let Op::Text2D {
+        vertical_alignment: field,
+        ..
+    } = &mut op
+    {
+        *field = vertical_alignment;
+    }
+    op
 }
 
 fn one(op: Op) -> Tree {
@@ -195,6 +210,158 @@ fn alignment_moves_text_along_x_without_resizing_it() {
             (aligned_max[1] - aligned_min[1] - height).abs() < 1e-6,
             "{name} changed the height"
         );
+    }
+}
+
+#[test]
+fn the_default_vertical_frame_puts_the_last_lines_baseline_on_the_origin() {
+    let (min, max) = bounds(&realize(&one(text("Hg", 15.0, TextAlignment::Left))).mesh);
+    assert!(
+        min[1] < 0.0 && max[1] > 0.0,
+        "the baseline is not inside the ink: {min:?} {max:?}"
+    );
+    assert!(
+        (min[1] + 3.6).abs() < 0.05,
+        "the descender reaches {} below the baseline",
+        min[1]
+    );
+    assert!(
+        (max[1] - 10.71).abs() < 0.05,
+        "the cap reaches {} above the baseline",
+        max[1]
+    );
+}
+
+#[test]
+fn a_single_line_cannot_tell_bottom_from_topfirstline() {
+    for label in ["Hi", "Hg", "o"] {
+        let bottom = realize(&one(valigned(label, 15.0, VerticalAlignment::Bottom))).mesh;
+        let first_line = realize(&one(valigned(label, 15.0, VerticalAlignment::TopFirstLine))).mesh;
+        let (bottom_min, bottom_max) = bounds(&bottom);
+        let (first_min, first_max) = bounds(&first_line);
+        for axis in 0..3 {
+            assert!(
+                (bottom_min[axis] - first_min[axis]).abs() < OCCT_FLOAT32_ALIGNMENT_TOLERANCE
+                    && (bottom_max[axis] - first_max[axis]).abs()
+                        < OCCT_FLOAT32_ALIGNMENT_TOLERANCE,
+                "{label} on one line: bottom {bottom_min:?} {bottom_max:?} against topfirstline \
+                 {first_min:?} {first_max:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_multi_line_string_tells_bottom_from_topfirstline_by_one_line_advance() {
+    let one_line = realize(&one(text("H", 15.0, TextAlignment::Left))).mesh;
+    let bottom = realize(&one(valigned("H\ni", 15.0, VerticalAlignment::Bottom))).mesh;
+    let first_line = realize(&one(valigned(
+        "H\ni",
+        15.0,
+        VerticalAlignment::TopFirstLine,
+    )))
+    .mesh;
+    let (_, one_line_max) = bounds(&one_line);
+    let (bottom_min, bottom_max) = bounds(&bottom);
+    let (first_min, first_max) = bounds(&first_line);
+    let advance = bottom_max[1] - one_line_max[1];
+    assert!(
+        advance > 0.0,
+        "the second line did not move the first one up"
+    );
+    let shift = bottom_min[1] - first_min[1];
+    assert!(
+        (shift - advance).abs() < OCCT_FLOAT32_ALIGNMENT_TOLERANCE,
+        "the two frames are {shift} apart, not the {advance} one line advance"
+    );
+    assert!(
+        (bottom_max[1] - first_max[1] - advance).abs() < OCCT_FLOAT32_ALIGNMENT_TOLERANCE,
+        "the two frames are not one translation apart"
+    );
+    assert!(
+        bottom_min[1].abs() < OCCT_FLOAT32_ALIGNMENT_TOLERANCE,
+        "bottom did not put the last line's baseline on the origin: {}",
+        bottom_min[1]
+    );
+    assert!(
+        (first_min[1] + advance).abs() < OCCT_FLOAT32_ALIGNMENT_TOLERANCE,
+        "topfirstline did not put the first line's baseline on the origin: {}",
+        first_min[1]
+    );
+}
+
+#[test]
+fn vertical_alignment_moves_text_along_y_without_resizing_it() {
+    let bottom = realize(&one(valigned("Hg", 15.0, VerticalAlignment::Bottom))).mesh;
+    let (min, max) = bounds(&bottom);
+    let height = max[1] - min[1];
+    let width = max[0] - min[0];
+    let mut top_of_ink = vec![("bottom", max[1])];
+    for (name, alignment) in [
+        ("center", VerticalAlignment::Center),
+        ("top", VerticalAlignment::Top),
+        ("topfirstline", VerticalAlignment::TopFirstLine),
+    ] {
+        let mesh = realize(&one(valigned("Hg", 15.0, alignment))).mesh;
+        let (aligned_min, aligned_max) = bounds(&mesh);
+        assert!(
+            (aligned_max[1] - aligned_min[1] - height).abs() < 1e-6,
+            "{name} changed the height"
+        );
+        assert!(
+            (aligned_max[0] - aligned_min[0] - width).abs() < 1e-6,
+            "{name} changed the width"
+        );
+        top_of_ink.push((name, aligned_max[1]));
+    }
+    assert!(
+        top_of_ink[1].1 < top_of_ink[0].1,
+        "center did not move the ink down from {} to {}",
+        top_of_ink[0].1,
+        top_of_ink[1].1
+    );
+    assert!(
+        top_of_ink[2].1 < top_of_ink[1].1,
+        "top did not move the ink below center, from {} to {}",
+        top_of_ink[1].1,
+        top_of_ink[2].1
+    );
+    assert!(
+        (top_of_ink[3].1 - top_of_ink[0].1).abs() < OCCT_FLOAT32_ALIGNMENT_TOLERANCE,
+        "topfirstline moved a single line's ink"
+    );
+    let (_, top_max) = bounds(&realize(&one(valigned("Hg", 15.0, VerticalAlignment::Top))).mesh);
+    assert!(
+        top_max[1] < 0.0,
+        "top left ink above the origin: {}",
+        top_max[1]
+    );
+    let (center_min, center_max) =
+        bounds(&realize(&one(valigned("Hg", 15.0, VerticalAlignment::Center))).mesh);
+    assert!(
+        center_min[1] < 0.0 && center_max[1] > 0.0,
+        "center did not straddle the origin: {center_min:?} {center_max:?}"
+    );
+}
+
+#[test]
+fn a_tree_without_the_vertical_field_takes_the_default_frame() {
+    let omitted: Tree = serde_json::from_str(
+        r#"{"nodes":{"1":{"type":"Text2D","origin":[0,0,0],"x_dir":[1,0,0],"y_dir":[0,1,0],
+             "text":"Hg","font":"Noto Sans","height":15}},"root":1}"#,
+    )
+    .expect("a tree without the vertical field parses");
+    assert_eq!(
+        omitted.nodes.get(&1),
+        Some(&valigned("Hg", 15.0, VerticalAlignment::Bottom)),
+        "an absent field is not the default frame"
+    );
+    let (omitted_min, omitted_max) = bounds(&realize(&omitted).mesh);
+    let (bottom_min, bottom_max) =
+        bounds(&realize(&one(valigned("Hg", 15.0, VerticalAlignment::Bottom))).mesh);
+    for axis in 0..3 {
+        assert!((omitted_min[axis] - bottom_min[axis]).abs() < 1e-9);
+        assert!((omitted_max[axis] - bottom_max[axis]).abs() < 1e-9);
     }
 }
 

@@ -1,4 +1,6 @@
-use kernel_host::geometry::{EdgeKind, EdgeSet, OffsetJoin, SweepCap, TextAlignment};
+use kernel_host::geometry::{
+    EdgeKind, EdgeSet, OffsetJoin, SweepCap, TextAlignment, VerticalAlignment,
+};
 
 use crate::shape::Shape;
 
@@ -147,9 +149,12 @@ fn emit(s: &Shape, out: &mut String) {
                     font,
                     size,
                     alignment,
+                    vertical_alignment,
                 } = child.as_ref()
                 {
-                    if *alignment == TextAlignment::Left {
+                    if *alignment == TextAlignment::Left
+                        && *vertical_alignment == VerticalAlignment::Bottom
+                    {
                         text3d(text, font, *size, *height, *center, out);
                         return;
                     }
@@ -170,6 +175,7 @@ fn emit(s: &Shape, out: &mut String) {
             font,
             size,
             alignment,
+            vertical_alignment,
         } => {
             if *alignment != TextAlignment::Left {
                 let halign = match alignment {
@@ -180,6 +186,23 @@ fn emit(s: &Shape, out: &mut String) {
                 let message = format!(
                     "the Modelling DSL lays text out left-aligned only, so it cannot express \
                      halign \"{halign}\" here; the Geometry tree keeps it, so render this document \
+                     as a tree rather than as a Model"
+                );
+                out.push_str("(failwith ");
+                str_lit(&message, out);
+                out.push(')');
+                return;
+            }
+            if *vertical_alignment != VerticalAlignment::Bottom {
+                let valign = match vertical_alignment {
+                    VerticalAlignment::Center => "center",
+                    VerticalAlignment::Top => "top",
+                    VerticalAlignment::TopFirstLine => "baseline",
+                    VerticalAlignment::Bottom => "bottom",
+                };
+                let message = format!(
+                    "the Modelling DSL places text on one vertical frame only, so it cannot express \
+                     valign \"{valign}\" here; the Geometry tree keeps it, so render this document \
                      as a tree rather than as a Model"
                 );
                 out.push_str("(failwith ");

@@ -42,9 +42,9 @@ is the record of what they do.
 
 ### The node
 
-`Op::Text2D`, mirroring `vcad_ir::CsgOp::Text2D` field for field and serialized
-the same way, so the tree stays a declared subset of that vocabulary (ADR-0005)
-and the drift check keeps meaning something
+`Op::Text2D`, mirroring `vcad_ir::CsgOp::Text2D` field for field — bar the one
+exception named below — and serialized the same way, so the tree stays a declared
+subset of that vocabulary (ADR-0005) and the drift check keeps meaning something
 (`third_party/vcad/crates/vcad-ir/src/lib.rs:1060-1089`).
 
 | field | type | what the Engine emits |
@@ -58,6 +58,21 @@ and the drift check keeps meaning something
 | `letter_spacing` | number? | omitted — the field is carried, unused, in v1 |
 | `line_spacing` | number? | omitted — carried, unused, in v1 |
 | `alignment` | `"left"` | serialized lowercase like vcad's `TextAlignment` (`lib.rs:410-421`); the Engine always emits `"left"` |
+| `vertical_alignment` | `"bottom"` | serialized lowercase the same way; **omitted by the Engine**, which takes this default, so a Model keeps the frame it has today |
+
+`vertical_alignment` is the one field here that `vcad_ir::CsgOp::Text2D` does not
+have, and that is a deliberate departure from the mirroring rule above: OCCT's
+text builder takes a `Graphic3d_VerticalTextAlignment` and OpenSCAD's `valign`
+asks for one, so the alternative was to keep refusing what a corpus Model needs.
+It never reaches vcad: `to_csg_op` answers `None` for `Text2D`
+(`crates/kernel-host/src/geometry.rs:323-337`), so the vocabulary divergence is
+one field on one op that the subset boundary already excludes.
+
+The field's values are OCCT's own, in OCCT's own order — `Graphic3d_VerticalTextAlignment`'s
+four members, serialized lowercase: `"bottom"`, `"center"`, `"top"`,
+`"topfirstline"` for `VTA_BOTTOM`, `VTA_CENTER`, `VTA_TOP`, `VTA_TOPFIRSTLINE`.
+The default is `"bottom"`, which is the frame the Kernel has always drawn and the
+frame the Engine's own box arithmetic assumes (below).
 
 The frame fields are emitted at their identity values by both front-ends: a Model's
 placement is a `Translate`, exactly as it is for a centred `cube`. The Kernel
@@ -70,7 +85,8 @@ refusal rather than a silent drop of the two directions it cannot honour.
   "tree": {
     "nodes": {
       "1": { "type": "Text2D", "origin": [0,0,0], "x_dir": [1,0,0], "y_dir": [0,1,0],
-             "text": "o", "font": "Noto Sans", "height": 10, "alignment": "left" },
+             "text": "o", "font": "Noto Sans", "height": 10, "alignment": "left",
+             "vertical_alignment": "bottom" },
       "2": { "type": "Translate", "child": 1, "offset": [ox, oy, 0] }
     },
     "root": 2
@@ -92,7 +108,9 @@ metrics table; it is the ink box's centre, negated.
   a deterministic pen origin — `HTA_LEFT` with `VTA_BOTTOM`, which OCCT defines as
   the left end of the last line's baseline — and the Engine translates the whole
   node. So the Kernel is never asked where anything is, and the Engine always
-  emits `"left"`.
+  emits `"left"` and leaves `vertical_alignment` out, taking the same `"bottom"`
+  default, so a Model's text has not moved. A hand-written or imported tree may
+  ask for another frame, and the Kernel draws that one instead.
 - **The numbers come from FreeType**, through the generated table described below,
   because the Engine cannot look at a font: `engine/lib/dune` declares no
   libraries, and writing a TTF parser in OCaml to re-derive what the Kernel
@@ -133,12 +151,21 @@ metrics table; it is the ink box's centre, negated.
 - `\n` separates lines. Every line shares one pen origin, and the line advance is
   the font's line spacing from the table, so a multi-line block is a single 2D
   shape with a single box.
-- The vertical frame is OCCT's: for `VTA_BOTTOM` the anchor is the **last** line's
-  baseline, so a block grows upward from it. For one line this is simply "the
-  baseline". Whether that matches OpenSCAD's vertical convention for multi-line
-  text is **unverified** — there is no OpenSCAD source in this repository to check
-  it against — and it is recorded as a named divergence rather than silently
-  assumed (see the OpenSCAD section).
+- The vertical frame is OCCT's, and the tree names which one: for `"bottom"`
+  (`VTA_BOTTOM`) the anchor is the **last** line's baseline, so a block grows
+  upward from it; for `"topfirstline"` (`VTA_TOPFIRSTLINE`) it is the **first**
+  line's, so a block grows downward. For one line the two are the same frame. The
+  Kernel has measured that: `tests/occt_text.rs:
+  a_single_line_cannot_tell_bottom_from_topfirstline` finds the two within 2e-6 mm
+  for `Hi`, `Hg` and `o` at 15 mm — the residual is OCCT's own `float` line
+  arithmetic, `Font_TextFormatter::myBndTop` — while
+  `a_multi_line_string_tells_bottom_from_topfirstline_by_one_line_advance` finds
+  `H\ni` at 15 mm exactly one line advance (20.430 mm) apart, with `bottom`
+  putting the *last* line's baseline on the origin and `topfirstline` the first
+  line's. Whether either matches OpenSCAD's vertical convention for multi-line text
+  is **unverified** — OpenSCAD is not installed here and there is no OpenSCAD source
+  in this repository to check it against — and it is recorded as a named divergence
+  rather than silently assumed (see the OpenSCAD section).
 - The Engine's box for a multi-line block is the union of the lines' ink boxes, so
   an anchored block keeps its lines' relative left edges and the block as a whole
   is what the anchor places.
@@ -209,7 +236,7 @@ is a silent drop or a silent approximation.
 | a codepoint the bundled font has no glyph for | **not refused**: the font's `.notdef` glyph is drawn, as the Fonts section records. In a Model the Engine refuses it while flattening, before the Kernel sees it |
 | `direction`, `language`, `script` in a `.scad` | refused by name: we have no RTL, vertical, or shaping model |
 | `spacing` in a `.scad` | refused by name when it is present with a value other than 1; `spacing = 1` is accepted because it is what we do |
-| `valign` in a `.scad` | accepted as `"baseline"` (the native frame); `"top"`, `"center"` and `"bottom"` refused by name, because the tree carries no vertical alignment and adding one would depart from the mirrored vocabulary |
+| `valign` in a `.scad` | accepted: each of `"top"`, `"center"`, `"bottom"` and `"baseline"` becomes the OCCT frame its own comment describes, and anything else is refused by name (the mapping and its measured evidence are in the OpenSCAD section) |
 | text on the vcad backend | the existing catch-all refusal, extended to name text (`crates/kernel-host/src/backends/vcad.rs:97-114`) |
 | a `height` that is not positive | refused by name, like a `cube` with a non-positive size |
 | `x_dir`/`y_dir` that are not the XY plane's | refused by name, naming both fields: text on another plane is not implemented, and translating it into place would silently drop two of the three directions the tree carries |
@@ -288,9 +315,54 @@ which, and the message is the part that has to be right.
   **unverified** here (no OpenSCAD source in this repository). It is the closest
   honest answer available, because the importer has no metrics table and cannot
   compute a box itself.
-- The multi-line vertical frame (last line's baseline, above) is likewise a
-  **named divergence**: an imported multi-line string can sit a line away from
-  where OpenSCAD would place it. Single-line imports have no such divergence.
+- **`valign` names OpenSCAD's four frames and means OCCT's four, one for one.**
+  The tree's `vertical_alignment` is `Graphic3d_VerticalTextAlignment` under
+  another name, and the importer maps each OpenSCAD spelling onto the OCCT value
+  whose own comment describes that anchor
+  (`third_party/opencascade-rs/crates/occt-sys/OCCT/src/Visualization/TKService/Graphic3d/Graphic3d_VerticalTextAlignment.hxx:22-28`):
+
+  | `.scad` `valign` | tree | OCCT says the anchor lies | measured ink of `Hg` at 15 mm |
+  |---|---|---|---|
+  | `"top"` | `"top"` (`VTA_TOP`) | on the line preceding the first line | y from −19.635 to −5.325 |
+  | `"center"` | `"center"` (`VTA_CENTER`) | on the center of the text, *not* the bounding box | y from −9.420 to 4.890 |
+  | `"bottom"` | `"bottom"` (`VTA_BOTTOM`) | on the last line of the text | y from −3.600 to 10.710 |
+  | `"baseline"` | `"topfirstline"` (`VTA_TOPFIRSTLINE`) | on the first line of the text | y from −3.600 to 10.710 |
+  | absent, or `undef` | `"bottom"` | as `"bottom"` above | as `"bottom"` above |
+
+  Those Y extents are the Kernel's own, measured through the protocol rather than
+  read off OCCT's documentation, and each one is pinned by a test in
+  `crates/kernel-host/tests/occt_text.rs`. Anything other than those four
+  spellings is **refused by name**, naming the value and the four.
+- **The vertical frame follows OCCT's convention, and diverges from OpenSCAD's,
+  deliberately.** OpenSCAD anchors `valign` on the *bounding box*: its `"bottom"`
+  puts the ink's lowest point on the origin, its `"top"` the ink's highest, its
+  `"center"` the ink's centre. OCCT anchors on *lines* and has no bounding-box
+  frame at all — its `VTA_CENTER` says "not bounding box" in as many words. So:
+
+  - `"bottom"` puts the **last line's baseline** on the origin, not the ink's
+    bottom: `Hg` at 15 mm reaches 3.600 mm *below* the origin, where OpenSCAD's
+    `"bottom"` would have put that descender on it.
+  - `"top"` puts the origin a whole **ascender** above the first line's baseline,
+    not on the ink's top: `Hg` at 15 mm leaves 5.325 mm of empty line between the
+    origin and the cap. That gap is the font's ascender minus the glyphs' cap
+    height, so it is not a constant.
+  - `"center"` centres OCCT's **line box**, not the ink box.
+  - `"baseline"` and `"bottom"` are the **same frame** for every single-line
+    string, because `VTA_BOTTOM` and `VTA_TOPFIRSTLINE` differ only in which
+    *line* of a multi-line block they anchor. They are not aliased — the tree
+    carries both values and a multi-line string tells them apart, by one line
+    advance, as the test above measures — but no single-line string can.
+  - **None of this was compared against OpenSCAD.** OpenSCAD is not installed on
+    this machine and its source is not in this repository, so the frames above are
+    what OCCT's own source says each anchor is, measured through our Kernel. Which
+    of them OpenSCAD's own four names land on is unverified, and the divergence is
+    recorded rather than papered over.
+- The multi-line vertical frame is likewise a **named divergence**: the default
+  frame puts the last line's baseline on the origin while OpenSCAD's default is
+  `"baseline"`, so an imported multi-line string can sit a line away from where
+  OpenSCAD would place it, and the tree's `"baseline"` and `"bottom"` differ by
+  exactly that line. Single-line imports have no such divergence between
+  `"baseline"` and `"bottom"`.
 - `linear_extrude(text(...))` composes: the importer produces `LinearExtrude` over
   the `Text2D` node, and `text3d` produces `LinearExtrude` over the `Translate`
   that centres it — the same shape with the importer's frame uncentred, which is
@@ -304,19 +376,29 @@ which, and the message is the part that has to be right.
   divergence named just above, made visible. A non-default `twist`, `scale` or
   `slices` keeps the plain `(linear_extrude … (text …))`, because `text3d` takes
   none of them.
-- **A `Text2D` whose `alignment` is not `left` cannot be printed as a Model**, and
-  the conversion says so: the DSL lays text out one way and exposes no alignment,
-  so `--to ml` emits `(failwith "…")` naming the `halign` instead of dropping it
-  (the same mechanism `--to ml` used before ADR-0017 for ops the DSL lacked). That
-  is the one Geometry-tree field the DSL does not reach, and it is recorded here
-  rather than hidden behind a Model that would render somewhere else.
+- **A `Text2D` whose `alignment` is not `left`, or whose `vertical_alignment` is
+  not `bottom`, cannot be printed as a Model**, and the conversion says so: the
+  DSL lays text out one way and exposes neither alignment, so `--to ml` emits
+  `(failwith "…")` naming the `halign` or the `valign` instead of dropping it
+  (the same mechanism `--to ml` used before ADR-0017 for ops the DSL lacked). Those
+  are the two Geometry-tree fields the DSL does not reach, and they are recorded
+  here rather than hidden behind a Model that would render somewhere else. A
+  `valign` of `"bottom"` is the tree's default and prints, which is why the one
+  corpus caller that asks for it (`bottle-base`) is not refused by the conversion.
+  The refusal is by the OpenSCAD *name* — `"baseline"` is refused as `"baseline"`,
+  not as `"topfirstline"` — because that is the spelling the document used.
 
 ## Where it lives
 
 - **The fork** (`third_party/opencascade-rs`, ADR-0016). `include/text.hxx` plus
   `src/text.rs` — the bridge to `StdPrs_BRepFont`, `StdPrs_BRepTextBuilder` and
   the memory-font subclass, registered in `build.rs` and `src/lib.rs`, following
-  the crate's existing `construct_unique`/`rust_name` idioms. The subclass also
+  the crate's existing `construct_unique`/`rust_name` idioms. `PerformAligned`
+  takes both alignments as integer codes — one per OCCT enum member, in the order
+  the enums declare them — because cxx cannot bind an OCCT enum, and refuses a code
+  outside either range instead of defaulting it; `Perform`, `PerformCentered` and
+  `PerformRight` delegate to it with `VTA_BOTTOM`, so their callers are unchanged.
+  The subclass also
   switches off OCCT's Unicode-subset fallback, so a missing glyph cannot become a
   system font (fork PR 3). `occt-sys` builds
   the FreeType named by `OCCT_FREETYPE_DIR` and turns `USE_FREETYPE` on, and must
@@ -332,11 +414,13 @@ which, and the message is the part that has to be right.
   fork. Keeping the pin here rather than inside the fork means the fork's own
   `builtin` build depends on a variable only this repository sets.
 - **`crates/kernel-host`**. `assets/NotoSans-Regular.ttf` and `assets/OFL.txt` —
-  the bundled font and its licence, compiled into the binary. `Op::Text2D` in
+  the bundled font and its licence, compiled into the binary. `Op::Text2D` and
+  `VerticalAlignment` in
   `src/geometry.rs`; a `Text2D` arm naming text in the vcad catch-all
   (`src/backends/vcad.rs:97-114`) and in `to_csg_op`'s `None` arm
   (`src/geometry.rs:323-337`); `src/backends/occt/text.rs` for the font constant,
-  the bridge calls and the alignment handling, with the bridge itself covered by
+  the bridge calls, the alignment handling and the two enums' integer codes, with
+  the bridge itself covered by
   `src/backends/occt/text_bridge_tests.rs`; the new op in the OCCT `eval`
   dispatch; `src/bin/gen_text_metrics.rs`, the generator that walks the bundled
   font through the same bridge and prints the OCaml table (ADR-0020); and
@@ -353,12 +437,11 @@ which, and the message is the part that has to be right.
   matches the font again (ADR-0020).
 - **`crates/scad-import`**. The `text` dispatch arm; the lowered `Text2D` as a
   `Shape` variant with its `tree.rs` and `dsl.rs` mappings, so `--to ml` can print
-  it; the parameter refusals with their reasons beside the existing ones in
-  `builtins.rs`.
-- **Docs**. This spec, ADR-0019 and ADR-0020, the `text` row in
-  `docs/openscad-corpus.md:181`
-  and its "out of reach" paragraph at `:238-242`, and the `text3d` line in
-  `docs/bosl2-equivalents.md:88`.
+  it; the `valign` mapping onto OCCT's four frames and the parameter refusals with
+  their reasons beside the existing ones in `builtins.rs`.
+- **Docs**. This spec, ADR-0019 and ADR-0020, the `text` rows in
+  `docs/openscad-corpus.md`'s done tables and its "out of reach" paragraph, and the
+  `text3d` line in `docs/bosl2-equivalents.md:88`.
 - **The Shell: no UI, one test.** There is no parameter UI to add text fields to,
   no font picker, and no viewport change. Text is written in the editor like
   everything else, and the only Shell-visible consequence is that a Model
@@ -379,11 +462,15 @@ which, and the message is the part that has to be right.
   font lacks, no CJK/Arabic shaping.
 - **RTL, vertical text, and shaping**: `direction`, `language` and `script`.
 - **Alignment, letter spacing and line spacing in the DSL.** The tree carries
-  them and the Engine emits the defaults; `~anchor` covers what a Model needs.
-  Exposing them is a DSL-only change later.
-- **Vertical alignment in the tree.** `Text2D` has one horizontal `alignment`, so
-  OpenSCAD's `valign="top"/"center"/"bottom"` is refused rather than approximated
-  by a field that does not exist.
+  them and the Engine emits the horizontal default and leaves the vertical field
+  out; `~anchor` covers what a Model needs. Exposing them is a DSL-only change
+  later.
+- **OpenSCAD's bounding-box vertical frames.** OCCT has none: `valign`'s four
+  names become OCCT's four line anchors, and the divergence — including that
+  `"bottom"` leaves a descender below the origin and `"top"` leaves an empty line
+  above the cap — is named in the OpenSCAD section rather than approximated by a
+  `Translate` the importer cannot compute. A bounding-box frame would need the
+  metrics table, which the importer does not have.
 - **Text on a plane other than XY.** The tree carries `x_dir`/`y_dir` and both
   front-ends leave them at the XY plane's; a Kernel would have to place glyphs on
   an arbitrary surface, and until one does, a rotated frame is refused by name
@@ -396,8 +483,8 @@ which, and the message is the part that has to be right.
 - **`polygon(paths=...)` and general profiles with holes.** Text's holes come from
   OCCT's contour classification inside the text op; the general op is a separate
   change and stays refused by name (`crates/scad-import/README.md:85-89`).
-- **Matching OpenSCAD's multi-line vertical convention, and its exact centring
-  convention.** Divergences are named above and unverified, not silently assumed.
+- **Matching OpenSCAD's vertical convention, and its exact centring convention.**
+  Divergences are named above and unverified, not silently assumed.
 - **The OCCT backend's constant fidelity.** A pre-existing gap, recorded in
   `docs/occt-backend-plan.md:80-82`, untouched here.
 
@@ -454,19 +541,33 @@ Headless, against the real binaries, using the commands in `AGENTS.md`.
    without resizing it, which is as far as the Kernel can go: the layout is OCCT's
    advance-based formatter, and the ink box's own centring is the Engine's, measured
    in the Shell.
-8. The drift test: `metrics_module()` — the code the generator binary calls —
-   reproduces `engine/lib/text_metrics.ml` byte for byte, including the font name
-   read from the Kernel's constant.
-9. The bridge's metrics scale linearly with the size
+8. Vertical alignment moves the ink along y the same way, and the four frames are
+   pinned by measurement rather than by OCCT's prose: the default frame puts the
+   last line's baseline on the origin and leaves a descender below it (`Hg` at
+   15 mm: −3.600 to 10.710); `top` hangs the whole block below the origin
+   (−19.635 to −5.325) and `center` straddles it (−9.420 to 4.890), each moving the
+   ink without resizing it; a single line cannot tell `bottom` from `topfirstline`
+   (within 2e-6 mm, OCCT's own `float` line arithmetic) while two lines are exactly
+   one line advance apart, with each frame anchoring its own line; and a tree JSON
+   with the field absent takes the default, so the Engine's omission is the frame
+   the Kernel has always drawn.
+9. The bridge refuses a horizontal or vertical alignment code outside OCCT's enums
+   rather than defaulting it
    (`src/backends/occt/text_bridge_tests.rs`).
+10. The drift test: `metrics_module()` — the code the generator binary calls —
+    reproduces `engine/lib/text_metrics.ml` byte for byte, including the font name
+    read from the Kernel's constant.
+11. The bridge's metrics scale linearly with the size
+    (`src/backends/occt/text_bridge_tests.rs`).
 
 **Front-end** — `cargo test -p scad-import`:
 
 1. `text("hi", size = 10)` imports and produces a `Text2D` under the expected
    transform; `linear_extrude(2) text("hi")` produces `LinearExtrude` over it.
-2. `halign = "center"`/`"right"` set `alignment`; `valign = "baseline"` and an
-   absent `valign` are accepted; `valign = "top"` is refused by name with a
-   position.
+2. `halign = "center"`/`"right"` set `alignment`; each of `valign = "top"`,
+   `"center"`, `"bottom"` and `"baseline"` sets `vertical_alignment` to the OCCT
+   value the mapping names, and the serialized field says so; an absent or `undef`
+   `valign` is the default; and any other value is refused by name with a position.
 3. `direction`, `language`, `script` and `spacing = 2` are refused by name with a
    position; `spacing = 1` is accepted.
 4. `font = "Liberation Sans"` is refused, naming the requested font and the known
@@ -476,8 +577,10 @@ Headless, against the real binaries, using the commands in `AGENTS.md`.
 6. `--to ml` on a left-aligned text prints `(text …)`, and on a plain extrusion of
    one prints `(text3d …)`, each with the anchor that recovers the pen frame; a
    centred or right-aligned one prints a `failwith` naming the `halign`; a
-   non-default extrusion keeps the plain `(linear_extrude …)` form; and a string
-   with a quote, a backslash or a newline is printed as valid OCaml for it.
+   `valign` other than `"bottom"` prints a `failwith` naming the `valign` it was
+   written as, and `"bottom"` prints, extruded or not; a non-default extrusion keeps
+   the plain `(linear_extrude …)` form; and a string with a quote, a backslash or a
+   newline is printed as valid OCaml for it.
 
 **Shell** — `(cd shell && swift test)`:
 
@@ -613,12 +716,47 @@ therefore land on the geometry by measurement rather than by assertion.
 paragraph in `docs/openscad-corpus.md` say what is now true, and the Shell renders
 an imported `linear_extrude(2) text("hi")` through OpenCascade at the frame the
 import asks for (`ScadImportTests: testScadTextRendersThroughOpenCascadeAtTheFrameItAsksFor`).
-The corpus models that call `text(` are the check a person still has to make, and
-it has been made: importing and rendering every Model with the importer built
-before and after this work gives the identical table, because the one live caller
-(`bottle-base`) needs vertical alignment the tree does not carry, one passes `undef`
+The corpus models that call `text(` were the check a person still has to make, and
+it was made: importing and rendering every Model with the importer built before
+and after that work gave the identical table, because the one live caller
+(`bottle-base`) needs vertical alignment the tree did not carry, one passes `undef`
 and renders nothing either way, one calls BOSL2's stroke `text3d()`, and two reach
-3D `offset()` first (`docs/openscad-corpus.md` records the measurement).
+3D `offset()` first (`docs/openscad-corpus.md` records the measurement). The
+vertical alignment that caller needed arrived in M6, and the corpus was measured
+again there.
+
+### M6 — Vertical alignment
+
+- `VerticalAlignment` on `Op::Text2D` and on the front-end's `Shape`, threaded
+  through `tree.rs`, the OCCT backend and the fork's bridge; `valign` mapped onto
+  OCCT's four frames in `builtins.rs`; `--to ml` refusing a non-default one by the
+  name the document wrote.
+- The fork gains one general method, `OcvTextBuilder::PerformAligned`, taking both
+  alignments as integer codes because cxx cannot bind an OCCT enum, and validating
+  them; the three existing methods delegate to it, so their callers did not change.
+
+*Ship criteria, and how it landed:* the mapping table above is measured rather than
+asserted, in `crates/kernel-host/tests/occt_text.rs` and
+`crates/scad-import/tests/text.rs`; every existing horizontal test is unchanged and
+still passes — the tree's default is the frame the Kernel already drew, and the
+Engine emits no vertical field at all — including the Shell's agreement test; and
+`target/debug/kernel-host --backends` still reports OpenCascade available and
+default. The corpus, re-measured with `tools/measure-corpus.py`, is **56 of 64
+import, 52 render**, against 55 and 52 before. `bottle-base/bottle_base.scad` is
+the Model that moved, and it moved as far as the importer only: it now imports,
+carrying `"vertical_alignment": "bottom"`, and the Kernel does shift its label by
+the frame asked for — measured through the protocol, the label's own x range goes
+from [8.6, 23.6] under `bottom` to [24.635, 39.635] under `top` — but it still
+**does not render**, and not for any reason a vertical frame can reach: its label is
+97.155 mm long, the bend it is sliced along is 150 mm, and the slice from y =
+103.125 to 109.375 is empty by construction under *every* vertical frame, because
+no vertical shift changes a string's length. The Kernel refuses any boolean result
+with no faces, so the render stops there (`OCCT intersection of nodes 4 and 103
+produced an empty shape with no faces`). Relaxing that refusal for intersections
+alone makes the Model render (2864 triangles, identically for `"bottom"` and
+`"baseline"`), which is how the diagnosis was checked rather than assumed; the
+refusal itself was left alone, because tolerating an empty boolean is a Kernel
+policy decision of its own and not this feature's.
 
 ### M5 — The record
 

@@ -4,16 +4,17 @@ Status: analysis of 91 `.scad` files (66 excluding `backups/` and `_unsaved-back
 Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_button.v1.scad`,
 are excluded from the corpus at the owner's request, which leaves **64 Models**.
 
-Current: **55 of 64 import, 52 render**, measured by importing and then rendering
+Current: **56 of 64 import, 52 render**, measured by importing and then rendering
 every Model through the OCCT backend, which is the default in an OCCT-bearing
 build, so no flag is needed there; a vcad-only build needs `--backend occt` (or
 View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. One Model sets the
 budget for a pass: `bulkhead-connector/bulkhead-connector-v2.scad` renders in about
 3m45s, so a pass that allows each Model less than that reports 51 rather than 52,
-and the shortfall reads as a failure. Three import and do not render:
+and the shortfall reads as a failure. Four import and do not render:
 `experiments/fillets2d.scad` and `fillets3d.scad` (both in the Kernel's 2D
-`offset()`, below) and `magnifica/v2_render_check.scad`, whose gap is in the
-**importer, not the Kernel**. The Model stubs `cuboid` before including the real
+`offset()`, below), `magnifica/v2_render_check.scad`, whose gap is in the
+**importer, not the Kernel**, and `bottle-base/bottle_base.scad`, which is in the
+Kernel's refusal of an empty boolean (below). The Model stubs `cuboid` before including the real
 one: line 14 is `module cuboid(s) { cube(s, center=true); }`, then line 22
 includes the real Model, whose own `include <BOSL2/std.scad>` defines BOSL2's
 anchored `cuboid`. OpenSCAD's include is an ordinary definition, so the later one
@@ -27,25 +28,37 @@ semantics here are not "last wins" — the stub's `FWD = 0` makes BOSL2's
 `FWD = FRONT` evaluate to undef — and letting BOSL2's definitions win renders the
 Model at **−10.157%**. The Model is not buggy.
 
-**The text pass did not move the corpus.** `text` and `text3d` were built
-(`docs/specs/text.md`), and re-measuring every Model before and after — importing
-each one with the importer built from `dc8ab64`, the last commit before `text`
-reached the front-end, and again with the current one, rendering both trees through
-the OCCT backend — gives the **identical table**: 51 of the 63 Models of the
-analysis above import and 50 render, before and after. The one Model added to the
-corpus since (`egg-sucker/egg sucker rewrite.scad`) imports and renders too, which
-is where the 52 and 51 come from. What the four `text` callers actually need:
+**The text pass did not move the corpus; the vertical-alignment pass moved one
+Model as far as the importer.** `text` and `text3d` were built
+(`docs/specs/text.md`), and re-measuring every Model before and after that work —
+importing each one with the importer built from `dc8ab64`, the last commit before
+`text` reached the front-end, and again with the one after it, rendering both trees
+through the OCCT backend — gave the **identical table**: 51 of the 63 Models of the
+analysis above imported and 50 rendered, before and after. The one Model added to
+the corpus since (`egg-sucker/egg sucker rewrite.scad`) imports and renders too,
+which is where the 52 and 51 came from. `valign` then reached the tree
+(`docs/specs/text.md`, M6), and the corpus moved from **55 and 52 to 56 and 52**:
+`bottle-base/bottle_base.scad` imports now, and still does not render. What the
+four `text` callers actually need:
 
 - `smash-container-clip/smash_container_clip.scad` passes `text(undef, …)`: its
   label is a variable whose only assignment is commented out, so the text renders
   as nothing — it imports and renders both before and after, and never needed the
   op;
-- `bottle-base/bottle_base.scad` wants `valign="bottom"`, and the tree's `Text2D`
-  carries a horizontal alignment only, so the importer refuses the vertical one by
-  name rather than place the string a line away from where OpenSCAD would. It is
-  one tree field away, not one workaround: neutralising the `valign` by hand makes
-  the Model import, but the render then fails — the intersection that held the
-  label has nothing left in it;
+- `bottle-base/bottle_base.scad` wants `valign="bottom"`, and it now gets it: the
+  importer emits `"vertical_alignment": "bottom"` and the Kernel shifts the label
+  to the frame that name means. It still does not render, and **not for a reason a
+  vertical frame can reach**. Its label is 97.155 mm long, the bend it is cut into
+  is 150 mm long, and the slices past y = 103.125 have no label ink left under
+  *any* of the four frames — a vertical shift moves a label's height, never its
+  length. The Kernel refuses a boolean whose result has no faces, so the render
+  stops at `OCCT intersection of nodes 4 and 103 produced an empty shape with no
+  faces`. Relaxing that refusal for intersections alone renders the Model (2864
+  triangles, identically for `"bottom"` and `"baseline"`); tolerating an empty
+  boolean is a policy decision of its own and was not taken here. The old note that
+  neutralising the `valign` by hand left "the intersection that held the label with
+  nothing left in it" was this same slice, and vertical alignment was never its
+  cause: the measurement is in `docs/specs/text.md` (M6);
 - `experiments/fillets2d.scad` and `fillets3d.scad` do **not** need a 3D offset,
   which this note said when it was first written and the measurement contradicted:
   both offset 2D children. They import now that `Text2D` and `projection()` are
@@ -59,11 +72,12 @@ is where the 52 and 51 come from. What the four `text` callers actually need:
   single-stroke lettering: a different, unbuilt op, refused by name for that reason
   rather than for a missing font bridge.
 
-The ten Models that do not import, by kind: **6** produce no geometry at all, and
-**1** each needs vertical text alignment, BOSL2's stroke `text3d()`, `stroke()`, or
-`minkowski()`. The three that import and do not render: the two fillet Models above
-and `magnifica/v2_render_check.scad`, which fails in the module-precedence gap
-described at the top.
+The nine Models that do not import, by kind: **6** produce no geometry at all, and
+**1** each needs BOSL2's stroke `text3d()`, `stroke()`, or `minkowski()`. The four
+that import and do not render: the two fillet Models above,
+`magnifica/v2_render_check.scad`, which fails in the module-precedence gap described
+at the top, and `bottle-base/bottle_base.scad`, whose label is shorter than the
+bend it is cut into.
 
 **A defect the text work left behind, and what it cost.** `is_2d` classifies a
 Model's shape for the ops that need a 2D child — `offset()` and `rotate_extrude()`
@@ -145,7 +159,10 @@ implemented (`bosl2-equivalents.md`, "VNF subset"), and the Model matches OpenSC
 
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by
-name (ADR-0013); the question is which refusals to turn into features.
+name (ADR-0013); the question is which refusals to turn into features. The `missing`
+column is the analysis as it was written, before several of these landed — `text`
+above all, which every Model that calls it still lists here — so the prose above is
+the current state and this table is the record of the gap as it was found.
 
 
 ## Models ordered by missing features
@@ -234,7 +251,7 @@ are `use`/`include` targets, which block a Model regardless of its own construct
 | `hull` | 8 | 2D convex hull is easy; 3D hull is a real algorithm | 2D feasible, 3D harder |
 | `import` | 7 | STL/STEP readers exist in OCCT, but ADR-0005 excludes them | feasible, needs an ADR decision |
 | `rotate_extrude` | 4 | `BRepPrimAPI_MakeRevol` on a planar face | feasible |
-| `text` | 4 | `StdPrs_BRepFont`/`StdPrs_BRepTextBuilder` over one bundled font; `halign` and `valign="baseline"` honoured, spacing and shaping refused | done, one font |
+| `text` | 4 | `StdPrs_BRepFont`/`StdPrs_BRepTextBuilder` over one bundled font; `halign` and all four `valign` frames honoured, spacing and shaping refused | done, one font |
 | `projection` | 3 | `cut=true` is `BRepAlgoAPI_Section`; `cut=false` needs HLR | cut=true feasible |
 | `surface` | 2 | heightmap needs a fitting surface builder, not bridged | not yet |
 | `minkowski` | 1 | no OCCT equivalent; a Minkowski sum is not an offset | no |
@@ -270,7 +287,7 @@ every other 2D feature consumes or produces a planar face.
 | feature | where | status |
 |---|---|---|
 | `square` / `circle` / `polygon` | `occt/sketch.rs` | done |
-| `text` | `occt/text.rs`, `engine/lib/text_metrics.ml` | done: `Text2D` from one bundled font, `halign` honoured, unsupported parameters refused by name |
+| `text` | `occt/text.rs`, `engine/lib/text_metrics.ml` | done: `Text2D` from one bundled font, `halign` and `valign` honoured, unsupported parameters refused by name |
 | `linear_extrude` | `occt/extrude.rs` | done |
 | `rotate_extrude` | `occt/revolve.rs` | done |
 | `offset` (2D, sharp join) | `occt/offset.rs` | done |
@@ -279,7 +296,7 @@ every other 2D feature consumes or produces a planar face.
 | `projection(cut=true)` | `occt/projection.rs` | done |
 | importer: `square`/`circle`/`polygon`/`linear_extrude` | `crates/scad-import` | done |
 | importer: `hull`/`offset`/`rotate_extrude`/`projection`/`resize` | `crates/scad-import` | done |
-| importer: `text` | `crates/scad-import` | done: `halign` sets `alignment`, `valign="baseline"` accepted, `spacing`, `direction`, `language`, `script` and unknown fonts refused by name |
+| importer: `text` | `crates/scad-import` | done: `halign` sets `alignment`, `valign` maps `"top"`/`"center"`/`"bottom"`/`"baseline"` onto OCCT's four frames (`docs/specs/text.md`), `spacing`, `direction`, `language`, `script` and unknown fonts refused by name |
 | BOSL2 modules | `crates/scad-import/src/bosl2/` | see `bosl2-equivalents.md` |
 | BOSL2 **function** forms | `crates/scad-import/src/bosl2/` | done: `circle`, `ellipse`, `ring`, `round_corners`, `arc` (point paths) and `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove` (4×4 matrices) |
 | `offset` (2D) | `occt/offset.rs` | done, both joins (round and sharp); chamfer refused by name |

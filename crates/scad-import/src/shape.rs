@@ -1,4 +1,6 @@
-use kernel_host::geometry::{EdgeTreatment, LoftLayer, OffsetJoin, SweepCap, TextAlignment};
+use kernel_host::geometry::{
+    EdgeTreatment, LoftLayer, OffsetJoin, SweepCap, TextAlignment, VerticalAlignment,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -42,6 +44,7 @@ pub enum Shape {
         font: String,
         size: f64,
         alignment: TextAlignment,
+        vertical_alignment: VerticalAlignment,
     },
     LinearExtrude {
         child: Box<Shape>,

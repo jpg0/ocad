@@ -3,7 +3,7 @@ use cxx::UniquePtr;
 use opencascade_sys as ffi;
 
 use super::{clone_shape, translated, Shape};
-use crate::geometry::TextAlignment;
+use crate::geometry::{TextAlignment, VerticalAlignment};
 
 pub use crate::fonts::BUNDLED_FONT_NAME;
 
@@ -51,6 +51,23 @@ fn place(shape: &ffi::topo_ds::TopoDS_Shape, frame: Frame) -> Result<Shape> {
     Ok(translated(shape, frame.origin))
 }
 
+fn horizontal_code(alignment: TextAlignment) -> u8 {
+    match alignment {
+        TextAlignment::Left => 0,
+        TextAlignment::Center => 1,
+        TextAlignment::Right => 2,
+    }
+}
+
+fn vertical_code(alignment: VerticalAlignment) -> u8 {
+    match alignment {
+        VerticalAlignment::Bottom => 0,
+        VerticalAlignment::Center => 1,
+        VerticalAlignment::Top => 2,
+        VerticalAlignment::TopFirstLine => 3,
+    }
+}
+
 pub(crate) fn text_2d(
     frame: Frame,
     label: &str,
@@ -59,6 +76,7 @@ pub(crate) fn text_2d(
     letter_spacing: Option<f64>,
     line_spacing: Option<f64>,
     alignment: TextAlignment,
+    vertical_alignment: VerticalAlignment,
 ) -> Result<Shape> {
     if !height.is_finite() || height <= 0.0 {
         bail!("Text2D needs a positive height, got {height}");
@@ -74,11 +92,11 @@ pub(crate) fn text_2d(
     if !builder.pin_mut().init_font(bytes, height) || !builder.is_ready() {
         bail!("the {font:?} font did not load at {height} mm");
     }
-    let built = match alignment {
-        TextAlignment::Left => builder.pin_mut().perform(label),
-        TextAlignment::Center => builder.pin_mut().perform_centered(label),
-        TextAlignment::Right => builder.pin_mut().perform_right(label),
-    };
+    let built = builder.pin_mut().perform_aligned(
+        label,
+        horizontal_code(alignment),
+        vertical_code(vertical_alignment),
+    );
     if !built {
         bail!("the {font:?} font produced no geometry for {label:?}");
     }
@@ -177,6 +195,7 @@ pub(crate) fn metrics_module() -> Result<String> {
 mod tests {
     use super::*;
     use crate::backends::occt::{bounding_box, face_count};
+    use crate::geometry::VerticalAlignment;
 
     fn built(label: &str) -> Shape {
         text_2d(
@@ -191,6 +210,7 @@ mod tests {
             None,
             None,
             TextAlignment::Left,
+            VerticalAlignment::Bottom,
         )
         .expect("the bundled font builds")
     }

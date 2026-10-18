@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use kernel_host::fonts::BUNDLED_FONT_NAME;
-use kernel_host::geometry::{OffsetJoin, TextAlignment};
+use kernel_host::geometry::{OffsetJoin, TextAlignment, VerticalAlignment};
 
 use crate::ast::{Pos, Stmt};
 use crate::bosl2::{attachments, shapes3d};
@@ -746,16 +746,19 @@ fn prim_text(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
             }
         },
     };
-    match args.named("valign").or_else(|| args.pos(4)) {
-        None | Some(Value::Undef) => {}
+    let vertical_alignment = match args.named("valign").or_else(|| args.pos(4)) {
+        None | Some(Value::Undef) => VerticalAlignment::Bottom,
         Some(value) => match value.as_str() {
-            Some("baseline") => {}
+            Some("bottom") => VerticalAlignment::Bottom,
+            Some("center" | "centre") => VerticalAlignment::Center,
+            Some("top") => VerticalAlignment::Top,
+            Some("baseline") => VerticalAlignment::TopFirstLine,
             other => {
                 return Err(Diag::eval(
                     pos,
                     format!(
-                        "text(): `valign` is refused other than \"baseline\", which is the frame \
-                         the Geometry tree carries; got {}",
+                        "text(): `valign` must be \"top\", \"center\", \"bottom\" or \"baseline\", \
+                         got {}",
                         other
                             .map(|name| format!("\"{name}\""))
                             .unwrap_or_else(|| value.type_name().to_string())
@@ -763,12 +766,13 @@ fn prim_text(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> {
                 ))
             }
         },
-    }
+    };
     Ok(Some(Shape::Text2D {
         text: label,
         font,
         size,
         alignment,
+        vertical_alignment,
     }))
 }
 

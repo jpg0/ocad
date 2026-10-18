@@ -1,4 +1,4 @@
-use kernel_host::geometry::{Op, TextAlignment};
+use kernel_host::geometry::{Op, TextAlignment, VerticalAlignment};
 use scad_import::{dsl, import, tree, Diag, Phase};
 
 fn shape(src: &str) -> scad_import::Shape {
@@ -43,6 +43,7 @@ fn text_is_a_text2d_at_the_frame_it_was_asked_for() {
             letter_spacing,
             line_spacing,
             alignment,
+            vertical_alignment,
         } => {
             assert_eq!(origin, [0.0, 0.0, 0.0]);
             assert_eq!(x_dir, [1.0, 0.0, 0.0]);
@@ -53,6 +54,7 @@ fn text_is_a_text2d_at_the_frame_it_was_asked_for() {
             assert_eq!(letter_spacing, None);
             assert_eq!(line_spacing, None);
             assert_eq!(alignment, TextAlignment::Left);
+            assert_eq!(vertical_alignment, VerticalAlignment::Bottom);
         }
         other => panic!("expected a Text2D, got {other:?}"),
     }
@@ -129,18 +131,43 @@ fn halign_picks_the_alignment_the_kernel_applies() {
 }
 
 #[test]
-fn valign_baseline_is_accepted_and_anything_else_is_refused_by_name() {
-    match root_op("text(\"hi\", valign=\"baseline\");") {
-        Op::Text2D { .. } => {}
-        other => panic!("expected a Text2D, got {other:?}"),
+fn valign_picks_the_occt_frame_the_name_names() {
+    for (value, want, serialized) in [
+        ("\"bottom\"", VerticalAlignment::Bottom, "bottom"),
+        ("\"center\"", VerticalAlignment::Center, "center"),
+        ("\"centre\"", VerticalAlignment::Center, "center"),
+        ("\"top\"", VerticalAlignment::Top, "top"),
+        (
+            "\"baseline\"",
+            VerticalAlignment::TopFirstLine,
+            "topfirstline",
+        ),
+    ] {
+        let src = format!("text(\"hi\", valign={value});");
+        match root_op(&src) {
+            Op::Text2D {
+                vertical_alignment, ..
+            } => assert_eq!(vertical_alignment, want, "{src}"),
+            other => panic!("{src}: expected a Text2D, got {other:?}"),
+        }
+        assert!(
+            json(&src).contains(&format!("\"vertical_alignment\":\"{serialized}\"")),
+            "{src}: {}",
+            json(&src)
+        );
     }
-    for value in ["top", "center", "bottom"] {
-        let src = format!("text(\"hi\", valign=\"{value}\");");
-        let d = diag(&src);
-        assert_eq!(d.phase, Phase::Eval);
-        assert!(d.message.contains("`valign`"), "{src}: {}", d.message);
-        assert!(d.message.contains(value), "{src}: {}", d.message);
+    for src in ["text(\"hi\");", "text(\"hi\", valign=undef);"] {
+        match root_op(src) {
+            Op::Text2D {
+                vertical_alignment, ..
+            } => assert_eq!(vertical_alignment, VerticalAlignment::Bottom, "{src}"),
+            other => panic!("{src}: expected a Text2D, got {other:?}"),
+        }
     }
+    let d = diag("text(\"hi\", valign=\"middle\");");
+    assert_eq!(d.phase, Phase::Eval);
+    assert!(d.message.contains("`valign`"), "{}", d.message);
+    assert!(d.message.contains("middle"), "{}", d.message);
 }
 
 #[test]
@@ -260,6 +287,37 @@ fn the_dsl_says_so_when_a_text_is_not_left_aligned() {
 }
 
 #[test]
+fn the_dsl_says_so_when_a_text_is_not_on_the_default_vertical_frame() {
+    for (value, named) in [
+        ("top", "top"),
+        ("center", "center"),
+        ("baseline", "baseline"),
+    ] {
+        let src = format!("text(\"hi\", valign=\"{value}\");");
+        let printed = printed(&src);
+        assert!(printed.contains("failwith"), "{src} -> {printed}");
+        assert!(printed.contains(named), "{src} -> {printed}");
+        assert!(!printed.contains("(text "), "{src} -> {printed}");
+    }
+    for src in [
+        "text(\"hi\");",
+        "text(\"hi\", valign=\"bottom\");",
+        "linear_extrude(2) text(\"hi\", valign=\"bottom\");",
+    ] {
+        assert!(
+            !printed(src).contains("failwith"),
+            "{src} -> {}",
+            printed(src)
+        );
+    }
+    let src = "linear_extrude(2) text(\"hi\", valign=\"top\");";
+    let printed = printed(src);
+    assert!(printed.contains("failwith"), "{src} -> {printed}");
+    assert!(printed.contains("(linear_extrude "), "{src} -> {printed}");
+    assert!(printed.contains("top"), "{src} -> {printed}");
+}
+
+#[test]
 fn a_string_is_printed_as_ocaml_escaping_it() {
     let printed = printed("text(\"a\\\"b\\\\c\\nd\");");
     assert!(
@@ -278,6 +336,7 @@ fn a_string_is_printed_as_ocaml_escaping_it() {
             letter_spacing: None,
             line_spacing: None,
             alignment: TextAlignment::Left,
+            vertical_alignment: VerticalAlignment::Bottom,
         }
     );
 }

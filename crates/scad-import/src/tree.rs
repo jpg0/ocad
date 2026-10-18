@@ -149,6 +149,7 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
             font,
             size,
             alignment,
+            vertical_alignment,
         } => Op::Text2D {
             origin: [0.0; 3],
             x_dir: [1.0, 0.0, 0.0],
@@ -159,6 +160,7 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
             letter_spacing: None,
             line_spacing: None,
             alignment: *alignment,
+            vertical_alignment: *vertical_alignment,
         },
         Shape::LinearExtrude {
             child,

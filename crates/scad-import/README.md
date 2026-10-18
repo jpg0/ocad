@@ -71,7 +71,7 @@ itself still never reaches the Geometry tree.
 | primitives | `cube`, `sphere`, `cylinder` (incl. `r1`/`r2` cones), `center=`, `r`/`d`/`r1`/`r2`/`d1`/`d2` |
 | 2D | `square` (scalar or `[w, d]`, `center=`), `circle` (`r`/`d`, `$fn` → `segments`), `polygon` (a single `points` outline, in order) |
 | extrusion | `linear_extrude` (`height=`, `center=`, `twist=`, `scale=`, `slices=`) over a 2D child; `rotate_extrude` (`angle=`, `$fn`) |
-| text | `text(...)` as a `Text2D` in the one bundled font: `size=`, `font=` (the bundled name, or absent), `halign=` sets the tree's alignment; `valign="baseline"` is the only vertical frame the tree carries, and `spacing` (unless 1), `direction`, `language`, `script`, an argument outside the signature, and any other font name are refused by name (`docs/specs/text.md`) |
+| text | `text(...)` as a `Text2D` in the one bundled font: `size=`, `font=` (the bundled name, or absent), `halign=` sets the tree's alignment, and `valign=` sets the tree's vertical alignment, one OCCT `Graphic3d_VerticalTextAlignment` frame per name (`"bottom"`, `"center"`, `"top"`, `"baseline"`; `docs/specs/text.md` has the mapping and where it diverges from OpenSCAD); `spacing` (unless 1), `direction`, `language`, `script`, an argument outside the signature, and any other font name are refused by name |
 | resolution | `projection(cut=true)` (a cross-section); `resize` (`newsize`, `auto=`) |
 | set ops | `hull` (2D and 3D convex hull); `offset` — the round join for the positional form and `r=`, the sharp (mitered) join for `delta=` |
 | transforms | `translate`, `rotate` (Euler and axis-angle), `scale`, `mirror`, `multmatrix` (any affine matrix, shear included) |

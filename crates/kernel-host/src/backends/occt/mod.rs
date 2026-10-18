@@ -103,6 +103,7 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             letter_spacing,
             line_spacing,
             alignment,
+            vertical_alignment,
         } => text::text_2d(
             text::Frame {
                 origin: *origin,
@@ -115,6 +116,7 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Shape>) -> Result<Sh
             *letter_spacing,
             *line_spacing,
             *alignment,
+            *vertical_alignment,
         )?,
         Op::LinearExtrude {
             child,

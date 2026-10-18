@@ -92,6 +92,8 @@ pub enum Op {
         line_spacing: Option<f64>,
         #[serde(default)]
         alignment: TextAlignment,
+        #[serde(default)]
+        vertical_alignment: VerticalAlignment,
     },
     LinearExtrude {
         child: NodeId,
@@ -174,6 +176,16 @@ pub enum TextAlignment {
     Left,
     Center,
     Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VerticalAlignment {
+    #[default]
+    Bottom,
+    Center,
+    Top,
+    TopFirstLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
