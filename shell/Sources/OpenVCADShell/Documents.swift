@@ -14,6 +14,8 @@ final class Document {
     let scrollView: NSScrollView
     let tabItem: NSTabViewItem
 
+    var onTitleChange: ((Document) -> Void)?
+
     private var suggestedName: String?
 
     init(language: DocumentLanguage, source: String, url: URL?, suggestedName: String? = nil) {
@@ -53,10 +55,13 @@ final class Document {
 
     var name: String { url?.lastPathComponent ?? suggestedName ?? language.defaultName }
 
+    var title: String { (isEdited ? "• " : "") + name }
+
     var source: String { textView.string }
 
     func refreshLabel() {
-        tabItem.label = (isEdited ? "• " : "") + name
+        tabItem.label = title
+        onTitleChange?(self)
     }
 
     func setURL(_ url: URL?) {

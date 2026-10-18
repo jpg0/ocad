@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 {
     private var window: NSWindow!
     private var tabView: NSTabView!
+    private var tabStrip: TabStrip!
     private var sceneView: SCNView!
     private var status: NSTextField!
     private var content = SCNNode()
@@ -403,18 +404,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         tabView = NSTabView()
         tabView.translatesAutoresizingMaskIntoConstraints = false
-        tabView.tabViewType = .topTabsBezelBorder
+        tabView.tabViewType = .noTabsNoBorder
         tabView.delegate = self
+
+        tabStrip = TabStrip()
+        tabStrip.translatesAutoresizingMaskIntoConstraints = false
+        tabStrip.onSelect = { [weak self] document in self?.select(document) }
+        tabStrip.onClose = { [weak self] document in self?.close(document) }
 
         badge = BadgeView()
         badge.translatesAutoresizingMaskIntoConstraints = false
 
         let editorPane = NSView()
         editorPane.translatesAutoresizingMaskIntoConstraints = false
+        editorPane.addSubview(tabStrip)
         editorPane.addSubview(tabView)
         editorPane.addSubview(badge)
         NSLayoutConstraint.activate([
-            tabView.topAnchor.constraint(equalTo: editorPane.topAnchor),
+            tabStrip.topAnchor.constraint(equalTo: editorPane.topAnchor),
+            tabStrip.leadingAnchor.constraint(equalTo: editorPane.leadingAnchor),
+            tabStrip.trailingAnchor.constraint(equalTo: editorPane.trailingAnchor),
+            tabStrip.heightAnchor.constraint(equalToConstant: TabStrip.height),
+            tabView.topAnchor.constraint(equalTo: tabStrip.bottomAnchor),
             tabView.leadingAnchor.constraint(equalTo: editorPane.leadingAnchor),
             tabView.trailingAnchor.constraint(equalTo: editorPane.trailingAnchor),
             tabView.bottomAnchor.constraint(equalTo: editorPane.bottomAnchor),
@@ -664,6 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     ) -> Document {
         let doc = Document(language: language, source: source, url: url, suggestedName: suggestedName)
         doc.textView.delegate = self
+        doc.onTitleChange = { [weak self] document in self?.tabStrip.refresh(document) }
         doc.isEdited = edited
         doc.refreshLabel()
         documents.append(doc)
@@ -683,6 +695,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func activate(_ doc: Document) {
+        tabStrip.show(documents, selected: doc)
         window.representedURL = doc.url
         window.title = doc.name
         window.isDocumentEdited = documents.contains { $0.isEdited }
@@ -863,6 +876,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     @objc private func closeTab() {
         guard let doc = activeDocument else { return }
+        close(doc)
+    }
+
+    private func close(_ doc: Document) {
         if doc.isEdited {
             switch promptSave(doc) {
             case .cancel: return

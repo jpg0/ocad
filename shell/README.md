@@ -98,8 +98,12 @@ the real warm Engine pool and the real Kernel.
   that is already open is selected rather than duplicated. Save (⌘S) / Save As
   (⇧⌘S) keep the document's own extension; Close Tab (⌘W) closes one tab — the
   last one closes the window. Unsaved changes are asked about per tab before
-  close/quit. Not an `NSDocument` app — the window's `representedURL` gives the
-  title bar its file name (and edited dot).
+  close/quit. Every tab also draws its own **✕**, named with the document it
+  closes and closing it through that same path; the strip is the Shell's own
+  view (`TabStrip` over a `.noTabsNoBorder` tab view), because `NSTabView` has no
+  close button and reports no tab geometry to hang one on. Not an `NSDocument`
+  app — the window's `representedURL` gives the title bar its file name (and
+  edited dot).
 - The Engine is a **warm pool** (ADR-0010); one `Pipeline` holds it for the app's
   lifetime, so an edit costs ~3 ms, not a process spawn.
 - **Fidelity is shown, not hidden.** A Model that looks right but degraded to
