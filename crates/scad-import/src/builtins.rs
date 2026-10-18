@@ -285,7 +285,10 @@ pub(crate) fn call_function(
         "is_bool" => Value::Bool(matches!(args.pos(0), Some(Value::Bool(_)))),
         "is_num" => Value::Bool(matches!(args.pos(0), Some(Value::Num(_)))),
         "is_string" => Value::Bool(matches!(args.pos(0), Some(Value::Str(_)))),
-        "is_list" => Value::Bool(matches!(args.pos(0), Some(Value::List(_)))),
+        "is_list" => Value::Bool(matches!(
+            args.pos(0),
+            Some(Value::List(_)) | Some(Value::Vnf(_))
+        )),
         "is_function" => Value::Bool(matches!(args.pos(0), Some(Value::Function(_)))),
         "version" => Value::list(vec![Value::Num(2019.0), Value::Num(5.0), Value::Num(0.0)]),
         _ if crate::bosl2::is_bosl2_function(name) => {

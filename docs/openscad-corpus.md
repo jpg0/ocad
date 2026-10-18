@@ -178,10 +178,26 @@ The Model matches OpenSCAD at 49420.02 mm³ with identical bounds.
 
 `scaled-dome/scaled_dome.scad` now realises: the BOSL2 `sphere()` function, `top_half`/
 `bottom_half` on a VNF, `zmove`/`zscale` with `p=` and `vnf_polyhedron` are
-implemented (`bosl2-equivalents.md`, "VNF subset"), and the Model matches OpenSCAD at
-5863.11 mm³ with identical bounds. `tap-button/tap_button.v2.scad` realises too: `cyl()` and
-`xrot`/`yrot`/`zrot` as functions and `vnf_bend` are implemented, and it renders at
-1273.74 mm³ against OpenSCAD's 1272.86 (+0.07%) with identical bounds.
+implemented (`bosl2-equivalents.md`, "VNF subset"). `tap-button/tap_button.v2.scad`
+realises too: `cyl()` and `xrot`/`yrot`/`zrot` as functions and `vnf_bend` are
+implemented. Both render, and the corpus holds at 57 and 54.
+
+**Those two Models no longer reproduce OpenSCAD's mesh, and that is the VNF pass's
+one trade.** A VNF idiom now lowers to the op it means, so a dome built out of VNFs
+becomes a sphere and an intersection rather than a `Polyhedron` of BOSL2's facets:
+`scaled-dome` converts to 17.7 KB where it was 28.7 KB and carries one mesh where it
+carried two, and `tap-button` to 288 KB and eight meshes where it was 458 KB and
+seventeen. The cost is that `$fn` stops mattering for the lowered geometry — which
+is ADR-0013's rule for primitives already, since ADR-0009 defers faceting — so
+`scaled-dome` reads **5936.92 mm³ against OpenSCAD's 5863.11 (+1.26%)** where it read
+0.000%, and `tap-button` **1278.46 against 1272.86 (+0.44%)** where it read +0.07%.
+Neither is less accurate: `scaled-dome`'s `sphere()` takes the default `$fa`/`$fs`,
+so OpenSCAD renders a coarse mesh of a solid that encloses 5964.11 mm³, and the
+Model is now that solid — which is also why its bounds reach y = ±15.0000 where
+OpenSCAD's inscribed mesh stops at ±14.9178, 0.082 mm short. `tap-button`'s bounds
+are unchanged, to 0.00000 mm, and both render at fewer triangles (`scaled-dome`
+596 → 652, `tap-button` 7400 → 6927, the analytic surfaces tessellating to their own
+shape rather than to BOSL2's facets).
 
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by

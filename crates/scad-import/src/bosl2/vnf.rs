@@ -15,6 +15,7 @@ const WELD: f64 = 1e-7;
 pub(crate) struct Vnf {
     pub(super) points: Vec<[f64; 3]>,
     pub(super) faces: Vec<Vec<usize>>,
+    pub(super) shape: Option<Shape>,
 }
 
 impl Vnf {
@@ -29,7 +30,10 @@ impl Vnf {
             .iter()
             .map(|f| Value::list(f.iter().map(|i| Value::Num(*i as f64)).collect()))
             .collect();
-        Value::list(vec![Value::list(points), Value::list(faces)])
+        Value::vnf(
+            Value::list(vec![Value::list(points), Value::list(faces)]),
+            self.shape.clone(),
+        )
     }
 }
 
@@ -83,6 +87,7 @@ impl Welder {
 
 pub(crate) fn looks_like_vnf(value: &Value) -> bool {
     match value {
+        Value::Vnf(_) => true,
         Value::List(items) if items.len() == 2 => match (&items[0], &items[1]) {
             (Value::List(points), Value::List(_)) => match points.first() {
                 None => true,
@@ -102,6 +107,7 @@ pub(super) fn read(value: &Value, pos: Pos, ctx: &str) -> Result<Vnf, Diag> {
             format!("{ctx}: expected a VNF, a [points, faces] pair"),
         ));
     }
+    let shape = value.as_vnf().and_then(|v| v.shape.clone());
     let items = value.as_list().ok_or_else(|| bad("is not a list"))?;
     let raw_points = items[0].as_list().ok_or_else(|| bad("has no point list"))?;
     let raw_faces = items[1].as_list().ok_or_else(|| bad("has no face list"))?;
@@ -128,7 +134,11 @@ pub(super) fn read(value: &Value, pos: Pos, ctx: &str) -> Result<Vnf, Diag> {
         }
         faces.push(out);
     }
-    Ok(Vnf { points, faces })
+    Ok(Vnf {
+        points,
+        faces,
+        shape,
+    })
 }
 
 pub(crate) fn sphere(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
@@ -217,7 +227,12 @@ pub(crate) fn sphere(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
             ]);
         }
     }
-    Ok(Vnf { points, faces }.to_value())
+    Ok(Vnf {
+        points,
+        faces,
+        shape: Some(Shape::Sphere(radius)),
+    }
+    .to_value())
 }
 
 pub(crate) fn half(name: &str, args: &EArgs, pos: Pos) -> Result<Value, Diag> {
@@ -256,7 +271,41 @@ pub(crate) fn half(name: &str, args: &EArgs, pos: Pos) -> Result<Value, Diag> {
         [0.0, 0.0, -1.0, -z]
     };
     let vnf = read(target, pos, &ctx)?;
-    Ok(halfspace(&vnf, plane, pos, &ctx)?.to_value())
+    let mut cut = halfspace(&vnf, plane, pos, &ctx)?;
+    cut.shape = match (&vnf.shape, name) {
+        (Some(shape), _) => half_mask(&vnf.points, name == "top_half", z)
+            .map(|mask| shape.clone().intersection(mask)),
+        (None, _) => None,
+    };
+    Ok(cut.to_value())
+}
+
+fn half_mask(points: &[[f64; 3]], keep_above: bool, z: f64) -> Option<Shape> {
+    if points.is_empty() {
+        return None;
+    }
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in points {
+        for (i, c) in p.iter().enumerate() {
+            lo[i] = lo[i].min(*c);
+            hi[i] = hi[i].max(*c);
+        }
+    }
+    let side = [
+        hi[0] - lo[0],
+        hi[1] - lo[1],
+        hi[2] - lo[2],
+        (hi[2] - z).abs(),
+        (z - lo[2]).abs(),
+    ]
+    .into_iter()
+    .fold(0.0, f64::max)
+    .max(1e-6);
+    let cx = (lo[0] + hi[0]) / 2.0;
+    let cy = (lo[1] + hi[1]) / 2.0;
+    let z0 = if keep_above { z } else { z - side };
+    Some(Shape::Cube([side, side, side]).translate([cx - side / 2.0, cy - side / 2.0, z0]))
 }
 
 fn halfspace(vnf: &Vnf, plane: [f64; 4], pos: Pos, ctx: &str) -> Result<Vnf, Diag> {
@@ -326,6 +375,7 @@ fn halfspace(vnf: &Vnf, plane: [f64; 4], pos: Pos, ctx: &str) -> Result<Vnf, Dia
     Ok(Vnf {
         points: welder.points,
         faces,
+        shape: None,
     })
 }
 
@@ -388,6 +438,7 @@ fn assemble_cap(edges: &[(usize, usize)], pos: Pos, ctx: &str) -> Result<Vec<usi
 pub(crate) fn transform(
     target: &Value,
     apply: impl Fn([f64; 3]) -> [f64; 3],
+    shape_apply: impl Fn(Shape) -> Option<Shape>,
     mirrors: bool,
     pos: Pos,
     ctx: &str,
@@ -403,6 +454,7 @@ pub(crate) fn transform(
                 face.reverse();
             }
         }
+        vnf.shape = vnf.shape.and_then(shape_apply);
         return Ok(vnf.to_value());
     }
     if let Ok(point) = target.as_vec3(false) {
@@ -444,6 +496,9 @@ pub(crate) fn polyhedron(args: &EArgs, pos: Pos) -> Result<Option<Shape>, Diag> 
     let vnf = read(target, pos, "vnf_polyhedron()")?;
     if vnf.faces.is_empty() {
         return Ok(None);
+    }
+    if let Some(shape) = vnf.shape {
+        return Ok(Some(shape));
     }
     let value = vnf.to_value();
     let items = value.as_list().unwrap_or_default();

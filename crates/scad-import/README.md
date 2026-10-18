@@ -136,6 +136,13 @@ cut outline), `vnf_bend` on any axis, `zmove`/`zscale`, the axis moves and
 the rounded and cone-chamfered `cyl()` forms and cuts that leave several outlines
 are refused by name (`docs/bosl2-equivalents.md`).
 
+A VNF reads as that list — `vnf[0]`, `len(vnf)`, `is_list(vnf)` — but it also
+carries the op tree its idioms mean, so `vnf_polyhedron` emits a sphere, a cylinder
+or a half-space intersection rather than a `Polyhedron`, and a Model built out of
+VNFs converts to ops instead of a wall of points. The mesh is kept where no op says
+the same thing: a chamfered `cyl()`, `vnf_bend`, a VNF built by hand, and anything
+put through a non-uniform `zscale`.
+
 `ring(angle=…)` builds a partial ring as a filled region: the module hands BOSL2's
 open path to `region()`, so the importer emits the same `Polygon` that
 `polygon(ring(…))` does.

@@ -656,6 +656,11 @@ pub(crate) fn call_function(name: &str, args: &EArgs, pos: Pos) -> Result<Value,
                 point[index] += sign * amount;
                 point
             },
+            |shape| {
+                let mut delta = [0.0; 3];
+                delta[index] = sign * amount;
+                Some(shape.translate(delta))
+            },
             false,
             pos,
             &format!("{name}()"),
@@ -696,7 +701,18 @@ fn rotate_function(name: &str, args: &EArgs, pos: Pos) -> Result<Value, Diag> {
         .or_else(|| args.pos(1))
         .filter(|v| !v.is_undef());
     if let Some(target) = target {
-        return super::vnf::transform(target, apply, false, pos, &format!("{name}()"));
+        return super::vnf::transform(
+            target,
+            apply,
+            |shape| {
+                let mut angles = [0.0; 3];
+                angles[name_axis(name)] = angle;
+                Some(shape.rotate(angles))
+            },
+            false,
+            pos,
+            &format!("{name}()"),
+        );
     }
     let columns = [apply([1.0, 0.0, 0.0]), apply([0.0, 1.0, 0.0]), apply([0.0, 0.0, 1.0])];
     let mut matrix = [0.0f64; 16];
@@ -755,6 +771,7 @@ fn zscale_function(args: &EArgs, pos: Pos) -> Result<Value, Diag> {
                 point[2] = cp + (point[2] - cp) * z;
                 point
             },
+            |shape| (z == 1.0).then_some(shape),
             z < 0.0,
             pos,
             "zscale()",

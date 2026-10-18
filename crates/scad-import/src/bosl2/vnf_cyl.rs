@@ -2,6 +2,7 @@ use crate::ast::Pos;
 use crate::builtins::{cos_degrees, sin_degrees};
 use crate::diag::Diag;
 use crate::eval::EArgs;
+use crate::shape::Shape;
 use crate::value::{Env, Value};
 
 use super::shapes2d::segs_of;
@@ -143,6 +144,21 @@ pub(crate) fn cyl(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
         }
         chamfered(bottom, l, chamfer1, chamfer2, sides)
     };
+    if chamfer1 == 0.0 && chamfer2 == 0.0 {
+        let solid = if (bottom - top).abs() <= 1e-12 {
+            Shape::Cylinder {
+                radius: bottom,
+                height: l,
+            }
+        } else {
+            Shape::Cone {
+                radius_bottom: bottom,
+                radius_top: top,
+                height: l,
+            }
+        };
+        vnf.shape = Some(solid.translate([0.0, 0.0, rise - l / 2.0]));
+    }
     for p in vnf.points.iter_mut() {
         p[2] += rise;
     }
@@ -165,7 +181,11 @@ fn plain(bottom: f64, top: f64, l: f64, sides: usize) -> Vnf {
         faces.push(vec![i, (i + 1) % sides, (i + 1) % sides + sides]);
     }
     faces.push((0..sides).map(|i| sides + i).collect());
-    Vnf { points, faces }
+    Vnf {
+        points,
+        faces,
+        shape: None,
+    }
 }
 
 fn chamfered(radius: f64, l: f64, chamfer1: f64, chamfer2: f64, sides: usize) -> Vnf {
@@ -217,5 +237,9 @@ fn chamfered(radius: f64, l: f64, chamfer1: f64, chamfer2: f64, sides: usize) ->
     if let Some(last) = rings.last().filter(|r| r.len() > 1) {
         faces.push(last.clone());
     }
-    Vnf { points, faces }
+    Vnf {
+        points,
+        faces,
+        shape: None,
+    }
 }

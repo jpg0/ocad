@@ -293,6 +293,30 @@ else on a VNF is refused by name:
 - `vnf_polyhedron(vnf)` lowers to the tree's `Polyhedron`; an empty VNF renders
   nothing, and any argument other than `vnf` and `convexity` is refused.
 
+A VNF still reads as the `[points, faces]` list it is — `vnf[0]`, `len(vnf)`,
+`is_list(vnf)`, `concat` and `for` all work on it — but it now also carries the
+**op tree its idioms mean**, and `vnf_polyhedron` emits that op tree instead of the
+mesh. `sphere()` and a plain `cyl()` become the primitive they are, a
+`top_half`/`bottom_half` becomes an `Intersection` with a half-space cube sized from
+the mesh's own bounds (the same recipe the module form uses, but measured rather
+than a fixed 100), and the `p=` moves, rotations and `zscale` become the transform
+they are. So a Model that builds a dome out of VNFs converts to spheres,
+intersections and transforms rather than to a wall of points.
+
+The mesh is kept — and `vnf_polyhedron` emits a `Polyhedron` — wherever no op says
+the same thing: a chamfered `cyl()`, `vnf_bend`, a VNF the Model built by hand, and
+anything put through a non-uniform `zscale`. That last one is deliberate: the
+Kernel's non-uniform scale is a general transform, which OCCT evaluates by
+approximating the curved geometry, so the exact mesh is the better operand
+(`occt-backend-plan.md`, "A general transform makes a solid approximate").
+
+Lowering changes what the geometry *is*: an analytic solid is the ideal shape, so
+`$fn` stops mattering for it. That is ADR-0013's rule for primitives already
+(ADR-0009 defers faceting), and it is why the two VNF Models no longer reproduce
+OpenSCAD's mesh exactly — `scaled-dome` reads +1.26% where it read 0.000%, because
+OpenSCAD renders BOSL2's default-`$fa`/`$fs` mesh and the Model is now the solid
+that mesh approximates (`openscad-corpus.md`).
+
 ### `stroke`
 
 `stroke(path, width, closed, endcaps, endcap1, endcap2, joints)` is built from the

@@ -194,6 +194,28 @@ themselves do not, because `clone_shape` is a shallow
   at **−0.46%**: `hull()` samples its child at a hard-coded `deg 5`, and refining
   the request's `deg` does not move it (deg 15, 5 and 2 all give 435042.292 against
   436803.743 converged at `$fn=1000`).
+- **A general transform makes a solid approximate, and the next boolean can fail.**
+  A non-uniform `Scale` cannot be a `gp_Trsf`, so `scaled()` goes through
+  `apply_general_transform` (`gp_GTrsf`), which OCCT answers by approximating the
+  curved geometry. Two solids that met on an exactly coincident face therefore no
+  longer meet exactly, and a union of them comes back with open edges:
+
+  ```scad
+  $fn=50;
+  module hem() { intersection() { sphere(12.5); translate([-12.5,-12.5,0]) cube([25,25,25]); } }
+  union() {
+    translate([0,0,3.125]) scale([1,1,0.5]) intersection() { hem(); translate([-12.5,-12.5,6.25]) cube([25,25,25]); }
+    intersection() { hem(); translate([-12.5,-12.5,-18.75]) cube([25,25,25]); }
+  }
+  ```
+
+  refused by the dropped-operand guard as "3 of its 8 edges are not shared by
+  exactly two faces". The same union without the `scale` renders, and the same
+  union with the scaled half expressed as the `Polyhedron` of its own points
+  renders — the mesh's shared boundary is exact where the transformed surface's is
+  not. This is why the importer keeps the mesh through a non-uniform `zscale`
+  (`bosl2-equivalents.md`, "VNF subset"); the fix, if it is wanted, is a fuzzy or
+  tolerance-repaired boolean, which is the same work as Known gaps 2 and 3.
 
 ### A crash that was fixed
 

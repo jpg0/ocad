@@ -204,6 +204,7 @@ pub(crate) fn bend(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
         return Ok(Vnf {
             points: Vec::new(),
             faces: Vec::new(),
+            shape: None,
         }
         .to_value());
     }
@@ -303,6 +304,7 @@ pub(crate) fn bend(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
     Ok(Vnf {
         points: bent,
         faces,
+        shape: None,
     }
     .to_value())
 }

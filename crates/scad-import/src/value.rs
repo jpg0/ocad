@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ast::{Expr, Param};
+use crate::shape::Shape;
 
 const MAX_RANGE_LEN: f64 = 5_000_000.0;
 
@@ -15,6 +16,12 @@ pub enum Value {
     List(Rc<Vec<Value>>),
     Range { start: f64, step: f64, end: f64 },
     Function(Rc<Closure>),
+    Vnf(Rc<VnfValue>),
+}
+
+pub struct VnfValue {
+    pub list: Value,
+    pub shape: Option<Shape>,
 }
 
 pub struct Closure {
@@ -36,6 +43,17 @@ impl Value {
 
     pub fn num(n: f64) -> Value {
         Value::Num(n)
+    }
+
+    pub fn vnf(list: Value, shape: Option<Shape>) -> Value {
+        Value::Vnf(Rc::new(VnfValue { list, shape }))
+    }
+
+    pub fn as_vnf(&self) -> Option<&VnfValue> {
+        match self {
+            Value::Vnf(v) => Some(v),
+            _ => None,
+        }
     }
 
     pub fn truthy(&self) -> bool {
@@ -78,6 +96,7 @@ impl Value {
             Value::List(items) => Some(items.len()),
             Value::Str(s) => Some(s.chars().count()),
             Value::Range { .. } => self.as_list().map(|l| l.len()),
+            Value::Vnf(_) => Some(2),
             _ => None,
         }
     }
@@ -90,6 +109,7 @@ impl Value {
         match self {
             Value::List(items) => Some((**items).clone()),
             Value::Range { start, step, end } => Some(range_values(*start, *step, *end)),
+            Value::Vnf(v) => v.list.as_list(),
             Value::Num(_) | Value::Bool(_) | Value::Str(_) | Value::Undef | Value::Function(_) => {
                 None
             }
@@ -147,6 +167,7 @@ impl Value {
             Value::List(_) => "list",
             Value::Range { .. } => "range",
             Value::Function(_) => "function",
+            Value::Vnf(_) => "list",
         }
     }
 
@@ -166,6 +187,7 @@ impl Value {
                 let inner: Vec<String> = items.iter().map(Value::display).collect();
                 format!("[{}]", inner.join(", "))
             }
+            Value::Vnf(v) => v.list.display(),
         }
     }
 
