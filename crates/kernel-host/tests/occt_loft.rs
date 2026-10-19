@@ -365,3 +365,47 @@ fn a_loft_of_a_profile_that_is_not_a_polygon_is_refused() {
     ));
     assert!(error.contains("three points"), "{error}");
 }
+
+#[test]
+#[ignore = "the Kernel's loft cannot rule between layers whose offset edge counts differ, and the \
+            faceted fallback that pairs them makes slivers the mesher then refuses; see \
+            docs/occt-backend-plan.md"]
+fn a_loft_whose_layers_offset_into_different_edge_counts_is_refused() {
+    let profile = vec![
+        [62.0, -64.0],
+        [-20.0, -79.0],
+        [-18.21695687490307, -77.21695687490308],
+        [-17.978439388744953, -77.04064751825607],
+        [-17.698697487366648, -76.94205720910898],
+        [60.0, -62.0],
+        [60.0, -32.0],
+        [2.414213562373095, -32.0],
+        [2.0315301300080044, -31.923879532511286],
+        [1.7071067811865472, -31.707106781186546],
+        [0.0, -30.0],
+        [62.0, -30.0],
+    ];
+    let layers = vec![
+        (-0.990234375, 0.0),
+        (-0.68359375, 0.048828125),
+        (-0.408203125, 0.189453125),
+        (-0.189453125, 0.408203125),
+        (-0.048828125, 0.6845703125),
+        (0.0, 0.990234375),
+        (0.0, 11.009765625),
+        (-0.048828125, 11.3154296875),
+        (-0.189453125, 11.591796875),
+        (-0.408203125, 11.810546875),
+        (-0.68359375, 11.951171875),
+        (-0.990234375, 12.0),
+    ];
+    let tree = loft(profile, layers, OffsetJoin::Round, true);
+    let mesh = realize(&tree).mesh;
+    assert!(is_closed(&mesh), "the loft is not closed");
+    let openscad = 3970.6350;
+    let got = signed_volume(&mesh);
+    assert!(
+        (got - openscad).abs() / openscad < 0.03,
+        "volume {got} against OpenSCAD's offset_sweep of the same profile at {openscad}"
+    );
+}

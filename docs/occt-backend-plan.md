@@ -205,9 +205,22 @@ themselves do not, because `clone_shape` is a shallow
   then rejects. It is what stops `polyRoundExtrude` from lowering to a sweep, since
   Round-Anything's own `polyhedron` renders those Models today and lowering them would
   trade a working mesh for a refused sweep — `treadmill-clip/treadmill_ipad_clip_new_v2.scad`
-  is the Model that shows it. The fix is a band built by matching the two layers'
-  outlines instead of handing OCCT two wires it cannot pair, and `is_band` already
-  validates the volume, so a fallback is checkable.
+  is the Model that shows it, and
+  `a_loft_whose_layers_offset_into_different_edge_counts_is_refused` in
+  `crates/kernel-host/tests/occt_loft.rs` is the reproducer, kept `#[ignore]`d.
+
+  Two ways to pair the layers were tried and both fail, so the next attempt should
+  start from these rather than repeat them. **Sharing the wires' vertices** (the
+  Hull/Polyhedron face-soup repair) does not help — `ThruSections` still refuses, so
+  the edge *counts*, not the topology, are what it cannot pair. **Cutting both wires
+  at corresponding corners** — the profile's own corner offsets, or the union of the
+  two wires' vertices — does give the layers the same structure, but the band OCCT
+  then rules is rejected by `is_band`, and cutting by a *facet* instead (resample both
+  wires to N points and let `ThruSections` rule between polylines, which needs no
+  pairing at all and renders the reproducer at 15° and 3978.31 mm³) builds sliver
+  faces that `BRepMesh_IncrementalMesh` refuses at `deg 5` — the gap already recorded
+  below. So the faceted band trades a refused sweep for a refused mesh, and neither is
+  a fix.
 - **A general transform makes a solid approximate, and the next boolean can fail.**
   A non-uniform `Scale` cannot be a `gp_Trsf`, so `scaled()` goes through
   `apply_general_transform` (`gp_GTrsf`), which OCCT answers by approximating the
