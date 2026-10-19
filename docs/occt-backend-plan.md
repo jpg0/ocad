@@ -221,6 +221,18 @@ themselves do not, because `clone_shape` is a shallow
   faces that `BRepMesh_IncrementalMesh` refuses at `deg 5` — the gap already recorded
   below. So the faceted band trades a refused sweep for a refused mesh, and neither is
   a fix.
+
+  The faceted band was then instrumented, and it rules out the obvious next idea: it
+  is **96 four-edge side faces plus two 96-edge caps**, and the face the mesher
+  refuses is *face 3, a side quad* — so the caps are not what makes slivers, and
+  rebuilding them from the original layer outlines (which would need the shell
+  assembled from shared edges, as `hull.rs` does) would not help. What is left is the
+  resampling itself: it picks each of the N points by snapping to the nearest dense
+  sample, so two consecutive points can land on the *same* sample and the quad between
+  them is degenerate, and its wrap-around at the start of the wire is where the first
+  such quad appears. Interpolating between samples instead of snapping is the next
+  thing to try, and it is small — but it has to handle the wrap, and a first attempt
+  at it made the reproducer fail at `deg 15` as well, so it is not yet right.
 - **A general transform makes a solid approximate, and the next boolean can fail.**
   A non-uniform `Scale` cannot be a `gp_Trsf`, so `scaled()` goes through
   `apply_general_transform` (`gp_GTrsf`), which OCCT answers by approximating the
