@@ -1,0 +1,283 @@
+pub mod geomdiff;
+pub mod leaktest;
+pub mod meshcheck;
+pub mod render;
+pub mod section;
+pub mod verify;
+
+use anyhow::{bail, Result};
+use kernel_host::Backend;
+use serde_json::{json, Map, Value};
+
+use crate::model::{spec_from_tool_args, ModelSpec, Rendered, Renderer};
+
+pub fn dispatch(
+    renderer: &mut Renderer,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, String> {
+    let result = match name {
+        "render" => render::run(renderer, args),
+        "meshcheck" => meshcheck::run(renderer, args),
+        "section" => section::run(renderer, args),
+        "leaktest" => leaktest::run(renderer, args),
+        "geomdiff" => geomdiff::run(renderer, args),
+        "verify" => verify::run(renderer, args),
+        other => {
+            return Err(format!(
+            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff or verify"
+        ))
+        }
+    };
+    result.map_err(|error| format!("{error:#}"))
+}
+
+pub fn common(
+    renderer: &mut Renderer,
+    args: &Map<String, Value>,
+) -> Result<(ModelSpec, Rendered, Backend)> {
+    let spec = spec_from_tool_args(args)?;
+    let deg = degree(args, renderer)?;
+    let backend = backend(renderer, args)?;
+    let rendered = renderer.render(&spec, deg, backend)?;
+    Ok((spec, rendered, backend))
+}
+
+pub fn degree(args: &Map<String, Value>, renderer: &Renderer) -> Result<f64> {
+    let value = optional_number(args, "deg")?.unwrap_or(renderer.deg);
+    if !value.is_finite() || value <= 0.0 {
+        bail!("deg must be positive");
+    }
+    Ok(value)
+}
+
+pub fn backend(renderer: &Renderer, args: &Map<String, Value>) -> Result<Backend> {
+    renderer.backend(args.get("backend").and_then(Value::as_str))
+}
+
+pub fn number(args: &Map<String, Value>, key: &str, default: f64) -> Result<f64> {
+    Ok(optional_number(args, key)?.unwrap_or(default))
+}
+
+pub fn optional_number(args: &Map<String, Value>, key: &str) -> Result<Option<f64>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("{key} must be a number")),
+    }
+}
+
+pub fn integer(args: &Map<String, Value>, key: &str, default: usize) -> Result<usize> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => {
+            let number = value
+                .as_f64()
+                .ok_or_else(|| anyhow::anyhow!("{key} must be a number"))?;
+            if number < 0.0 {
+                bail!("{key} must not be negative");
+            }
+            Ok(number as usize)
+        }
+    }
+}
+
+pub fn boolean(args: &Map<String, Value>, key: &str, default: bool) -> Result<bool> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| anyhow::anyhow!("{key} must be a boolean")),
+    }
+}
+
+pub fn bounds_json(bounds: Option<(crate::mesh::V3, crate::mesh::V3)>) -> Value {
+    match bounds {
+        Some((lo, hi)) => json!({ "min": lo, "max": hi }),
+        None => Value::Null,
+    }
+}
+
+pub fn list() -> Value {
+    json!([
+        tool(
+            "render",
+            "Render an OpenVCAD (.ml/.ocad) or OpenSCAD (.scad) model to a mesh and report \
+             its triangle count, bounds, volume and Kernel fidelity. Use this first to confirm \
+             the model evaluates; every other tool renders through the same path.",
+            schema(
+                json!({
+                    "out": { "type": "string", "description": "Write a binary STL here as well." }
+                }),
+                vec![],
+                true
+            )
+        ),
+        tool(
+            "meshcheck",
+            "Check whether a rendered mesh is a solid: open edges, non-manifold edges (parts \
+             meeting at zero thickness), winding consistency, loose bodies, volume and Euler \
+             characteristic. Run this before geomdiff: a boolean over a non-watertight solid \
+             invents volume.",
+            schema(
+                json!({
+                    "list": { "type": "integer", "description": "How many bad edges to sample (default 10)." }
+                }),
+                vec![],
+                true
+            )
+        ),
+        tool(
+            "section",
+            "Cut a model with planes and report closed loops, material area, perimeter and the \
+             thinnest wall in each plane, with the point where it occurs. A gap or a wall thinner \
+             than a nozzle is invisible from outside; this is where it shows.",
+            schema(
+                json!({
+                    "planes": {
+                        "type": "array",
+                        "description": "Planes to cut at. Use {axis: x|y|z, at: mm} or {normal: [x,y,z], at: mm}.",
+                        "items": { "type": "object" }
+                    },
+                    "x": { "type": "array", "items": { "type": "number" }, "description": "Shorthand: x planes." },
+                    "y": { "type": "array", "items": { "type": "number" }, "description": "Shorthand: y planes." },
+                    "z": { "type": "array", "items": { "type": "number" }, "description": "Shorthand: z planes." },
+                    "axis": { "type": "string", "enum": ["x", "y", "z"] },
+                    "at": { "type": "number", "description": "Offset when using `axis` alone." },
+                    "thickness": { "type": "boolean", "description": "Measure the thinnest wall (default true)." },
+                    "step": { "type": "number", "description": "Sampling step along the section boundary, mm (default 0.5)." },
+                    "reach": { "type": "number", "description": "Longest wall to measure, mm (default 60)." },
+                    "include_loops": { "type": "boolean", "description": "Return every loop's points (default false)." },
+                    "svg_dir": { "type": "string", "description": "Write one SVG of the loops per plane here." }
+                }),
+                vec![],
+                true
+            )
+        ),
+        tool(
+            "leaktest",
+            "Voxel flood-fill: with `seed`, report the water level at which the basin containing \
+             that air point first reaches the outside; without one, list the enclosed voids with \
+             volume, bounds and centroid. A gap narrower than one voxel can read as closed, so \
+             report the pitch alongside the answer.",
+            schema(
+                json!({
+                    "pitch": { "type": "number", "description": "Voxel size in mm (default 0.5)." },
+                    "seed": {
+                        "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3,
+                        "description": "A point in the air just above the basin floor."
+                    },
+                    "max_cells": { "type": "integer", "description": "Grid size cap (default 64000000)." },
+                    "limit": { "type": "integer", "description": "Voids to list (default 12)." }
+                }),
+                vec![],
+                true
+            )
+        ),
+        tool(
+            "geomdiff",
+            "Render two versions of a model, subtract each from the other in the Kernel, and list \
+             the lumps of material that differ with volume and bounding box. A refactor meant to be \
+             geometry-neutral should come back empty. Run meshcheck on both first.",
+            schema(
+                json!({
+                    "a": { "type": ["string", "object"], "description": "The before model: a path, or {path|source, language, defines}." },
+                    "b": { "type": ["string", "object"], "description": "The after model: a path, or {path|source, language, defines}." },
+                    "ignore_z": { "description": "Mask a band you changed on purpose: [lo, hi] or \"lo,hi\"." },
+                    "limit": { "type": "integer", "description": "Lumps to list per direction (default 12)." },
+                    "force": { "type": "boolean", "description": "Diff even when an input is not watertight." }
+                }),
+                vec!["a", "b"],
+                false
+            )
+        ),
+        tool(
+            "verify",
+            "One call, one verdict: render once, then meshcheck, sections at 25/50/75% of height \
+             (or the planes you give), leaktest, and geomdiff against a baseline when supplied. \
+             Returns ok plus the findings; geomdiff is refused unless the model is watertight.",
+            schema(
+                json!({
+                    "checks": {
+                        "type": "array", "items": { "type": "string" },
+                        "description": "Subset of meshcheck, section, leaktest, geomdiff. Default: all."
+                    },
+                    "baseline": { "type": ["string", "object"], "description": "Compare against this earlier model." },
+                    "pitch": { "type": "number", "description": "Voxel size for leaktest (default 0.5)." },
+                    "seed": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "planes": { "type": "array", "items": { "type": "object" } },
+                    "x": { "type": "array", "items": { "type": "number" } },
+                    "y": { "type": "array", "items": { "type": "number" } },
+                    "z": { "type": "array", "items": { "type": "number" } },
+                    "axis": { "type": "string", "enum": ["x", "y", "z"] },
+                    "at": { "type": "number" },
+                    "ignore_z": { "description": "Passed to geomdiff: [lo, hi] or \"lo,hi\"." },
+                    "force": { "type": "boolean", "description": "Diff even when the model is not watertight." },
+                    "list": { "type": "integer", "description": "Bad edges to sample (default 10)." }
+                }),
+                vec![],
+                true
+            )
+        )
+    ])
+}
+
+fn tool(name: &str, description: &str, input_schema: Value) -> Value {
+    json!({ "name": name, "description": description, "inputSchema": input_schema })
+}
+
+fn schema(extras: Value, required: Vec<&str>, needs_model: bool) -> Value {
+    let mut properties = base_properties();
+    if let Some(extra) = extras.as_object() {
+        for (key, value) in extra {
+            properties.insert(key.clone(), value.clone());
+        }
+    }
+    let mut schema = json!({
+        "type": "object",
+        "properties": properties,
+        "required": required
+    });
+    if needs_model {
+        schema["anyOf"] = json!([
+            { "required": ["model"] },
+            { "required": ["source"] }
+        ]);
+    }
+    schema
+}
+
+fn base_properties() -> Map<String, Value> {
+    let mut properties = Map::new();
+    properties.insert(
+        "model".into(),
+        json!({ "type": "string", "description": "Path to a .ml, .ocad or .scad file." }),
+    );
+    properties.insert(
+        "source".into(),
+        json!({ "type": "string", "description": "Inline model source; requires `language`." }),
+    );
+    properties.insert(
+        "language".into(),
+        json!({ "type": "string", "enum": ["openvcad", "openscad"], "description": "Needed for inline source; inferred from the extension for a path." }),
+    );
+    properties.insert(
+        "defines".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": { "type": ["number", "string", "boolean"] },
+            "description": "OCaml let-bindings (or OpenSCAD variables) prepended to the source."
+        }),
+    );
+    properties.insert(
+        "deg".into(),
+        json!({ "type": "number", "description": "Tessellation tolerance in degrees (default 15)." }),
+    );
+    properties.insert(
+        "backend".into(),
+        json!({ "type": "string", "enum": ["vcad", "occt"], "description": "Kernel backend; defaults to the build's preference." }),
+    );
+    properties
+}

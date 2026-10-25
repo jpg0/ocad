@@ -1,0 +1,23 @@
+[package]
+name = "openvcad-mcp"
+description = "The built-in Model Context Protocol server: render and verify OpenVCAD and OpenSCAD models."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "openvcad-mcp"
+path = "src/main.rs"
+
+[features]
+default = []
+occt = ["kernel-host/occt"]
+
+[dependencies]
+# All checks run on the Kernel's own mesh: the Engine and the OpenSCAD front-end
+# are consumed as libraries, never through a subprocess or an STL round trip.
+kernel-host = { path = "../kernel-host" }
+scad-import = { path = "../scad-import" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

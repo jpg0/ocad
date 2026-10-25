@@ -492,6 +492,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "openvcad-mcp"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "kernel-host",
+ "scad-import",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
