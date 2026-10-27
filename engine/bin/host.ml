@@ -49,8 +49,13 @@ let read_file path =
 let init ~libdir =
   if not (Toploop.prepare fmt ()) then failwith "toplevel initialization failed";
   Toploop.set_paths ();
-  ignore (parse_and_eval (Printf.sprintf "#directory %S" libdir));
-  ignore (parse_and_eval (Printf.sprintf "#directory %S" (libdir ^ "/.openvcad.objs/byte")));
+  let add_directory path =
+    if Sys.file_exists path then
+      ignore (parse_and_eval (Printf.sprintf "#directory %S" path))
+  in
+  add_directory (Filename.concat libdir "stdlib");
+  add_directory libdir;
+  add_directory (libdir ^ "/.openvcad.objs/byte");
   if not (parse_and_eval {|#load "openvcad.cma"|}) then failwith "loading openvcad.cma failed"
 
 let eval_model ?(deg = 15.) source =

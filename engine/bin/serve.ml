@@ -35,11 +35,20 @@ let eval_on w ~timeout ~deg src =
           | kind :: _id :: len :: _ -> Some (kind, Protocol.read_exact w.ic (int_of_string len))
           | _ -> None))
 
+let worker_binary () =
+  let dir = Filename.dirname Sys.executable_name in
+  let native = Filename.concat dir "worker.exe" in
+  if Sys.file_exists native then native else Filename.concat dir "worker.bc"
+
 let () =
   let libdir = Sys.argv.(1) in
+  let stdlib = Filename.concat libdir "stdlib" in
+  if Sys.file_exists stdlib then (
+    Unix.putenv "OCAMLLIB" stdlib;
+    Unix.putenv "CAMLLIB" stdlib);
   let pool_size = if Array.length Sys.argv > 2 then int_of_string Sys.argv.(2) else 2 in
   let max_evals = if Array.length Sys.argv > 3 then int_of_string Sys.argv.(3) else 200 in
-  let bin = Filename.concat (Filename.dirname Sys.executable_name) "worker.bc" in
+  let bin = worker_binary () in
   let cpu = 5 in
 
   let workers = Array.init pool_size (fun _ -> spawn ~bin ~libdir ~cpu) in

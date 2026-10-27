@@ -52,7 +52,10 @@ OpenCascade e2e test skip rather than fail, which is exactly what hides it. The
 Shell records a Console warning when the Kernel it launched has no OpenCascade
 backend, so that is the symptom to look for.
 `CMAKE_POLICY_VERSION_MINIMUM=3.5` is required or CMake refuses OCCT's
-minimum-version declaration.
+minimum-version declaration. `shell/bundle.sh` handles all of this itself when
+packaging: it builds `kernel-host` with `--features occt-builtin` and fails
+unless the Kernel it is about to bundle reports `occt` in `--backends`, so an
+app bundle cannot ship vcad-only.
 
 ## Layout
 

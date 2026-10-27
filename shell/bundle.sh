@@ -6,18 +6,76 @@ cd "$here"
 
 configuration="${CONFIGURATION:-release}"
 app="$here/OpenVCAD.app"
+root="$here/.."
+
+engine="$root/engine/_build/default"
+kernel="$root/target/debug/kernel-host"
+scad="$root/target/debug/scad-import"
+
+for binary in "$engine/bin/serve.exe" "$engine/bin/worker.exe" "$scad"; do
+    if [ ! -f "$binary" ]; then
+        echo "missing $binary" >&2
+        echo "build the Engine (cd engine && dune build) and the front-end (cargo build -p scad-import) first" >&2
+        exit 1
+    fi
+done
+
+require_occt() {
+    local backends
+    if ! backends="$("$1" --backends 2>&1)"; then
+        echo "$1 --backends failed:" >&2
+        echo "$backends" >&2
+        exit 1
+    fi
+    case "$backends" in
+        *'"occt"'*) ;;
+        *)
+            echo "$1 carries no OpenCascade backend: $backends" >&2
+            echo "the bundle would fail every 2D op the Shell asks of it (ADR-0018)" >&2
+            exit 1
+            ;;
+    esac
+}
+
+if ! ocamlc_path="$(command -v ocamlc)"; then
+    echo "ocamlc not found; the Engine needs its stdlib signatures" >&2
+    exit 1
+fi
+stdlib="$("$ocamlc_path" -where)"
 
 swift build -c "$configuration"
 bin="$(swift build -c "$configuration" --show-bin-path)"
 
+(
+    cd "$root"
+    CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
+        cargo build -p kernel-host --features occt-builtin
+)
+require_occt "$kernel"
+
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" \
+    "$app/Contents/Resources/Engine/lib/stdlib" "$app/Contents/Resources/Kernel"
 cp "$bin/OpenVCAD" "$app/Contents/MacOS/OpenVCAD"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 cp "$here/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 
-codesign --force --sign - "$app" >/dev/null 2>&1 \
-    || echo "note: codesign unavailable; leaving the bundle unsigned" >&2
+cp "$engine/bin/serve.exe" "$engine/bin/worker.exe" "$app/Contents/Resources/Engine/"
+cp -R "$engine/lib/." "$app/Contents/Resources/Engine/lib/"
+cp "$stdlib"/*.cmi "$app/Contents/Resources/Engine/lib/stdlib/"
+cp "$kernel" "$app/Contents/Resources/Kernel/kernel-host"
+cp "$scad" "$app/Contents/Resources/scad-import"
+
+sign() {
+    codesign --force --sign - "$1" >/dev/null 2>&1 \
+        || echo "note: could not sign $1" >&2
+}
+
+for nested in "Engine/serve.exe" "Engine/worker.exe" "Kernel/kernel-host" "scad-import"; do
+    sign "$app/Contents/Resources/$nested"
+done
+sign "$app"
+require_occt "$app/Contents/Resources/Kernel/kernel-host"
 
 echo "built $app"
 echo "run it with: open '$app'"

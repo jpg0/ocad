@@ -12,15 +12,32 @@ struct Paths {
     static func resolve() -> Paths {
         let env = ProcessInfo.processInfo.environment
         let root = repositoryRoot()
-        func pick(_ override: String?, _ candidate: URL) -> URL {
+        let bundled = bundledPaths()
+        func pick(_ override: String?, _ bundled: URL?, _ candidate: URL) -> URL {
             if let override { return URL(fileURLWithPath: override) }
+            if let bundled { return bundled }
             return candidate
         }
         return Paths(
-            engine: pick(env["OPENVCAD_ENGINE"], root.appendingPathComponent("engine/_build/default/bin/serve.bc")),
-            lib: pick(env["OPENVCAD_LIB"], root.appendingPathComponent("engine/_build/default/lib")),
-            kernel: pick(env["OPENVCAD_KERNEL"], root.appendingPathComponent("target/debug/kernel-host")),
-            scad: pick(env["OPENVCAD_SCAD"], root.appendingPathComponent("target/debug/scad-import")))
+            engine: pick(env["OPENVCAD_ENGINE"], bundled?.engine, root.appendingPathComponent("engine/_build/default/bin/serve.bc")),
+            lib: pick(env["OPENVCAD_LIB"], bundled?.lib, root.appendingPathComponent("engine/_build/default/lib")),
+            kernel: pick(env["OPENVCAD_KERNEL"], bundled?.kernel, root.appendingPathComponent("target/debug/kernel-host")),
+            scad: pick(env["OPENVCAD_SCAD"], bundled?.scad, root.appendingPathComponent("target/debug/scad-import")))
+    }
+
+    static func bundledPaths() -> Paths? {
+        guard let resources = Bundle.main.resourceURL else { return nil }
+        let engine = resources.appendingPathComponent("Engine")
+        let paths = Paths(
+            engine: engine.appendingPathComponent("serve.exe"),
+            lib: engine.appendingPathComponent("lib"),
+            kernel: resources.appendingPathComponent("Kernel/kernel-host"),
+            scad: resources.appendingPathComponent("scad-import"))
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: paths.engine.path),
+            fm.fileExists(atPath: paths.kernel.path)
+        else { return nil }
+        return paths
     }
 
     static func repositoryRoot() -> URL {
