@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 
+use crate::image::{self, PixelCanvas};
 use crate::mesh::slice::{self, Cut, Plane};
 use crate::mesh::{cross, dot, normalize, V3};
 use crate::model::Renderer;
@@ -296,75 +297,6 @@ fn plane_axes(plane: &Plane) -> (V3, V3, &'static str, &'static str) {
     }
 }
 
-struct PixelCanvas {
-    width: usize,
-    height: usize,
-    buffer: Vec<u8>,
-}
-
-impl PixelCanvas {
-    fn new(width: usize, height: usize) -> Self {
-        Self {
-            width,
-            height,
-            buffer: vec![255; width * height * 3],
-        }
-    }
-
-    fn set_pixel(&mut self, x: usize, y: usize, rgb: [u8; 3]) {
-        if x < self.width && y < self.height {
-            let offset = (y * self.width + x) * 3;
-            self.buffer[offset] = rgb[0];
-            self.buffer[offset + 1] = rgb[1];
-            self.buffer[offset + 2] = rgb[2];
-        }
-    }
-
-    fn fill_rect(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, rgb: [u8; 3]) {
-        let start_x = x0.min(self.width);
-        let end_x = x1.min(self.width);
-        let start_y = y0.min(self.height);
-        let end_y = y1.min(self.height);
-        for y in start_y..end_y {
-            for x in start_x..end_x {
-                self.set_pixel(x, y, rgb);
-            }
-        }
-    }
-
-    fn draw_line(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, rgb: [u8; 3]) {
-        let dx = x1 - x0;
-        let dy = y1 - y0;
-        let dist = (dx * dx + dy * dy).sqrt();
-        let steps = (dist.ceil() as usize * 2).max(1);
-        for s in 0..=steps {
-            let t = s as f64 / steps as f64;
-            let px = (x0 + t * dx).round() as isize;
-            let py = (y0 + t * dy).round() as isize;
-            if px >= 0 && py >= 0 && (px as usize) < self.width && (py as usize) < self.height {
-                self.set_pixel(px as usize, py as usize, rgb);
-            }
-        }
-    }
-
-    fn draw_string(&mut self, text: &str, start_x: usize, start_y: usize, scale: usize, rgb: [u8; 3]) {
-        let mut curr_x = start_x;
-        for c in text.chars() {
-            let pat = char_pattern(c);
-            for (row_idx, row) in pat.iter().enumerate() {
-                for col_idx in 0..5 {
-                    if (row >> (4 - col_idx)) & 1 == 1 {
-                        let rx = curr_x + col_idx * scale;
-                        let ry = start_y + row_idx * scale;
-                        self.fill_rect(rx, ry, rx + scale, ry + scale, rgb);
-                    }
-                }
-            }
-            curr_x += 6 * scale;
-        }
-    }
-}
-
 fn render_cut(cut: &Cut, plane: &Plane, requested_px_per_mm: f64) -> Result<DrawnSection> {
     let (u, v, h_name, v_name) = plane_axes(plane);
     let project = |p: V3| [dot(p, u), dot(p, v)];
@@ -495,7 +427,7 @@ fn render_cut(cut: &Cut, plane: &Plane, requested_px_per_mm: f64) -> Result<Draw
         stroke_colour,
     );
 
-    let bar_len = scale_bar_size(span_u);
+    let bar_len = image::scale_bar_size(span_u);
     let bar_px = bar_len * px_per_mm;
     let bar_x1 = (png_width as f64) - 12.0;
     let bar_x0 = bar_x1 - bar_px;
@@ -511,7 +443,7 @@ fn render_cut(cut: &Cut, plane: &Plane, requested_px_per_mm: f64) -> Result<Draw
     let label_y = (bar_y - 12.0).max(0.0) as usize;
     canvas.draw_string(&bar_label, label_x, label_y, 1, stroke_colour);
 
-    let png_bytes = encode_png(canvas.width, canvas.height, &canvas.buffer);
+    let png_bytes = canvas.to_png();
 
     let mut svg_path_data = String::new();
     for loop_pts in &loops_2d {
@@ -560,134 +492,6 @@ fn render_cut(cut: &Cut, plane: &Plane, requested_px_per_mm: f64) -> Result<Draw
         png_height: png_height as u32,
         px_per_mm,
     })
-}
-
-fn scale_bar_size(span: f64) -> f64 {
-    let target = 0.3 * span;
-    let mut best = 1.0;
-    for exp in -1..=4 {
-        let base = 10f64.powi(exp);
-        for mult in [1.0, 2.0, 5.0] {
-            let candidate = mult * base;
-            if candidate <= target + 1e-9 && candidate > best {
-                best = candidate;
-            }
-        }
-    }
-    best
-}
-
-fn encode_png(width: usize, height: usize, rgb: &[u8]) -> Vec<u8> {
-    let mut raw = Vec::with_capacity((width * 3 + 1) * height);
-    for y in 0..height {
-        raw.push(0);
-        let row_start = y * width * 3;
-        raw.extend_from_slice(&rgb[row_start..row_start + width * 3]);
-    }
-
-    let mut out = Vec::with_capacity(raw.len() + 1024);
-    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
-
-    let mut header = Vec::with_capacity(13);
-    header.extend_from_slice(&(width as u32).to_be_bytes());
-    header.extend_from_slice(&(height as u32).to_be_bytes());
-    header.push(8);
-    header.push(2);
-    header.push(0);
-    header.push(0);
-    header.push(0);
-    chunk(&mut out, b"IHDR", &header);
-
-    let compressed = zlib_stored(&raw);
-    chunk(&mut out, b"IDAT", &compressed);
-
-    chunk(&mut out, b"IEND", &[]);
-    out
-}
-
-fn zlib_stored(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + 64);
-    out.extend_from_slice(&[0x78, 0x01]);
-    let mut chunks = data.chunks(65_535).peekable();
-    if chunks.peek().is_none() {
-        out.extend_from_slice(&[0x01, 0x00, 0x00, 0xff, 0xff]);
-    }
-    while let Some(c) = chunks.next() {
-        let last = chunks.peek().is_none();
-        out.push(if last { 1 } else { 0 });
-        let len = c.len() as u16;
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&(!len).to_le_bytes());
-        out.extend_from_slice(c);
-    }
-    out.extend_from_slice(&adler32(data).to_be_bytes());
-    out
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    let mut s1 = 1u32;
-    let mut s2 = 0u32;
-    for byte in data {
-        s1 = (s1 + *byte as u32) % 65521;
-        s2 = (s2 + s1) % 65521;
-    }
-    (s2 << 16) | s1
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for byte in data {
-        crc ^= *byte as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
-    }
-    !crc
-}
-
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    let checksum = crc32(&out[start..]);
-    out.extend_from_slice(&checksum.to_be_bytes());
-}
-
-fn char_pattern(c: char) -> [u8; 7] {
-    match c {
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-        '3' => [0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
-        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
-        '=' => [0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        ':' => [0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000],
-        '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
-        ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
-        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100, 0b01000],
-        '>' => [0b10000, 0b01000, 0b00100, 0b00010, 0b00100, 0b01000, 0b10000],
-        '^' => [0b00100, 0b01010, 0b10001, 0b00000, 0b00000, 0b00000, 0b00000],
-        'x' => [0b00000, 0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001],
-        'y' => [0b00000, 0b00000, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110],
-        'z' => [0b00000, 0b00000, 0b11111, 0b00010, 0b00100, 0b01000, 0b11111],
-        'm' => [0b00000, 0b00000, 0b11010, 0b10101, 0b10101, 0b10101, 0b10101],
-        'u' => [0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b10011, 0b01101],
-        'v' => [0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'n' => [0b00000, 0b00000, 0b10110, 0b11001, 0b10001, 0b10001, 0b10001],
-        'a' => [0b00000, 0b00000, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111],
-        't' => [0b00100, 0b00100, 0b11110, 0b00100, 0b00100, 0b00101, 0b00010],
-        _ => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
-    }
 }
 
 fn stem(label: &str) -> String {

@@ -38,24 +38,27 @@ to a mesh boolean, say so — every volume below is then approximate.
 
 ## Silhouettes
 
-`silhouette` projects the mesh onto the top (x-y), front (x-z) and end (y-z)
-planes and returns one unlabelled PNG per view, one pixel per grid cell, 1 mm
-by default:
+`silhouette` projects the mesh along an orthographic direction and returns one
+unlabelled PNG per view, one pixel per grid cell. The caller supplies the cell
+size, in millimetres:
 
 ```
-silhouette(model: "models/basin.ml", out_dir: "build/silhouettes")
+silhouette(model: "models/basin.ml", pitch: 0.25, out_dir: "build/silhouettes")
+silhouette(model: "models/basin.ml", pitch: 1, views: [{eye: [1, 1, 0], name: "isometric"}])
 ```
 
-A cell is filled when the projection covers its centre, so the image is a
-1 mm resolution occupancy map, not a drawing: there are no ticks, scale bar or
-title, and the only scale is the grid itself. It is the projected shadow, not a
-hidden-line view: a through-hole shows where the projection passes through the
-part, an enclosed cavity does not, and an edge-on face adds nothing.
-`area_mm2` is the filled cell count times the cell area, so it is quantised to
-the grid. `views: ["top"]` draws a subset, `pitch` changes the cell size in mm
-(default 1, at most 100, capped at 16 million cells), and `out_dir` writes
-`<stem>_<view>.png`. Use it to confirm an outline's dimensions and which way an
-asymmetric feature faces; use `section` when you need the actual contour.
+`pitch` is required and may be below 1 mm for small parts; the grid is capped at
+16 million cells, so a large part needs a larger pitch. `views` defaults to the
+named `top`, `front` and `end` views; pass objects with `eye` (direction from
+the model toward the camera), optional `up` (default +Z, or +Y when `eye` is
+vertical) and optional `name` for any other direction. A cell is filled when the
+projection covers its centre, so the image is an occupancy map, not a drawing:
+no ticks, scale bar or title, and the only scale is the grid itself. It is the
+projected shadow, not a hidden-line view: a through-hole shows where the
+projection passes through the part, an enclosed cavity does not, and an edge-on
+face adds nothing. `area_mm2` is the filled cell count times the cell area, so
+it is quantised to the grid. `out_dir` writes `<stem>_<view>.png`; use `section`
+or `xsection` when you need the actual contour.
 
 ## Before anything: check you are checking the right model
 

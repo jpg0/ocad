@@ -564,7 +564,12 @@ pub(crate) fn sample_points(shape: &ffi::topo_ds::TopoDS_Shape) -> Result<Vec<[f
 }
 
 fn mesh_shape(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> Result<Mesh> {
-    let mesher = ffi::b_rep_mesh::IncrementalMesh_new(shape, deflection(shape, deg));
+    let mesher = ffi::b_rep_mesh::IncrementalMesh_new_angle(
+        shape,
+        deflection(shape, deg),
+        angular_deflection(deg),
+        false,
+    );
     if !mesher.IsDone() {
         bail!("OCCT failed to tessellate the shape");
     }
@@ -675,6 +680,14 @@ fn deflection(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> f64 {
         tolerance
     } else {
         1e-4
+    }
+}
+
+fn angular_deflection(deg: f64) -> f64 {
+    if deg <= 0.0 {
+        1e-3
+    } else {
+        deg.to_radians()
     }
 }
 

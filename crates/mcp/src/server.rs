@@ -65,12 +65,13 @@ pub fn serve(mut renderer: Renderer, _deg: f64) -> Result<ExitCode> {
                             Start with meshcheck before any boolean comparison; use geomdiff to inventory \
                             what a change did to the solid, section to see gaps and thin walls, \
                             leaktest to find where a basin stops holding, silhouette to see \
-                            the top, front and end outlines, and xsection to produce cross-section images."
+                            the top, front and end outlines, xsection to produce cross-section images, \
+                            and view to produce shaded images from any direction."
                     }),
                 )
             }
             "ping" => ok_response(id, json!({})),
-            "tools/list" => ok_response(id, json!({ "tools": tools::list() })),
+            "tools/list" => ok_response(id, json!({ "tools": tools::list(renderer.deg) })),
             "tools/call" => {
                 let name = params
                     .get("name")

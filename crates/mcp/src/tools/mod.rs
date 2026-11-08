@@ -5,6 +5,7 @@ pub mod render;
 pub mod section;
 pub mod silhouette;
 pub mod verify;
+pub mod view;
 pub mod xsection;
 
 use anyhow::{bail, Result};
@@ -46,9 +47,10 @@ pub fn dispatch(
         "verify" => verify::run(renderer, args).map(ToolResult::json),
         "silhouette" => silhouette::run(renderer, args),
         "xsection" | "cross_section" | "x_section" => xsection::run(renderer, args),
+        "view" => view::run(renderer, args),
         other => {
             return Err(format!(
-            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette or xsection"
+            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection or view"
         ))
         }
     };
@@ -123,7 +125,7 @@ pub fn bounds_json(bounds: Option<(crate::mesh::V3, crate::mesh::V3)>) -> Value 
     }
 }
 
-pub fn list() -> Value {
+pub fn list(deg: f64) -> Value {
     json!([
         tool(
             "render",
@@ -135,7 +137,8 @@ pub fn list() -> Value {
                     "out": { "type": "string", "description": "Write a binary STL here as well." }
                 }),
                 vec![],
-                true
+                true,
+                deg
             )
         ),
         tool(
@@ -149,7 +152,8 @@ pub fn list() -> Value {
                     "list": { "type": "integer", "description": "How many bad edges to sample (default 10)." }
                 }),
                 vec![],
-                true
+                true,
+                deg
             )
         ),
         tool(
@@ -176,7 +180,8 @@ pub fn list() -> Value {
                     "svg_dir": { "type": "string", "description": "Write one SVG of the loops per plane here." }
                 }),
                 vec![],
-                true
+                true,
+                deg
             )
         ),
         tool(
@@ -196,7 +201,8 @@ pub fn list() -> Value {
                     "limit": { "type": "integer", "description": "Voids to list (default 12)." }
                 }),
                 vec![],
-                true
+                true,
+                deg
             )
         ),
         tool(
@@ -213,7 +219,8 @@ pub fn list() -> Value {
                     "force": { "type": "boolean", "description": "Diff even when an input is not watertight." }
                 }),
                 vec!["a", "b"],
-                false
+                false,
+                deg
             )
         ),
         tool(
@@ -241,32 +248,48 @@ pub fn list() -> Value {
                     "list": { "type": "integer", "description": "Bad edges to sample (default 10)." }
                 }),
                 vec![],
-                true
+                true,
+                deg
             )
         ),
         tool(
             "silhouette",
-            "Project the model onto the top (X-Y), front (X-Z) and end (Y-Z) planes and return one \
-             unlabelled PNG per view, one pixel per grid cell, 1 mm by default. Also report the \
-             filled cell count, its area and the projected bounds.",
+            "Project the model along any orthographic direction and return one unlabelled PNG per \
+             view, one pixel per grid cell. Also report the filled cell count, its area and the \
+             projected bounds. The caller chooses the cell size, so sub-millimetre grids work for \
+             small parts.",
             schema(
                 json!({
                     "views": {
                         "type": "array",
-                        "items": { "type": "string", "enum": ["top", "front", "end"] },
-                        "description": "Views to draw; defaults to all three."
+                        "description": "Named views (top, front, end) or {eye, up?, name?} objects for an arbitrary direction. Defaults to all three named views.",
+                        "items": {
+                            "oneOf": [
+                                { "type": "string", "enum": ["top", "front", "end"] },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "eye": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Direction from the model toward the camera." },
+                                        "up": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Screen-up hint; defaults to +Z, or +Y when eye is vertical." },
+                                        "name": { "type": "string", "description": "Label for the report and file name." }
+                                    },
+                                    "required": ["eye"]
+                                }
+                            ]
+                        }
                     },
                     "pitch": {
                         "type": "number",
-                        "description": "Grid cell size in mm (default 1, at most 100)."
+                        "description": "Grid cell size in mm; required, may be less than 1."
                     },
                     "out_dir": {
                         "type": "string",
                         "description": "Write <stem>_<view>.png here."
                     }
                 }),
-                vec![],
-                true
+                vec!["pitch"],
+                true,
+                deg
             )
         ),
         tool(
@@ -312,7 +335,45 @@ pub fn list() -> Value {
                     }
                 }),
                 vec![],
-                true
+                true,
+                deg
+            )
+        ),
+        tool(
+            "view",
+            "Render a shaded image of the model from any direction with z-buffering, flat Lambert shading, silhouette and crease edge lines, and a scale bar.",
+            schema(
+                json!({
+                    "eye": {
+                        "description": "Named view (top, front, end, iso) or a direction vector [x, y, z]. Defaults to iso."
+                    },
+                    "up": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Camera up direction vector [x, y, z]."
+                    },
+                    "size": {
+                        "type": "integer",
+                        "description": "Longest image side in pixels (default 800)."
+                    },
+                    "fov": {
+                        "type": "number",
+                        "description": "Field of view in degrees (absent = orthographic; present = perspective)."
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "File path to write the PNG image to."
+                    },
+                    "out_dir": {
+                        "type": "string",
+                        "description": "Directory to write <stem>_<view>.png to."
+                    }
+                }),
+                vec![],
+                true,
+                deg
             )
         )
     ])
@@ -322,8 +383,8 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
     json!({ "name": name, "description": description, "inputSchema": input_schema })
 }
 
-fn schema(extras: Value, required: Vec<&str>, needs_model: bool) -> Value {
-    let mut properties = base_properties();
+fn schema(extras: Value, required: Vec<&str>, needs_model: bool, deg: f64) -> Value {
+    let mut properties = base_properties(deg);
     if let Some(extra) = extras.as_object() {
         for (key, value) in extra {
             properties.insert(key.clone(), value.clone());
@@ -343,7 +404,7 @@ fn schema(extras: Value, required: Vec<&str>, needs_model: bool) -> Value {
     schema
 }
 
-fn base_properties() -> Map<String, Value> {
+fn base_properties(deg: f64) -> Map<String, Value> {
     let mut properties = Map::new();
     properties.insert(
         "model".into(),
@@ -367,11 +428,29 @@ fn base_properties() -> Map<String, Value> {
     );
     properties.insert(
         "deg".into(),
-        json!({ "type": "number", "description": "Tessellation tolerance in degrees (default 15)." }),
+        json!({ "type": "number", "description": format!("Tessellation tolerance in degrees (default {deg}).") }),
     );
     properties.insert(
         "backend".into(),
         json!({ "type": "string", "enum": ["vcad", "occt"], "description": "Kernel backend; defaults to the build's preference." }),
     );
     properties
+}
+
+#[cfg(test)]
+mod tests {
+    use super::list;
+
+    #[test]
+    fn every_tool_reports_the_servers_degree() {
+        let value = list(7.5);
+        let tools = value.as_array().expect("a tool list");
+        assert!(!tools.is_empty());
+        for tool in tools {
+            let description = tool["inputSchema"]["properties"]["deg"]["description"]
+                .as_str()
+                .expect("a deg description");
+            assert!(description.contains("7.5"), "{description}");
+        }
+    }
 }

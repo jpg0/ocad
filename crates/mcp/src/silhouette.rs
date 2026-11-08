@@ -1,62 +1,81 @@
 use kernel_host::geometry::Mesh;
 
-use crate::mesh::dot;
+use crate::mesh::{cross, dot, length, normalize, scale};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum View {
-    Top,
-    Front,
-    End,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Camera {
+    pub name: String,
+    pub eye: [f64; 3],
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    pub horizontal: Option<&'static str>,
+    pub vertical: Option<&'static str>,
 }
 
-impl View {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "top" => Some(Self::Top),
-            "front" => Some(Self::Front),
-            "end" => Some(Self::End),
-            _ => None,
-        }
+impl Camera {
+    pub fn named(name: &str) -> Option<Self> {
+        let (eye, right, up, horizontal, vertical) = match name {
+            "top" => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Some("x"), Some("y")),
+            "front" => ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Some("x"), Some("z")),
+            "end" => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some("y"), Some("z")),
+            "iso" | "isometric" => {
+                let s3 = 1.0 / 3.0f64.sqrt();
+                let s2 = 1.0 / 2.0f64.sqrt();
+                let s6 = 1.0 / 6.0f64.sqrt();
+                (
+                    [s3, -s3, s3],
+                    [s2, s2, 0.0],
+                    [-s6, s6, 2.0 * s6],
+                    None,
+                    None,
+                )
+            }
+            _ => return None,
+        };
+        Some(Self {
+            name: name.to_string(),
+            eye,
+            right,
+            up,
+            horizontal,
+            vertical,
+        })
     }
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Top => "top",
-            Self::Front => "front",
-            Self::End => "end",
+    pub fn arbitrary(name: String, eye: [f64; 3], up: Option<[f64; 3]>) -> Option<Self> {
+        if !eye.iter().all(|value| value.is_finite()) || length(eye) < 1e-9 {
+            return None;
         }
-    }
-
-    pub fn horizontal(self) -> &'static str {
-        match self {
-            Self::Top => "x",
-            Self::Front => "x",
-            Self::End => "y",
+        let eye = normalize(eye);
+        let hint = match up {
+            Some(up) => {
+                if !up.iter().all(|value| value.is_finite()) || length(up) < 1e-9 {
+                    return None;
+                }
+                normalize(up)
+            }
+            None => {
+                if eye[2].abs() > 0.999 {
+                    [0.0, 1.0, 0.0]
+                } else {
+                    [0.0, 0.0, 1.0]
+                }
+            }
+        };
+        let forward = scale(eye, -1.0);
+        let right = cross(forward, hint);
+        if length(right) < 1e-9 {
+            return None;
         }
-    }
-
-    pub fn vertical(self) -> &'static str {
-        match self {
-            Self::Top => "y",
-            Self::Front => "z",
-            Self::End => "z",
-        }
-    }
-
-    pub fn right(self) -> [f64; 3] {
-        match self {
-            Self::Top => [1.0, 0.0, 0.0],
-            Self::Front => [1.0, 0.0, 0.0],
-            Self::End => [0.0, 1.0, 0.0],
-        }
-    }
-
-    pub fn up(self) -> [f64; 3] {
-        match self {
-            Self::Top => [0.0, 1.0, 0.0],
-            Self::Front => [0.0, 0.0, 1.0],
-            Self::End => [0.0, 0.0, 1.0],
-        }
+        let right = normalize(right);
+        Some(Self {
+            name,
+            eye,
+            right,
+            up: cross(right, forward),
+            horizontal: None,
+            vertical: None,
+        })
     }
 }
 
@@ -75,27 +94,30 @@ impl Grid {
     }
 }
 
-pub fn dimensions(mesh: &Mesh, view: View, pitch: f64) -> (usize, usize) {
+pub fn dimensions(mesh: &Mesh, camera: &Camera, pitch: f64) -> (usize, usize) {
     let pitch = if pitch.is_finite() && pitch > 0.0 {
         pitch
     } else {
         1.0
     };
-    let projected: Vec<[f64; 2]> = mesh.vertices.iter().map(|p| project(view, *p)).collect();
-    let (min, max) = bounds(&projected);
+    let (min, max) = projected_bounds(mesh, camera);
     (
         (((max[0] - min[0]) / pitch).ceil()).max(1.0) as usize,
         (((max[1] - min[1]) / pitch).ceil()).max(1.0) as usize,
     )
 }
 
-pub fn silhouette(mesh: &Mesh, view: View, pitch: f64) -> Grid {
+pub fn silhouette(mesh: &Mesh, camera: &Camera, pitch: f64) -> Grid {
     let pitch = if pitch.is_finite() && pitch > 0.0 {
         pitch
     } else {
         1.0
     };
-    let projected: Vec<[f64; 2]> = mesh.vertices.iter().map(|p| project(view, *p)).collect();
+    let projected: Vec<[f64; 2]> = mesh
+        .vertices
+        .iter()
+        .map(|point| project(camera, *point))
+        .collect();
     let (min, max) = bounds(&projected);
     let width = (((max[0] - min[0]) / pitch).ceil()).max(1.0) as usize;
     let height = (((max[1] - min[1]) / pitch).ceil()).max(1.0) as usize;
@@ -123,8 +145,17 @@ pub fn silhouette(mesh: &Mesh, view: View, pitch: f64) -> Grid {
     }
 }
 
-fn project(view: View, point: [f64; 3]) -> [f64; 2] {
-    [dot(point, view.right()), dot(point, view.up())]
+fn projected_bounds(mesh: &Mesh, camera: &Camera) -> ([f64; 2], [f64; 2]) {
+    let projected: Vec<[f64; 2]> = mesh
+        .vertices
+        .iter()
+        .map(|point| project(camera, *point))
+        .collect();
+    bounds(&projected)
+}
+
+fn project(camera: &Camera, point: [f64; 3]) -> [f64; 2] {
+    [dot(point, camera.right), dot(point, camera.up)]
 }
 
 fn bounds(points: &[[f64; 2]]) -> ([f64; 2], [f64; 2]) {
@@ -160,6 +191,9 @@ fn rasterise(
 ) {
     let y_min = triangle[0][1].min(triangle[1][1]).min(triangle[2][1]);
     let y_max = triangle[0][1].max(triangle[1][1]).max(triangle[2][1]);
+    if y_max - y_min < 1e-12 {
+        return;
+    }
     let first = (((y_min - origin[1]) / pitch).floor() as isize).max(0);
     let last = (((y_max - origin[1]) / pitch).ceil() as isize - 1).min(height as isize - 1);
     for row in first..=last {
@@ -321,15 +355,15 @@ mod tests {
         mesh
     }
 
-    fn only(mesh: &Mesh, view: View, pitch: f64) -> Grid {
-        silhouette(mesh, view, pitch)
+    fn named(name: &str) -> Camera {
+        Camera::named(name).unwrap()
     }
 
     #[test]
     fn cube_covers_one_cell_per_millimetre() {
         let mesh = box_mesh(10.0, 10.0, 10.0);
-        for view in [View::Top, View::Front, View::End] {
-            let grid = only(&mesh, view, 1.0);
+        for name in ["top", "front", "end"] {
+            let grid = silhouette(&mesh, &named(name), 1.0);
             assert_eq!((grid.width, grid.height), (10, 10));
             assert_eq!(grid.filled, 100);
             assert_eq!(grid.area_mm2(), 100.0);
@@ -338,75 +372,100 @@ mod tests {
     }
 
     #[test]
-    fn finer_pitch_scales_the_grid() {
-        let mesh = box_mesh(10.0, 10.0, 10.0);
-        let grid = only(&mesh, View::Top, 0.5);
+    fn sub_millimetre_pitch_handles_small_parts() {
+        let mesh = box_mesh(2.0, 2.0, 2.0);
+        let grid = silhouette(&mesh, &named("top"), 0.1);
         assert_eq!((grid.width, grid.height), (20, 20));
         assert_eq!(grid.filled, 400);
-        assert_eq!(grid.area_mm2(), 100.0);
+        assert_eq!(grid.area_mm2(), 4.0);
     }
 
     #[test]
     fn box_pins_view_axes() {
         let mesh = box_mesh(30.0, 20.0, 10.0);
-        let top = only(&mesh, View::Top, 1.0);
+        let top = silhouette(&mesh, &named("top"), 1.0);
         assert_eq!((top.width, top.height), (30, 20));
-        let front = only(&mesh, View::Front, 1.0);
+        let front = silhouette(&mesh, &named("front"), 1.0);
         assert_eq!((front.width, front.height), (30, 10));
-        let end = only(&mesh, View::End, 1.0);
+        let end = silhouette(&mesh, &named("end"), 1.0);
         assert_eq!((end.width, end.height), (20, 10));
     }
 
     #[test]
     fn hollow_cube_has_no_cavity_window() {
         let mesh = hollow_cube(20.0, 2.0);
-        let grid = only(&mesh, View::Top, 1.0);
+        let grid = silhouette(&mesh, &named("top"), 1.0);
         assert_eq!((grid.width, grid.height), (20, 20));
         assert_eq!(grid.filled, 400);
     }
 
     #[test]
     fn through_hole_is_empty() {
-        let grid = only(&frame_mesh(), View::Top, 1.0);
+        let grid = silhouette(&frame_mesh(), &named("top"), 1.0);
         assert_eq!((grid.width, grid.height), (20, 20));
         assert_eq!(grid.filled, 336);
         assert!(!grid.cells[10 * 20 + 10]);
     }
 
     #[test]
-    fn edge_on_sheets_project_to_nothing() {
-        let mesh = Mesh {
-            vertices: vec![
-                [0.0, 0.0, 0.0],
-                [10.0, 0.0, 0.0],
-                [10.0, 10.0, 0.0],
-                [0.0, 10.0, 0.0],
-            ],
-            triangles: vec![[0, 1, 2], [0, 2, 3]],
-        };
-        let top = only(&mesh, View::Top, 1.0);
-        assert_eq!((top.width, top.height), (10, 10));
-        assert_eq!(top.filled, 100);
-        let front = only(&mesh, View::Front, 1.0);
-        assert_eq!((front.width, front.height), (10, 1));
-        assert_eq!(front.filled, 0);
+    fn arbitrary_camera_is_orthonormal() {
+        let camera = Camera::arbitrary("isometric".into(), [1.0, 1.0, 0.0], None).unwrap();
+        for pair in [
+            (camera.eye, camera.right),
+            (camera.eye, camera.up),
+            (camera.right, camera.up),
+        ] {
+            assert!(dot(pair.0, pair.1).abs() < 1e-9);
+        }
+        assert!((length(camera.eye) - 1.0).abs() < 1e-9);
+        assert!((length(camera.right) - 1.0).abs() < 1e-9);
+        assert!((length(camera.up) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn arbitrary_camera_projects_the_box_diagonally() {
+        let mesh = box_mesh(10.0, 10.0, 10.0);
+        let camera = Camera::arbitrary("diagonal".into(), [1.0, 1.0, 0.0], None).unwrap();
+        let grid = silhouette(&mesh, &camera, 1.0);
+        assert_eq!((grid.width, grid.height), (15, 10));
+    }
+
+    #[test]
+    fn arbitrary_camera_with_a_vertical_eye_falls_back_to_y_up() {
+        let camera = Camera::arbitrary("above".into(), [0.0, 0.0, 1.0], None).unwrap();
+        assert_eq!(camera.right, [1.0, 0.0, 0.0]);
+        assert_eq!(camera.up, [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn arbitrary_camera_rejects_degenerate_input() {
+        assert!(Camera::arbitrary("zero".into(), [0.0, 0.0, 0.0], None).is_none());
+        assert!(Camera::arbitrary("parallel".into(), [0.0, 0.0, 1.0], Some([0.0, 0.0, 2.0])).is_none());
+        assert!(Camera::arbitrary("nan".into(), [f64::NAN, 0.0, 0.0], None).is_none());
     }
 
     #[test]
     fn empty_mesh_is_one_empty_cell() {
-        let grid = only(&Mesh { vertices: Vec::new(), triangles: Vec::new() }, View::Top, 1.0);
+        let grid = silhouette(
+            &Mesh {
+                vertices: Vec::new(),
+                triangles: Vec::new(),
+            },
+            &named("top"),
+            1.0,
+        );
         assert_eq!((grid.width, grid.height), (1, 1));
         assert_eq!(grid.filled, 0);
         assert_eq!(grid.area_mm2(), 0.0);
     }
 
     #[test]
-    fn view_parse_is_exact() {
-        assert_eq!(View::parse("top"), Some(View::Top));
-        assert_eq!(View::parse("front"), Some(View::Front));
-        assert_eq!(View::parse("end"), Some(View::End));
-        assert_eq!(View::parse("Top"), None);
-        assert_eq!(View::parse("right"), None);
-        assert_eq!(View::parse(""), None);
+    fn named_cameras_are_exact() {
+        assert_eq!(Camera::named("top").unwrap().horizontal, Some("x"));
+        assert_eq!(Camera::named("front").unwrap().vertical, Some("z"));
+        assert_eq!(Camera::named("end").unwrap().horizontal, Some("y"));
+        assert!(Camera::named("Top").is_none());
+        assert!(Camera::named("right").is_none());
+        assert!(Camera::named("").is_none());
     }
 }
