@@ -39,23 +39,16 @@ The Shell needs the Engine and Kernel built first:
 ```sh
 (cd engine && dune build)               # Engine (OCaml)
 cargo build -p scad-import
-CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build -p kernel-host --features occt-builtin
+cargo build -p kernel-host
 (cd shell && swift run OpenVCAD)
 ```
 
-Build the OCCT-enabled `kernel-host` **last, and keep it that way**:
-`target/debug/kernel-host` is one binary, so a later `cargo build -p kernel-host`
-without the feature overwrites it. That no longer merely removes an option — OCCT
-is the default backend when it is compiled in (ADR-0018), so a stale binary
-silently renders everything through vcad, fails every 2D op, and makes the Shell's
-OpenCascade e2e test skip rather than fail, which is exactly what hides it. The
-Shell records a Console warning when the Kernel it launched has no OpenCascade
-backend, so that is the symptom to look for.
-`CMAKE_POLICY_VERSION_MINIMUM=3.5` is required or CMake refuses OCCT's
-minimum-version declaration. `shell/bundle.sh` handles all of this itself when
-packaging: it builds `kernel-host` with `--features occt-builtin` and fails
-unless the Kernel it is about to bundle reports `occt` in `--backends`, so an
-app bundle cannot ship vcad-only.
+`kernel-host` builds with `occt-builtin` by default (ADR-0018), so plain builds
+include both OpenCascade and vcad with OCCT as the default backend. To build
+vcad-only as the exception, pass `--no-default-features --features vcad`.
+`shell/bundle.sh` packages everything for release: it fails unless the Kernel it
+is about to bundle reports `occt` in `--backends`, so an app bundle cannot ship
+vcad-only.
 
 ## Layout
 

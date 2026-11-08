@@ -63,8 +63,9 @@ pub fn serve(mut renderer: Renderer, _deg: f64) -> Result<ExitCode> {
                         },
                         "instructions": "Render and verify OpenVCAD (.ml/.ocad) and OpenSCAD (.scad) models. \
                             Start with meshcheck before any boolean comparison; use geomdiff to inventory \
-                            what a change did to the solid, section to see gaps and thin walls, and \
-                            leaktest to find where a basin stops holding."
+                            what a change did to the solid, section to see gaps and thin walls, \
+                            leaktest to find where a basin stops holding, silhouette to see \
+                            the top, front and end outlines, and xsection to produce cross-section images."
                     }),
                 )
             }
@@ -82,14 +83,22 @@ pub fn serve(mut renderer: Renderer, _deg: f64) -> Result<ExitCode> {
                     .cloned()
                     .unwrap_or_default();
                 match tools::dispatch(&mut renderer, &name, &arguments) {
-                    Ok(value) => {
-                        let text = serde_json::to_string_pretty(&value)
+                    Ok(result) => {
+                        let text = serde_json::to_string_pretty(&result.value)
                             .unwrap_or_else(|_| "{}".to_string());
+                        let mut content = vec![json!({ "type": "text", "text": text })];
+                        for image in &result.images {
+                            content.push(json!({
+                                "type": "image",
+                                "data": base64(&image.data),
+                                "mimeType": image.mime
+                            }));
+                        }
                         ok_response(
                             id,
                             json!({
-                                "content": [{ "type": "text", "text": text }],
-                                "structuredContent": value,
+                                "content": content,
+                                "structuredContent": result.value,
                                 "isError": false
                             }),
                         )
@@ -132,4 +141,44 @@ fn write_message(out: &mut impl Write, message: &Value) -> Result<()> {
     out.write_all(b"\n")?;
     out.flush()?;
     Ok(())
+}
+
+fn base64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        let value = ((chunk[0] as u32) << 16) | ((second as u32) << 8) | third as u32;
+        out.push(ALPHABET[(value >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(value >> 12) as usize & 63] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[(value >> 6) as usize & 63] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[value as usize & 63] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base64;
+
+    #[test]
+    fn base64_matches_known_vectors() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+        assert_eq!(base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
 }

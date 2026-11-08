@@ -1,7 +1,9 @@
 mod engine;
+mod image;
 mod mesh;
 mod model;
 mod server;
+mod silhouette;
 mod tools;
 mod treeops;
 mod util;
@@ -32,7 +34,7 @@ OPTIONS:
 
 Without --exec this speaks the Model Context Protocol on stdin/stdout.
 
-The tools are: render, meshcheck, section, leaktest, geomdiff, verify.
+The tools are: render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection.
 ";
 
 fn main() -> ExitCode {
@@ -102,8 +104,8 @@ fn run() -> Result<ExitCode> {
             .cloned()
             .context("--exec arguments must be a JSON object")?;
         return match tools::dispatch(&mut renderer, &tool, &object) {
-            Ok(value) => {
-                println!("{}", serde_json::to_string_pretty(&value)?);
+            Ok(result) => {
+                println!("{}", serde_json::to_string_pretty(&result.value)?);
                 Ok(ExitCode::SUCCESS)
             }
             Err(message) => {

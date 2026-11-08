@@ -10,8 +10,9 @@ name = "openvcad-mcp"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["occt-builtin"]
 occt = ["kernel-host/occt"]
+occt-builtin = ["occt", "kernel-host/occt-builtin"]
 
 [dependencies]
 # All checks run on the Kernel's own mesh: the Engine and the OpenSCAD front-end

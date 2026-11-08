@@ -15,7 +15,7 @@ path = "src/bin/gen_text_metrics.rs"
 required-features = ["occt"]
 
 [features]
-default = ["vcad"]
+default = ["vcad", "occt-builtin"]
 vcad = ["dep:vcad-kernel", "dep:vcad-ir"]
 occt = ["dep:opencascade-sys", "dep:cxx"]
 occt-builtin = ["occt", "opencascade-sys/builtin"]

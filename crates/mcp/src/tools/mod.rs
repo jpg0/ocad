@@ -3,7 +3,9 @@ pub mod leaktest;
 pub mod meshcheck;
 pub mod render;
 pub mod section;
+pub mod silhouette;
 pub mod verify;
+pub mod xsection;
 
 use anyhow::{bail, Result};
 use kernel_host::Backend;
@@ -11,21 +13,42 @@ use serde_json::{json, Map, Value};
 
 use crate::model::{spec_from_tool_args, ModelSpec, Rendered, Renderer};
 
+pub struct RenderedImage {
+    pub mime: &'static str,
+    pub data: Vec<u8>,
+}
+
+pub struct ToolResult {
+    pub value: Value,
+    pub images: Vec<RenderedImage>,
+}
+
+impl ToolResult {
+    pub fn json(value: Value) -> Self {
+        Self {
+            value,
+            images: Vec::new(),
+        }
+    }
+}
+
 pub fn dispatch(
     renderer: &mut Renderer,
     name: &str,
     args: &Map<String, Value>,
-) -> Result<Value, String> {
+) -> Result<ToolResult, String> {
     let result = match name {
-        "render" => render::run(renderer, args),
-        "meshcheck" => meshcheck::run(renderer, args),
-        "section" => section::run(renderer, args),
-        "leaktest" => leaktest::run(renderer, args),
-        "geomdiff" => geomdiff::run(renderer, args),
-        "verify" => verify::run(renderer, args),
+        "render" => render::run(renderer, args).map(ToolResult::json),
+        "meshcheck" => meshcheck::run(renderer, args).map(ToolResult::json),
+        "section" => section::run(renderer, args).map(ToolResult::json),
+        "leaktest" => leaktest::run(renderer, args).map(ToolResult::json),
+        "geomdiff" => geomdiff::run(renderer, args).map(ToolResult::json),
+        "verify" => verify::run(renderer, args).map(ToolResult::json),
+        "silhouette" => silhouette::run(renderer, args),
+        "xsection" | "cross_section" | "x_section" => xsection::run(renderer, args),
         other => {
             return Err(format!(
-            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff or verify"
+            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette or xsection"
         ))
         }
     };
@@ -216,6 +239,77 @@ pub fn list() -> Value {
                     "ignore_z": { "description": "Passed to geomdiff: [lo, hi] or \"lo,hi\"." },
                     "force": { "type": "boolean", "description": "Diff even when the model is not watertight." },
                     "list": { "type": "integer", "description": "Bad edges to sample (default 10)." }
+                }),
+                vec![],
+                true
+            )
+        ),
+        tool(
+            "silhouette",
+            "Project the model onto the top (X-Y), front (X-Z) and end (Y-Z) planes and return one \
+             unlabelled PNG per view, one pixel per grid cell, 1 mm by default. Also report the \
+             filled cell count, its area and the projected bounds.",
+            schema(
+                json!({
+                    "views": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["top", "front", "end"] },
+                        "description": "Views to draw; defaults to all three."
+                    },
+                    "pitch": {
+                        "type": "number",
+                        "description": "Grid cell size in mm (default 1, at most 100)."
+                    },
+                    "out_dir": {
+                        "type": "string",
+                        "description": "Write <stem>_<view>.png here."
+                    }
+                }),
+                vec![],
+                true
+            )
+        ),
+        tool(
+            "xsection",
+            "Cut the model with a plane and produce a cross-section PNG image (with scale and dimension indicators) \
+             as well as loop count, material area and perimeter metrics.",
+            schema(
+                json!({
+                    "plane": {
+                        "description": "Cutting plane: an object with `axis` (\"x\", \"y\", \"z\") or `normal` ([x, y, z]), and `at` (number), or a string like \"z=5\"."
+                    },
+                    "axis": {
+                        "type": "string",
+                        "enum": ["x", "y", "z"],
+                        "description": "Cutting plane axis shorthand."
+                    },
+                    "at": {
+                        "type": "number",
+                        "description": "Offset along the cutting plane axis or normal (default 0)."
+                    },
+                    "normal": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Cutting plane normal vector [x, y, z]."
+                    },
+                    "planes": {
+                        "type": "array",
+                        "description": "Multiple cutting planes to section."
+                    },
+                    "px_per_mm": {
+                        "type": "number",
+                        "description": "Pixel density in pixels per millimetre (default 8, max 64)."
+                    },
+                    "out": {
+                        "type": "string",
+                        "description": "File path to write the section PNG (or SVG) image to."
+                    },
+                    "out_dir": {
+                        "type": "string",
+                        "description": "Directory to write <stem>_<plane>.png and .svg images to."
+                    }
                 }),
                 vec![],
                 true
