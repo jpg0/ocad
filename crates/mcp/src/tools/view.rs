@@ -125,9 +125,14 @@ pub fn camera_from_args(args: &Map<String, Value>) -> Result<Camera> {
             Camera::named("iso").ok_or_else(|| anyhow::anyhow!("failed to create default iso camera"))
         }
         Some(Value::String(name)) => {
-            Camera::named(name).ok_or_else(|| {
+            let named = Camera::named(name).ok_or_else(|| {
                 anyhow::anyhow!("unknown view {name:?}; use top, front, end, iso or a vector [x, y, z]")
-            })
+            })?;
+            match up {
+                None => Ok(named),
+                Some(_) => Camera::arbitrary(name.clone(), named.eye, up)
+                    .ok_or_else(|| anyhow::anyhow!("`up` must not be parallel to the {name} view")),
+            }
         }
         Some(Value::Array(_)) => {
             let eye = parse_vector(eye_val).ok_or_else(|| anyhow::anyhow!("`eye` must be three numbers"))?;
@@ -307,11 +312,8 @@ pub fn render_view(mesh: &Mesh, camera: &Camera, options: &ViewOptions) -> Resul
     let png_w = (span_u * scale + 2.0 * pad_x).round().max(40.0) as usize;
     let png_h = (span_v * scale + pad_top + pad_bottom).round().max(40.0) as usize;
 
-    let offset_x = pad_x + (avail_w - span_u * scale) * 0.5;
-    let offset_y = pad_top + (avail_h - span_v * scale) * 0.5;
-
-    let to_screen_x = |u: f64| offset_x + (u - min_u) * scale;
-    let to_screen_y = |v: f64| offset_y + (max_v - v) * scale;
+    let to_screen_x = |u: f64| pad_x + (u - min_u) * scale;
+    let to_screen_y = |v: f64| pad_top + (max_v - v) * scale;
 
     let mut canvas = PixelCanvas::new(png_w, png_h);
     let mut z_buffer = vec![f64::NEG_INFINITY; png_w * png_h];
@@ -654,6 +656,45 @@ mod tests {
         assert!(!shades_left.is_empty());
         assert!(!shades_right.is_empty());
         assert_eq!(shades_left[0], shades_right[0]);
+    }
+
+    fn shaded_extent(drawn: &DrawnView) -> (usize, usize) {
+        let stroke = [18, 41, 74];
+        let bg = [255, 255, 255];
+        let (mut columns, mut rows) = (0, 0);
+        for x in 0..drawn.width {
+            if (0..drawn.height).any(|y| ![bg, stroke].contains(&drawn.get_pixel(x, y))) {
+                columns += 1;
+            }
+        }
+        for y in 0..drawn.height {
+            if (0..drawn.width).any(|x| ![bg, stroke].contains(&drawn.get_pixel(x, y))) {
+                rows += 1;
+            }
+        }
+        (columns, rows)
+    }
+
+    #[test]
+    fn named_views_honour_up() {
+        let args = serde_json::json!({ "eye": "top", "up": [-1.0, 0.0, 0.0] });
+        let camera = camera_from_args(args.as_object().unwrap()).unwrap();
+        assert!((camera.up[0] + 1.0).abs() < 1e-9 && camera.up[1].abs() < 1e-9, "{:?}", camera.up);
+        let args = serde_json::json!({ "eye": "top", "up": [0.0, 0.0, 1.0] });
+        assert!(camera_from_args(args.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn plates_that_are_not_square_stay_inside_the_image() {
+        let camera = Camera::named("top").unwrap();
+        let options = ViewOptions { size: 800, fov: None };
+        for (width, length) in [(40.0, 5.0), (5.0, 40.0)] {
+            let drawn = render_view(&stepped_plate(width, length, 1.0, 1.0), &camera, &options).unwrap();
+            let px_per_mm = drawn.scale_bar_px / drawn.scale_bar_mm;
+            let (columns, rows) = shaded_extent(&drawn);
+            assert!((columns as f64 - width * px_per_mm).abs() <= 0.06 * width * px_per_mm, "{width}x{length}: {columns} columns, {px_per_mm} px/mm");
+            assert!((rows as f64 - length * px_per_mm).abs() <= 0.06 * length * px_per_mm, "{width}x{length}: {rows} rows, {px_per_mm} px/mm");
+        }
     }
 
     #[test]
