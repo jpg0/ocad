@@ -4,6 +4,17 @@ public struct ThreeMFExport {
     public let data: Data
     public let triangles: Int
     public let degradations: [String]
+    public let diagnostics: [DiagnosticItem]
+
+    public init(
+        data: Data, triangles: Int, degradations: [String],
+        diagnostics: [DiagnosticItem] = []
+    ) {
+        self.data = data
+        self.triangles = triangles
+        self.degradations = degradations
+        self.diagnostics = diagnostics
+    }
 }
 
 public enum ThreeMFError: Error, CustomStringConvertible {
@@ -163,6 +174,7 @@ extension Pipeline {
         try export.data.write(to: url, options: .atomic)
         return ThreeMFExport(
             data: export.data, triangles: export.triangles,
-            degradations: export.degradations + render.degradations)
+            degradations: export.degradations + render.degradations,
+            diagnostics: render.diagnostics)
     }
 }

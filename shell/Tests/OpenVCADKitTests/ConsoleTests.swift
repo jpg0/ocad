@@ -208,9 +208,9 @@ final class ConsoleTests: XCTestCase {
         }
         let error = try XCTUnwrap(thrown)
         let scad = try XCTUnwrap(error as? ScadImportError)
-        let wrapped = OpenVCADError.openSCAD(message: scad.description)
+        let wrapped = OpenVCADError.openSCAD(message: scad.description, diagnostics: scad.diagnostics)
         let entries = Console.entries(
-            failure: wrapped, diagnostics: scad.diagnostics, documentName: "part.scad")
+            failure: wrapped, diagnostics: wrapped.diagnostics, documentName: "part.scad")
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries[0].severity, .error)
         XCTAssertEqual(entries[0].position, SourcePosition(line: 1, col: 9))

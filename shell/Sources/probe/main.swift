@@ -20,6 +20,12 @@ defer { pipeline.close() }
 do {
     let render = try pipeline.render(model: model)
     print("ok: \(render.mesh.triangles.count) triangles, fidelity \(render.fidelity)")
+    for diagnostic in render.diagnostics {
+        print("diagnostic: \(diagnostic)")
+    }
 } catch {
     print("error: \(error)")
+    for diagnostic in error.diagnostics {
+        print("diagnostic: \(diagnostic)")
+    }
 }

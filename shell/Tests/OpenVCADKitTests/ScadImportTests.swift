@@ -148,10 +148,11 @@ final class ScadImportTests: XCTestCase {
             try pipeline.render(
                 source: "minkowski() { cube(1); cube(1); }", language: .openscad)
         ) { error in
-            guard case OpenVCADError.openSCAD(let message) = error else {
+            guard case OpenVCADError.openSCAD(let message, let diagnostics) = error else {
                 return XCTFail("expected an OpenSCAD diagnostic, got \(error)")
             }
             XCTAssertTrue(message.contains("minkowski"), "got: \(message)")
+            XCTAssertFalse(diagnostics.isEmpty)
         }
     }
 

@@ -69,6 +69,12 @@ final class Document {
         suggestedName = nil
         refreshLabel()
     }
+
+    func handle(event: HeldRenderEvent) {
+        if event.clearsHeldRender {
+            held = nil
+        }
+    }
 }
 
 final class EditorTextView: NSTextView {

@@ -141,7 +141,7 @@ extension Console {
                 return ConsoleEntry(
                     severity: .error, source: .engine, position: nil, message: message,
                     documentName: documentName, sequence: 0)
-            case .openSCAD(let message):
+            case .openSCAD(let message, _):
                 return ConsoleEntry(
                     severity: .error, source: .frontEnd, position: nil, message: message,
                     documentName: documentName, sequence: 0)

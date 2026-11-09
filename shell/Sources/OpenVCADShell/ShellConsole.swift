@@ -1,6 +1,26 @@
 import AppKit
 import OpenVCADKit
 
+final class ErrorCursor {
+    private var lastJumped: [String: Marker] = [:]
+
+    func reset(for documentName: String) {
+        lastJumped[documentName] = nil
+    }
+
+    func clear() {
+        lastJumped.removeAll()
+    }
+
+    func next(in markers: ErrorMarkers, for documentName: String) -> Marker? {
+        guard let marker = markers.next(after: lastJumped[documentName], for: documentName) else {
+            return nil
+        }
+        lastJumped[documentName] = marker
+        return marker
+    }
+}
+
 final class ShellConsole: NSObject, NSMenuItemValidation {
     static let toggleTitle = "Console"
     static let clearTitle = "Clear Console"
@@ -17,7 +37,7 @@ final class ShellConsole: NSObject, NSMenuItemValidation {
 
     private let markers = ErrorMarkers()
     private let editorMarkers = EditorMarkers()
-    private var lastJumped: [String: Marker] = [:]
+    private let cursor = ErrorCursor()
 
     override init() {
         super.init()
@@ -76,6 +96,7 @@ final class ShellConsole: NSObject, NSMenuItemValidation {
 
     @objc func clearConsole(_ sender: Any?) {
         console.clear()
+        cursor.clear()
         reload()
     }
 
@@ -83,8 +104,7 @@ final class ShellConsole: NSObject, NSMenuItemValidation {
         guard let name = activeDocumentName?(), let textView = textViewForDocument?(name) else {
             return
         }
-        guard let marker = markers.next(after: lastJumped[name], for: name) else { return }
-        lastJumped[name] = marker
+        guard let marker = cursor.next(in: markers, for: name) else { return }
         select(marker.position.range(in: textView.string), in: textView)
     }
 
@@ -97,6 +117,7 @@ final class ShellConsole: NSObject, NSMenuItemValidation {
                 fidelity: render.fidelity, degradations: degradations, diagnostics: diagnostics,
                 documentName: documentName))
         markers.record(success: documentName)
+        cursor.reset(for: documentName)
         refresh(textView: textView, documentName: documentName)
         reload()
     }

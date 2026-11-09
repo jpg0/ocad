@@ -8,7 +8,8 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
-use crate::engine::{default_engine_path, default_lib_path, Engine};
+pub use crate::engine::EngineStatus;
+use crate::engine::{default_engine_path, default_lib_path, Engine, EvalError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -105,7 +106,6 @@ impl ModelSpec {
     }
 }
 
-/// A model argument is either a path or `{path|source, language, defines, base_dir}`.
 pub fn spec_from_value(
     value: &Value,
     language: Option<Language>,
@@ -265,7 +265,7 @@ pub struct Renderer {
     pub lib_dir: Option<PathBuf>,
     pub backend: Backend,
     pub deg: f64,
-    engine: Option<Engine>,
+    pub engine: EngineStatus,
     cache: Vec<(u64, Evaluation, Vec<String>)>,
 }
 
@@ -287,7 +287,7 @@ impl Renderer {
             lib_dir,
             backend,
             deg,
-            engine: None,
+            engine: EngineStatus::Stopped,
             cache: Vec::new(),
         })
     }
@@ -328,7 +328,7 @@ impl Renderer {
             }
             Language::Openvcad => {
                 let source = spec.source.clone();
-                let json = self.engine()?.evaluate(&source, 10_000, deg)?;
+                let json = self.evaluate_openvcad(&source, deg)?;
                 let request: Request = serde_json::from_str(&json)
                     .with_context(|| "the Engine returned a request this Kernel cannot read")?;
                 Ok(Prepared {
@@ -371,12 +371,66 @@ impl Renderer {
         })
     }
 
-    fn engine(&mut self) -> Result<&mut Engine> {
-        if self.engine.is_none() {
-            let (binary, lib) = self.engine_paths()?;
-            self.engine = Some(Engine::spawn(&binary, &lib)?);
+    pub fn ensure_engine(&mut self) -> Result<&mut Engine> {
+        let is_running_and_alive = match &mut self.engine {
+            EngineStatus::Running(engine) => engine.is_alive(),
+            _ => false,
+        };
+
+        if !is_running_and_alive {
+            let (binary, lib) = match self.engine_paths() {
+                Ok(paths) => paths,
+                Err(error) => {
+                    let message = error.to_string();
+                    self.engine = EngineStatus::Failed(message.clone());
+                    bail!("{message}");
+                }
+            };
+            match Engine::spawn(&binary, &lib) {
+                Ok(engine) => {
+                    self.engine = EngineStatus::Running(engine);
+                }
+                Err(error) => {
+                    let message = format!("cannot spawn the Engine: {error}");
+                    self.engine = EngineStatus::Failed(message.clone());
+                    bail!("{message}");
+                }
+            }
         }
-        Ok(self.engine.as_mut().expect("the Engine was just spawned"))
+
+        match &mut self.engine {
+            EngineStatus::Running(engine) => Ok(engine),
+            _ => unreachable!(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn engine(&mut self) -> Result<&mut Engine> {
+        self.ensure_engine()
+    }
+
+    pub fn stop_engine(&mut self) {
+        self.engine = EngineStatus::Stopped;
+    }
+
+    #[allow(dead_code)]
+    pub fn restart_engine(&mut self) -> Result<&mut Engine> {
+        self.stop_engine();
+        self.ensure_engine()
+    }
+
+    pub fn evaluate_openvcad(&mut self, source: &str, deg: f64) -> Result<String> {
+        let engine = self.ensure_engine()?;
+        match engine.evaluate(source, 10_000, deg) {
+            Ok(json) => Ok(json),
+            Err(EvalError::Model(message)) => {
+                bail!("the Engine reported {message}")
+            }
+            Err(EvalError::Connection(message)) => {
+                self.engine = EngineStatus::Failed(message.clone());
+                bail!("the Engine connection failed: {message}")
+            }
+        }
     }
 
     fn engine_paths(&self) -> Result<(PathBuf, PathBuf)> {
@@ -426,5 +480,47 @@ fn discover_root() -> Option<PathBuf> {
         if !dir.pop() {
             return None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renderer_starts_with_stopped_engine() {
+        let renderer = Renderer::new(None, None, None, kernel_host::default_backend(), 15.0).unwrap();
+        assert!(renderer.engine.is_stopped());
+        assert!(!renderer.engine.is_running());
+        assert!(!renderer.engine.is_failed());
+    }
+
+    #[test]
+    fn stop_engine_transitions_to_stopped() {
+        let mut renderer = Renderer::new(None, None, None, kernel_host::default_backend(), 15.0).unwrap();
+        renderer.engine = EngineStatus::Failed("simulated failure".to_string());
+        assert!(renderer.engine.is_failed());
+        assert_eq!(renderer.engine.failure_reason(), Some("simulated failure"));
+        renderer.stop_engine();
+        assert!(renderer.engine.is_stopped());
+    }
+
+    #[test]
+    fn ensure_engine_transitions_stopped_to_failed_on_invalid_binary() {
+        let mut renderer = Renderer::new(
+            None,
+            Some(PathBuf::from("/nonexistent/bin/engine")),
+            Some(PathBuf::from("/nonexistent/lib")),
+            kernel_host::default_backend(),
+            15.0,
+        )
+        .unwrap();
+        assert!(renderer.engine.is_stopped());
+        let result = renderer.ensure_engine();
+        assert!(result.is_err());
+        assert!(renderer.engine.is_failed());
+        let restart_result = renderer.restart_engine();
+        assert!(restart_result.is_err());
+        assert!(renderer.engine.is_failed());
     }
 }

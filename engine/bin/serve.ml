@@ -1,4 +1,9 @@
-type worker = { pid : int; ic : in_channel; oc : out_channel; mutable evals : int }
+type worker_handle = { pid : int; ic : in_channel; oc : out_channel; mutable evals : int }
+
+type worker_state =
+  | Ready of worker_handle
+  | Retired of worker_handle
+  | Dead
 
 let spawn ~bin ~libdir ~cpu =
   let i_r, i_w = Unix.pipe () in
@@ -10,30 +15,32 @@ let spawn ~bin ~libdir ~cpu =
   let pid = Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; cmd |] i_r o_w Unix.stderr in
   Unix.close i_r;
   Unix.close o_w;
-  { pid; ic = Unix.in_channel_of_descr o_r; oc = Unix.out_channel_of_descr i_w; evals = 0 }
+  Ready { pid; ic = Unix.in_channel_of_descr o_r; oc = Unix.out_channel_of_descr i_w; evals = 0 }
 
-let dispose w =
-  (try close_in_noerr w.ic with _ -> ());
-  (try close_out_noerr w.oc with _ -> ());
-  (try Unix.kill w.pid Sys.sigkill with _ -> ());
-  try ignore (Unix.waitpid [] w.pid) with _ -> ()
+let dispose_handle h =
+  (try close_in_noerr h.ic with _ -> ());
+  (try close_out_noerr h.oc with _ -> ());
+  (try Unix.kill h.pid Sys.sigkill with _ -> ());
+  try ignore (Unix.waitpid [] h.pid) with _ -> ()
 
-let eval_on w ~timeout ~deg src =
-  Protocol.frame w.oc
-    (Printf.sprintf "EVAL 0 %d %s %d"
-       (int_of_float (timeout *. 1000.)) (string_of_float deg) (String.length src))
-    src;
-  w.evals <- w.evals + 1;
-  let fd = Unix.descr_of_in_channel w.ic in
-  match Unix.select [ fd ] [] [] timeout with
-  | [], _, _ -> None
-  | _ -> (
-      match Protocol.read_header w.ic with
-      | None -> None
-      | Some line -> (
-          match Protocol.split line with
-          | kind :: _id :: len :: _ -> Some (kind, Protocol.read_exact w.ic (int_of_string len))
-          | _ -> None))
+let eval_on h ~timeout ~deg src =
+  try
+    Protocol.frame h.oc
+      (Printf.sprintf "EVAL 0 %d %s %d"
+         (int_of_float (timeout *. 1000.)) (string_of_float deg) (String.length src))
+      src;
+    h.evals <- h.evals + 1;
+    let fd = Unix.descr_of_in_channel h.ic in
+    match Unix.select [ fd ] [] [] timeout with
+    | [], _, _ -> None
+    | _ -> (
+        match Protocol.read_header h.ic with
+        | None -> None
+        | Some line -> (
+            match Protocol.split line with
+            | kind :: _id :: len :: _ -> Some (kind, Protocol.read_exact h.ic (int_of_string len))
+            | _ -> None))
+  with _ -> None
 
 let worker_binary () =
   let dir = Filename.dirname Sys.executable_name in
@@ -53,12 +60,27 @@ let () =
 
   let workers = Array.init pool_size (fun _ -> spawn ~bin ~libdir ~cpu) in
   let rr = ref 0 in
-  let replace i =
-    dispose workers.(i);
+  let transition_to_retired i h =
+    workers.(i) <- Retired h;
+    dispose_handle h;
+    workers.(i) <- Dead;
+    workers.(i) <- spawn ~bin ~libdir ~cpu
+  in
+  let transition_to_dead i =
+    match workers.(i) with
+    | Ready h | Retired h ->
+        dispose_handle h;
+        workers.(i) <- Dead
+    | Dead -> ()
+  in
+  let transition_to_dead_and_respawn i =
+    transition_to_dead i;
     workers.(i) <- spawn ~bin ~libdir ~cpu
   in
   let shutdown () =
-    Array.iter dispose workers;
+    for i = 0 to pool_size - 1 do
+      transition_to_dead i
+    done;
     exit 0
   in
 
@@ -83,15 +105,25 @@ let () =
                 let src = Protocol.read_exact stdin n in
                 let i = !rr in
                 rr := (!rr + 1) mod pool_size;
-                if workers.(i).evals >= max_evals then replace i;
-                let timeout = (float_of_int d /. 1000.) +. 1.0 in
-                (match eval_on workers.(i) ~timeout ~deg src with
-                | Some (kind, payload) -> Protocol.reply stdout kind id payload
-                | None ->
-                    replace i;
+                (match workers.(i) with
+                | Ready h when h.evals >= max_evals -> transition_to_retired i h
+                | Retired _ | Dead -> transition_to_dead_and_respawn i
+                | Ready _ -> ());
+                (match workers.(i) with
+                | Ready h ->
+                    let timeout = (float_of_int d /. 1000.) +. 1.0 in
+                    (match eval_on h ~timeout ~deg src with
+                    | Some (kind, payload) -> Protocol.reply stdout kind id payload
+                    | None ->
+                        transition_to_dead_and_respawn i;
+                        Protocol.reply stdout "ERR" id
+                          (Host.diagnostic ~phase:"timeout"
+                             ~message:"worker exceeded its deadline and was replaced"))
+                | Retired _ | Dead ->
+                    transition_to_dead_and_respawn i;
                     Protocol.reply stdout "ERR" id
-                      (Host.diagnostic ~phase:"timeout"
-                         ~message:"worker exceeded its deadline and was replaced"));
+                      (Host.diagnostic ~phase:"worker"
+                         ~message:"worker unavailable"));
                 loop ()
             | _ ->
                 Protocol.reply stdout "BAD" "0" "";

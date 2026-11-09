@@ -460,7 +460,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             noticeHost: editorPane,
             documents: { [weak self] in self?.documents ?? [] },
             activeDocument: { [weak self] in self?.activeDocument },
-            render: { [weak self] document in self?.scheduleRenderAfterDebounce(document) })
+            render: { [weak self] document in
+                document.handle(event: .reload)
+                self?.scheduleRenderAfterDebounce(document)
+            })
 
         shellConsole.activeDocumentName = { [weak self] in self?.activeDocument?.name }
         shellConsole.textViewForDocument = { [weak self] name in
@@ -605,13 +608,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if let storage = textView.textStorage {
             SyntaxHighlighting.apply(to: storage, language: doc.language)
         }
-        doc.held = nil
+        doc.handle(event: .edit)
         shellConsole.refresh(textView: textView, documentName: doc.name)
         scheduleRenderAfterDebounce(doc)
     }
 
     private func scheduleRenderAfterDebounce(_ doc: Document) {
-        doc.held = nil
         guard doc === activeDocument else { return }
         debounce?.invalidate()
         debounce = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
@@ -673,20 +675,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             do {
                 let render = try pipeline.render(source: source, language: language)
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e6
-                let diagnostics = pipeline.frontEndDiagnostics
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.endIndicator(token)
                     self.present(
                         render, ms: ms, for: doc, quality: .preview, stamp: stamp,
-                        diagnostics: diagnostics)
+                        diagnostics: render.diagnostics)
                 }
             } catch {
-                let diagnostics = pipeline.frontEndDiagnostics
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.endIndicator(token)
-                    self.present(error: error, for: doc, stamp: stamp, diagnostics: diagnostics)
+                    self.present(error: error, for: doc, stamp: stamp, diagnostics: error.diagnostics)
                 }
             }
         }
@@ -756,11 +756,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return doc
     }
 
+    private func withoutTabActivation(_ body: () -> Void) {
+        suppressTabActivation = true
+        defer { suppressTabActivation = false }
+        body()
+    }
+
     private func select(_ doc: Document) {
         viewCommands.captureCurrentView()
-        suppressTabActivation = true
-        tabView.selectTabViewItem(doc.tabItem)
-        suppressTabActivation = false
+        withoutTabActivation {
+            tabView.selectTabViewItem(doc.tabItem)
+        }
         activate(doc)
     }
 
@@ -962,9 +968,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func remove(document doc: Document) {
-        suppressTabActivation = true
-        tabView.removeTabViewItem(doc.tabItem)
-        suppressTabActivation = false
+        doc.handle(event: .tabClose)
+        withoutTabActivation {
+            tabView.removeTabViewItem(doc.tabItem)
+        }
         documents.removeAll { $0 === doc }
         autoReload.documentClosed(doc)
         if documents.isEmpty {
@@ -1109,14 +1116,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 self.endIndicator(token)
                 self.present(
                     render, ms: ms, for: doc, quality: .exact,
-                    diagnostics: self.pipeline?.frontEndDiagnostics ?? [])
+                    diagnostics: render.diagnostics)
             },
             failure: { [weak self] error in
                 guard let self else { return }
                 self.endIndicator(token)
                 self.present(
                     error: error, for: doc, action: "exact render",
-                    diagnostics: self.pipeline?.frontEndDiagnostics ?? [])
+                    diagnostics: error.diagnostics)
             })
     }
 
@@ -1317,7 +1324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         guard let backend = sender.representedObject as? String else { return }
         selectedBackend = backend
         pipeline?.kernelBackend = backend
-        for doc in documents { doc.held = nil }
+        for doc in documents { doc.handle(event: .backendChange) }
         shellConsole.record(backendChange: backend)
         scheduleRender()
     }

@@ -6,32 +6,52 @@ public struct Render {
     public let degradations: [String]
     public let degradationDetails: [Degradation]
     public let backend: String?
+    public let diagnostics: [DiagnosticItem]
 
     public var isAnalytic: Bool { fidelity == "analytic" }
 
     public init(
         mesh: Mesh, fidelity: String, degradations: [String],
-        degradationDetails: [Degradation] = [], backend: String?
+        degradationDetails: [Degradation] = [], backend: String?,
+        diagnostics: [DiagnosticItem] = []
     ) {
         self.mesh = mesh
         self.fidelity = fidelity
         self.degradations = degradations
         self.degradationDetails = degradationDetails
         self.backend = backend
+        self.diagnostics = diagnostics
     }
 }
 
 public enum OpenVCADError: Error, CustomStringConvertible {
     case model(phase: String, message: String)
-    case openSCAD(message: String)
+    case openSCAD(message: String, diagnostics: [DiagnosticItem] = [])
+
+    public var diagnostics: [DiagnosticItem] {
+        switch self {
+        case .model:
+            return []
+        case .openSCAD(_, let diagnostics):
+            return diagnostics
+        }
+    }
 
     public var description: String {
         switch self {
         case .model(let phase, let message):
             return "\(phase): \(message)"
-        case .openSCAD(let message):
+        case .openSCAD(let message, _):
             return "OpenSCAD: \(message)"
         }
+    }
+}
+
+extension Error {
+    public var diagnostics: [DiagnosticItem] {
+        if let error = self as? OpenVCADError { return error.diagnostics }
+        if let error = self as? ScadImportError { return error.diagnostics }
+        return []
     }
 }
 
@@ -41,22 +61,6 @@ public final class Pipeline {
     private let importer: ScadImporter
 
     public var kernelBackend: String?
-
-    private let diagnosticsLock = NSLock()
-    private var diagnosticsStorage: [DiagnosticItem] = []
-
-    public var frontEndDiagnostics: [DiagnosticItem] {
-        get {
-            diagnosticsLock.lock()
-            defer { diagnosticsLock.unlock() }
-            return diagnosticsStorage
-        }
-        set {
-            diagnosticsLock.lock()
-            defer { diagnosticsLock.unlock() }
-            diagnosticsStorage = newValue
-        }
-    }
 
     public static let previewTessellationDeg = 15.0
     public static let exportTessellationDeg = 2.0
@@ -73,8 +77,8 @@ public final class Pipeline {
         source: String, language: DocumentLanguage, deadlineMS: Int = 2000,
         tessellationDeg: Double = Pipeline.previewTessellationDeg
     ) throws -> Render {
-        frontEndDiagnostics = []
         let requestJSON: String
+        var diagnostics: [DiagnosticItem] = []
         switch language {
         case .openvcad:
             switch try engine.evaluate(
@@ -90,10 +94,9 @@ public final class Pipeline {
                 let output = try importer.request(
                     source: source, tessellationDeg: tessellationDeg)
                 requestJSON = output.text
-                frontEndDiagnostics = output.diagnostics
+                diagnostics = output.diagnostics
             } catch let error as ScadImportError {
-                frontEndDiagnostics = error.diagnostics
-                throw OpenVCADError.openSCAD(message: error.description)
+                throw OpenVCADError.openSCAD(message: error.description, diagnostics: error.diagnostics)
             }
         }
 
@@ -106,7 +109,8 @@ public final class Pipeline {
             fidelity: result.summary.fidelity,
             degradations: result.summary.degradations.map(\.message),
             degradationDetails: result.summary.degradations,
-            backend: result.summary.backend)
+            backend: result.summary.backend,
+            diagnostics: diagnostics)
     }
 
     public func render(

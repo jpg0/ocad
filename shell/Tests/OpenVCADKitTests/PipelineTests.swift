@@ -150,4 +150,14 @@ final class PipelineTests: XCTestCase {
             XCTAssertEqual(phase, "timeout")
         }
     }
+
+    func testRenderCarriesDiagnosticsDirectly() throws {
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        let render = try pipeline.render(
+            source: "echo(\"hello\"); cube(1);", language: .openscad)
+        XCTAssertFalse(render.diagnostics.isEmpty)
+        XCTAssertEqual(render.diagnostics.first?.event?.message, "hello")
+    }
 }
