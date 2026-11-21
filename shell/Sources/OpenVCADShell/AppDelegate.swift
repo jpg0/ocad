@@ -190,6 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var modeControl: NSSegmentedControl!
     private var chatSession: ClaudeSession?
     private var exportButton: NSButton!
+    private var orcaSlicerButton: NSButton!
     private let shellConsole = ShellConsole()
     private var autoReload: AutoReloadCoordinator!
     private var viewCommands: ViewCommands!
@@ -259,7 +260,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.openPending()
-            if self.documents.isEmpty { self.newModel() }
+            if self.documents.isEmpty && !self.resumeMostRecent() {
+                self.newModel()
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -302,6 +305,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         for url in urls { open(url) }
     }
 
+    private func resumeMostRecent() -> Bool {
+        for url in recentFiles.existingURLs() {
+            guard let source = try? ModelFile.read(url) else { continue }
+            addDocument(DocumentLanguage.of(url), source: source, url: url, edited: false)
+            return true
+        }
+        return false
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(toggleAxesMenu):
@@ -314,6 +326,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             return lastMesh.map { !$0.triangles.isEmpty } ?? false
         case #selector(export3MF(_:)):
             return ThreeMFExportCommand.isEnabled(mesh: lastMesh)
+        case #selector(openInOrcaSlicer(_:)):
+            return OrcaSlicerCommand.isEnabled(mesh: lastMesh)
         case #selector(exactRender):
             return ExactRenderCommand.isEnabled(
                 mesh: activeDocument?.mesh, held: activeDocument?.held)
@@ -402,6 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         menu.addItem(.separator())
         menu.addItem(commandItem("Export STL…", #selector(exportSTL(_:)), key: "e", modifiers: [.command, .shift]))
         menu.addItem(ThreeMFExportCommand.menuItem(target: self, action: #selector(export3MF(_:))))
+        menu.addItem(OrcaSlicerCommand.menuItem(target: self, action: #selector(openInOrcaSlicer(_:))))
         menu.addItem(.separator())
         menu.addItem(commandItem("Close Tab", #selector(closeTab), key: "w"))
         return menu
@@ -495,6 +510,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         exportButton.toolTip = "Save the current Mesh as a binary STL file"
         exportButton.isEnabled = false
         stack.addArrangedSubview(exportButton)
+
+        orcaSlicerButton = NSButton(title: "OrcaSlicer", target: self, action: #selector(openInOrcaSlicer(_:)))
+        orcaSlicerButton.image = NSImage(systemSymbolName: "arrow.up.forward.app", accessibilityDescription: "Open in OrcaSlicer")
+        orcaSlicerButton.imagePosition = .imageLeading
+        orcaSlicerButton.toolTip = "Export the current Mesh as a temporary STL file and open it in OrcaSlicer"
+        orcaSlicerButton.isEnabled = false
+        stack.addArrangedSubview(orcaSlicerButton)
         return stack
     }
 
@@ -856,6 +878,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         content.geometry = SceneGeometry.geometry(from: mesh)
         lastMesh = mesh
         exportButton?.isEnabled = !mesh.triangles.isEmpty
+        orcaSlicerButton?.isEnabled = !mesh.triangles.isEmpty
         rebuildAxes(for: mesh)
         requestSceneDisplay()
     }
@@ -894,7 +917,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         autoReload.documentAdded(doc)
         tabView.addTabViewItem(doc.tabItem)
         select(doc)
-        if let url { remember(url) }
         return doc
     }
 
@@ -931,6 +953,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         shellConsole.refresh(textView: doc.textView, documentName: doc.name)
         FindBar.focus(doc.textView)
         autoReload.activate(doc)
+        if let url = doc.url { remember(url) }
     }
 
     private func updateBadge(for doc: Document) {
@@ -1265,6 +1288,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 self?.status.textColor = color
             },
             failure: { [weak self] error in self?.report(error, while: "export") })
+    }
+
+    @objc private func openInOrcaSlicer(_ sender: Any?) {
+        guard let pipeline, let doc = activeDocument, let mesh = lastMesh,
+            !mesh.triangles.isEmpty
+        else {
+            status.stringValue = "nothing to export yet"
+            status.textColor = .systemOrange
+            return
+        }
+        let heldMesh = doc.held != nil ? doc.mesh : nil
+        OrcaSlicerCommand.run(
+            documentName: doc.name,
+            source: doc.source,
+            language: doc.language,
+            heldMesh: heldMesh,
+            pipeline: pipeline,
+            queue: renderQueue,
+            status: { [weak self] text, color in
+                self?.status.stringValue = text
+                self?.status.textColor = color
+            },
+            failure: { [weak self] error in self?.report(error, while: "open in OrcaSlicer") })
     }
 
     @objc private func exactRender() {

@@ -21,6 +21,10 @@ public struct RecentFiles {
         paths.map { URL(fileURLWithPath: $0) }
     }
 
+    public func existingURLs(fileManager: FileManager = .default) -> [URL] {
+        urls.filter { fileManager.fileExists(atPath: $0.path) }
+    }
+
     public func add(_ url: URL) {
         let path = url.standardizedFileURL.path
         var list = paths.filter { $0 != path }

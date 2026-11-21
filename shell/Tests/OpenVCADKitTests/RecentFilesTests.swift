@@ -76,4 +76,26 @@ final class RecentFilesTests: XCTestCase {
         recents().add(URL(fileURLWithPath: "/tmp/a.ml"))
         XCTAssertEqual(recents().paths, ["/tmp/a.ml"])
     }
+
+    func testExistingURLsFiltersOutMissingFilesInOrder() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OpenVCADRecents-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let first = dir.appendingPathComponent("first.ocad")
+        let missing = dir.appendingPathComponent("missing.ocad")
+        let second = dir.appendingPathComponent("second.ocad")
+        try Data("cube ()\n".utf8).write(to: first)
+        try Data("sphere ()\n".utf8).write(to: second)
+
+        let recents = recents()
+        recents.add(first)
+        recents.add(second)
+        recents.add(missing)
+
+        XCTAssertEqual(
+            recents.existingURLs().map { $0.standardizedFileURL },
+            [second.standardizedFileURL, first.standardizedFileURL])
+    }
 }
