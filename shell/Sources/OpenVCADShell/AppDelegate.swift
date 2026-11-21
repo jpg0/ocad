@@ -971,7 +971,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         do {
             let source = try ModelFile.read(url)
+            let pristine = documents.filter { $0.url == nil && !$0.isEdited }
             addDocument(DocumentLanguage.of(url), source: source, url: url, edited: false)
+            pristine.forEach { remove(document: $0) }
         } catch {
             recentFiles.remove(url)
             report(error, while: "open \(url.lastPathComponent)")
