@@ -174,7 +174,16 @@ final class ShellConsole: NSObject, NSMenuItemValidation {
         textView.window?.makeFirstResponder(textView)
     }
 
+    private var lastShownSequence = 0
+
     private func reload() {
         pane.show(console.entries)
+        let latest = console.entries.last?.sequence ?? 0
+        if console.isEmpty {
+            isVisible = false
+        } else if latest > lastShownSequence {
+            isVisible = true
+        }
+        lastShownSequence = latest
     }
 }
