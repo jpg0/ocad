@@ -8,15 +8,20 @@ configuration="${CONFIGURATION:-release}"
 app="$here/OpenVCAD.app"
 root="$here/.."
 
-engine="$root/engine/_build/default"
-kernel="$root/target/debug/kernel-host"
-scad="$root/target/debug/scad-import"
-mcp="$root/target/debug/openvcad-mcp"
+cargo_flags=()
+if [ "$configuration" = "release" ]; then
+    cargo_flags+=(--release)
+fi
 
-for binary in "$engine/bin/serve.exe" "$engine/bin/worker.exe" "$scad"; do
+engine="$root/engine/_build/default"
+kernel="$root/target/$configuration/kernel-host"
+scad="$root/target/$configuration/scad-import"
+mcp="$root/target/$configuration/openvcad-mcp"
+
+for binary in "$engine/bin/serve.exe" "$engine/bin/worker.exe"; do
     if [ ! -f "$binary" ]; then
         echo "missing $binary" >&2
-        echo "build the Engine (cd engine && dune build) and the front-end (cargo build -p scad-import) first" >&2
+        echo "build the Engine (cd engine && dune build) first" >&2
         exit 1
     fi
 done
@@ -50,9 +55,9 @@ bin="$(swift build -c "$configuration" --show-bin-path)"
 (
     cd "$root"
     CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
-        cargo build -p kernel-host --features occt-builtin
+        cargo build ${cargo_flags[@]+"${cargo_flags[@]}"} -p kernel-host --features occt-builtin
     CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
-        cargo build -p openvcad-mcp
+        cargo build ${cargo_flags[@]+"${cargo_flags[@]}"} -p scad-import -p openvcad-mcp
 )
 require_occt "$kernel"
 
