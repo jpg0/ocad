@@ -7,18 +7,23 @@ struct ChatDocument {
     let language: DocumentLanguage
 }
 
-final class ChatPane: NSView {
+final class ChatPane: NSView, NSTextViewDelegate {
     static let toggleTitle = "Show Chat"
     static let toggleKeyEquivalent = "c"
     static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    static let inputMaxLines: CGFloat = 8
 
     var document: () -> ChatDocument? = { nil }
 
     private let session: ClaudeSession?
     private let mcpConfig: String?
-    private let transcript = NSTextView()
+    private let transcriptScroll = NSTextView.scrollableTextView()
+    private var transcript: NSTextView { transcriptScroll.documentView as! NSTextView }
     private let notice = NSTextField(wrappingLabelWithString: "")
-    private let input = NSTextField()
+    private let inputScroll = NSTextView.scrollableTextView()
+    private var input: NSTextView { inputScroll.documentView as! NSTextView }
+    private let placeholder = NSTextField(labelWithString: "Ask Claude to change this model…")
+    private var inputHeight: NSLayoutConstraint!
     private let sendButton = NSButton(title: "Send", target: nil, action: nil)
     private var running = false
 
@@ -45,8 +50,7 @@ final class ChatPane: NSView {
         let header = NSStackView(views: [title, NSView(), newChat])
         header.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
 
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
+        let scroll = transcriptScroll
         scroll.drawsBackground = true
         scroll.backgroundColor = Darcula.background
         transcript.isEditable = false
@@ -54,23 +58,43 @@ final class ChatPane: NSView {
         transcript.drawsBackground = true
         transcript.backgroundColor = Darcula.background
         transcript.textContainerInset = NSSize(width: 8, height: 6)
-        transcript.autoresizingMask = [.width]
         transcript.setAccessibilityLabel("Chat transcript")
-        scroll.documentView = transcript
 
         notice.font = .systemFont(ofSize: 11, weight: .medium)
         notice.textColor = ReloadNotice.background
         notice.isHidden = true
 
-        input.placeholderString = "Ask Claude to change this model…"
+        input.isRichText = false
+        input.allowsUndo = true
         input.font = Self.font
-        input.target = self
-        input.action = #selector(submit)
+        input.textColor = Darcula.foreground
+        input.insertionPointColor = Darcula.caret
+        input.backgroundColor = Darcula.selection.withAlphaComponent(0.25)
+        input.drawsBackground = true
+        input.isAutomaticQuoteSubstitutionEnabled = false
+        input.isAutomaticDashSubstitutionEnabled = false
+        input.textContainerInset = NSSize(width: 4, height: 4)
+        input.delegate = self
         input.setAccessibilityLabel("Message to Claude")
+        inputScroll.drawsBackground = false
+        inputScroll.borderType = .bezelBorder
+        inputScroll.hasVerticalScroller = false
+        inputScroll.translatesAutoresizingMaskIntoConstraints = false
+        inputHeight = inputScroll.heightAnchor.constraint(equalToConstant: Self.inputHeight(lines: 1))
+        inputHeight.isActive = true
+        placeholder.font = Self.font
+        placeholder.textColor = .placeholderTextColor
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        inputScroll.addSubview(placeholder)
+        NSLayoutConstraint.activate([
+            placeholder.leadingAnchor.constraint(equalTo: inputScroll.leadingAnchor, constant: 10),
+            placeholder.topAnchor.constraint(equalTo: inputScroll.topAnchor, constant: 5),
+        ])
         sendButton.target = self
         sendButton.action = #selector(sendOrStop)
         sendButton.keyEquivalent = ""
-        let inputRow = NSStackView(views: [input, sendButton])
+        let inputRow = NSStackView(views: [inputScroll, sendButton])
+        inputRow.alignment = .bottom
         inputRow.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 8, right: 10)
 
         let stack = NSStackView(views: [header, scroll, notice, inputRow])
@@ -117,8 +141,35 @@ final class ChatPane: NSView {
         return nil
     }
 
-    @objc private func submit() {
-        if !running { sendOrStop() }
+    private static func inputHeight(lines: CGFloat) -> CGFloat {
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        return ceil(lineHeight * lines) + 10
+    }
+
+    func textDidChange(_ notification: Notification) {
+        resizeInput()
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        let flags = NSApp.currentEvent?.modifierFlags ?? []
+        if flags.contains(.shift) || flags.contains(.option) {
+            textView.insertNewlineIgnoringFieldEditor(nil)
+        } else if !running {
+            sendOrStop()
+        }
+        return true
+    }
+
+    private func resizeInput() {
+        placeholder.isHidden = !input.string.isEmpty
+        guard let container = input.textContainer, let layout = input.layoutManager else { return }
+        layout.ensureLayout(for: container)
+        let needed = layout.usedRect(for: container).height + 10
+        let limit = Self.inputHeight(lines: Self.inputMaxLines)
+        inputHeight.constant = min(max(needed, Self.inputHeight(lines: 1)), limit)
+        inputScroll.hasVerticalScroller = needed > limit
+        input.scrollRangeToVisible(input.selectedRange())
     }
 
     @objc private func sendOrStop() {
@@ -128,7 +179,7 @@ final class ChatPane: NSView {
             return
         }
         refresh()
-        let prompt = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard blockReason() == nil, !prompt.isEmpty, let document = document(), let url = document.url
         else { return }
         append("\n› " + prompt + "\n", color: Darcula.function)
@@ -144,7 +195,8 @@ final class ChatPane: NSView {
             append("Could not start Claude: \(error.localizedDescription)\n", color: Darcula.keyword)
             return
         }
-        input.stringValue = ""
+        input.string = ""
+        resizeInput()
         running = true
         refresh()
     }

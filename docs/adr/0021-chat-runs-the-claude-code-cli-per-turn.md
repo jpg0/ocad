@@ -21,10 +21,14 @@ whichever tab is active. The session id is kept in `UserDefaults`
 (`openvcad.chatSession`) so a relaunch continues the chat. New Chat forgets it.
 
 What Claude may do is fixed by flags, not by a prompt UI:
-`--permission-mode dontAsk --allowedTools "Read,Edit,Write,Glob,Grep,mcp__openvcad__*"`
+`--permission-mode dontAsk --allowedTools "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,mcp__openvcad__*"`
 with `--strict-mcp-config` and an inline `--mcp-config` that starts the
 `openvcad-mcp` server against the Shell's own Engine. Every other tool, Bash
-included, is refused without asking.
+included, is refused without asking. Web search and fetch are allowed so Claude
+can look up part dimensions, datasheets and OpenSCAD library docs. The cost is
+that text from the web reaches a session that can edit files. The other limits
+still hold: no Bash, and edits that land in the open document show up in the
+editor straight away.
 
 Claude changes the document by editing the file on disk, and the Shell's
 auto-reload brings the change into the editor and re-renders it. To keep that

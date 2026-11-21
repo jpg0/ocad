@@ -54,7 +54,7 @@ public enum ChatStream {
 }
 
 public enum ClaudeTurn {
-    public static let allowedTools = "Read,Edit,Write,Glob,Grep,mcp__openvcad__*"
+    public static let allowedTools = "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,mcp__openvcad__*"
 
     public static func arguments(resume: String?, systemPrompt: String, mcpConfig: String?) -> [String] {
         var args = [

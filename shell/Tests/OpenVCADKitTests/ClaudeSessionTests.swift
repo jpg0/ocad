@@ -32,7 +32,7 @@ final class ClaudeSessionTests: XCTestCase {
     func testArgumentsAllowOnlyFileToolsAndOpenVCADAndResume() {
         let args = ClaudeTurn.arguments(resume: "s-1", systemPrompt: "p", mcpConfig: "{}")
         XCTAssertEqual(args[args.firstIndex(of: "--permission-mode")! + 1], "dontAsk")
-        XCTAssertEqual(args[args.firstIndex(of: "--allowedTools")! + 1], "Read,Edit,Write,Glob,Grep,mcp__openvcad__*")
+        XCTAssertEqual(args[args.firstIndex(of: "--allowedTools")! + 1], "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,mcp__openvcad__*")
         XCTAssertEqual(args[args.firstIndex(of: "--resume")! + 1], "s-1")
         XCTAssertFalse(ClaudeTurn.arguments(resume: nil, systemPrompt: "p", mcpConfig: nil).contains("--resume"))
     }
