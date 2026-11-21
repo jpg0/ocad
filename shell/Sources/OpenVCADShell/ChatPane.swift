@@ -1,0 +1,190 @@
+import AppKit
+import OpenVCADKit
+
+struct ChatDocument {
+    let url: URL?
+    let isEdited: Bool
+    let language: DocumentLanguage
+}
+
+final class ChatPane: NSView {
+    static let toggleTitle = "Show Chat"
+    static let toggleKeyEquivalent = "c"
+    static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+
+    var document: () -> ChatDocument? = { nil }
+
+    private let session: ClaudeSession?
+    private let mcpConfig: String?
+    private let transcript = NSTextView()
+    private let notice = NSTextField(wrappingLabelWithString: "")
+    private let input = NSTextField()
+    private let sendButton = NSButton(title: "Send", target: nil, action: nil)
+    private var running = false
+
+    init(session: ClaudeSession?, mcpConfig: String?) {
+        self.session = session
+        self.mcpConfig = mcpConfig
+        super.init(frame: .zero)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("ChatPane is built in code") }
+
+    private func setup() {
+        wantsLayer = true
+        layer?.backgroundColor = Darcula.background.cgColor
+
+        let title = NSTextField(labelWithString: "Claude")
+        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        title.textColor = .secondaryLabelColor
+        let newChat = NSButton(title: "New Chat", target: self, action: #selector(newChat))
+        newChat.bezelStyle = .recessed
+        newChat.controlSize = .small
+        newChat.toolTip = "Forget this conversation and start a fresh one"
+        let header = NSStackView(views: [title, NSView(), newChat])
+        header.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = true
+        scroll.backgroundColor = Darcula.background
+        transcript.isEditable = false
+        transcript.isRichText = true
+        transcript.drawsBackground = true
+        transcript.backgroundColor = Darcula.background
+        transcript.textContainerInset = NSSize(width: 8, height: 6)
+        transcript.autoresizingMask = [.width]
+        transcript.setAccessibilityLabel("Chat transcript")
+        scroll.documentView = transcript
+
+        notice.font = .systemFont(ofSize: 11, weight: .medium)
+        notice.textColor = ReloadNotice.background
+        notice.isHidden = true
+
+        input.placeholderString = "Ask Claude to change this model…"
+        input.font = Self.font
+        input.target = self
+        input.action = #selector(submit)
+        input.setAccessibilityLabel("Message to Claude")
+        sendButton.target = self
+        sendButton.action = #selector(sendOrStop)
+        sendButton.keyEquivalent = ""
+        let inputRow = NSStackView(views: [input, sendButton])
+        inputRow.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 8, right: 10)
+
+        let stack = NSStackView(views: [header, scroll, notice, inputRow])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        for view in [header, scroll, inputRow] {
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            notice.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 10),
+            notice.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -10),
+        ])
+
+        if session?.sessionID != nil { append("Continuing your previous chat.\n", color: Darcula.comment) }
+        refresh()
+    }
+
+    func focusInput() {
+        window?.makeFirstResponder(input)
+    }
+
+    func refresh() {
+        let reason = blockReason()
+        notice.stringValue = reason ?? ""
+        notice.isHidden = reason == nil
+        sendButton.title = running ? "Stop" : "Send"
+        sendButton.isEnabled = running || reason == nil
+    }
+
+    private func blockReason() -> String? {
+        guard session != nil else {
+            return "Claude Code isn't installed. Install it from claude.com/code, run `claude` once to sign in, then reopen OpenVCAD."
+        }
+        guard let document = document() else { return "Open a model to chat about it." }
+        guard document.url != nil else { return "Save this model (⌘S) so Claude can read it." }
+        if document.isEdited { return "Save (⌘S) so Claude sees your changes." }
+        return nil
+    }
+
+    @objc private func submit() {
+        if !running { sendOrStop() }
+    }
+
+    @objc private func sendOrStop() {
+        guard let session else { return }
+        if running {
+            session.stop()
+            return
+        }
+        refresh()
+        let prompt = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard blockReason() == nil, !prompt.isEmpty, let document = document(), let url = document.url
+        else { return }
+        append("\n› " + prompt + "\n", color: Darcula.function)
+        do {
+            try session.send(
+                prompt, in: url.deletingLastPathComponent(),
+                systemPrompt: Self.systemPrompt(for: url, language: document.language),
+                mcpConfig: mcpConfig
+            ) { [weak self] event in
+                DispatchQueue.main.async { self?.handle(event) }
+            }
+        } catch {
+            append("Could not start Claude: \(error.localizedDescription)\n", color: Darcula.keyword)
+            return
+        }
+        input.stringValue = ""
+        running = true
+        refresh()
+    }
+
+    private func handle(_ event: ChatEvent) {
+        switch event {
+        case .session:
+            break
+        case .text(let text):
+            append(text + "\n", color: Darcula.foreground)
+        case .tool(let name, let detail):
+            append("· " + name + (detail.map { " " + $0 } ?? "") + "\n", color: Darcula.comment)
+        case .finished(let error):
+            if let error { append("✕ " + error + "\n", color: Darcula.keyword) }
+            running = false
+            refresh()
+        }
+    }
+
+    @objc private func newChat() {
+        session?.reset()
+        transcript.string = ""
+        refresh()
+    }
+
+    private func append(_ text: String, color: NSColor) {
+        let attributed = NSAttributedString(
+            string: text, attributes: [.font: Self.font, .foregroundColor: color])
+        transcript.textStorage?.append(attributed)
+        transcript.scrollToEndOfDocument(nil)
+    }
+
+    static func systemPrompt(for url: URL, language: DocumentLanguage) -> String {
+        let kind = language == .openscad ? "an OpenSCAD script" : "an OpenVCAD Model (OCaml Modelling DSL)"
+        return """
+            You are the assistant inside the OpenVCAD desktop CAD app. The user's open document is \
+            \(url.path), \(kind). Make the changes they ask for by editing that file directly; \
+            the app reloads it and re-renders the preview as soon as you save. Check your work \
+            with the openvcad tools (meshcheck first, then section, view or verify as fits) \
+            before saying a change is done. Keep replies short: the chat pane is narrow.
+            """
+    }
+}

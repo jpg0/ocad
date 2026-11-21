@@ -90,6 +90,7 @@ without the backend every 2D op, text and both extrusions need (ADR-0018).
 | `Sources/OpenVCADKit/OCamlLexer.swift`, `ScadLexer.swift` | editor tokenisers (AppKit-free) |
 | `Sources/OpenVCADKit/ModelFile.swift` | read/write a document's UTF-8 source |
 | `Sources/OpenVCADShell/` | the AppKit app (tabbed editor, SceneKit viewport, badge, status) |
+| `Sources/OpenVCADKit/ClaudeSession.swift` | one chat turn through the `claude` CLI; stream-json decoding |
 | `Sources/OpenVCADKit/RecentFiles.swift` | the Open Recent list, persisted in `UserDefaults` |
 | `Sources/probe/` | a tiny CLI over the pipeline, for headless debugging |
 | `Tests/OpenVCADKitTests/` | headless end-to-end tests against the real binaries |
@@ -116,6 +117,12 @@ the real warm Engine pool and the real Kernel.
   close button and reports no tab geometry to hang one on. Not an `NSDocument`
   app — the window's `representedURL` gives the title bar its file name (and
   edited dot).
+- **Chat with Claude** (ADR-0021). The toolbar's Code | Chat control (View ▸
+  Show Chat, ⌘⇧C) swaps the editor for a chat pane, and the viewport stays visible.
+  Each message runs your installed `claude` CLI on your own sign-in, with only the
+  file tools and the `openvcad-mcp` tools allowed. Claude edits the file on disk
+  and auto-reload re-renders it. Send stays disabled until the tab is saved.
+  `OPENVCAD_CLAUDE` and `OPENVCAD_MCP` override where the two binaries are found.
 - The Engine is a **warm pool** (ADR-0010); one `Pipeline` holds it for the app's
   lifetime, so an edit costs ~3 ms, not a process spawn.
 - **Fidelity is shown, not hidden.** A Model that looks right but degraded to

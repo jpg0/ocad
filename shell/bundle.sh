@@ -11,6 +11,7 @@ root="$here/.."
 engine="$root/engine/_build/default"
 kernel="$root/target/debug/kernel-host"
 scad="$root/target/debug/scad-import"
+mcp="$root/target/debug/openvcad-mcp"
 
 for binary in "$engine/bin/serve.exe" "$engine/bin/worker.exe" "$scad"; do
     if [ ! -f "$binary" ]; then
@@ -50,6 +51,8 @@ bin="$(swift build -c "$configuration" --show-bin-path)"
     cd "$root"
     CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
         cargo build -p kernel-host --features occt-builtin
+    CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
+        cargo build -p openvcad-mcp
 )
 require_occt "$kernel"
 
@@ -65,13 +68,14 @@ cp -R "$engine/lib/." "$app/Contents/Resources/Engine/lib/"
 cp "$stdlib"/*.cmi "$app/Contents/Resources/Engine/lib/stdlib/"
 cp "$kernel" "$app/Contents/Resources/Kernel/kernel-host"
 cp "$scad" "$app/Contents/Resources/scad-import"
+cp "$mcp" "$app/Contents/Resources/openvcad-mcp"
 
 sign() {
     codesign --force --sign - "$1" >/dev/null 2>&1 \
         || echo "note: could not sign $1" >&2
 }
 
-for nested in "Engine/serve.exe" "Engine/worker.exe" "Kernel/kernel-host" "scad-import"; do
+for nested in "Engine/serve.exe" "Engine/worker.exe" "Kernel/kernel-host" "scad-import" "openvcad-mcp"; do
     sign "$app/Contents/Resources/$nested"
 done
 sign "$app"

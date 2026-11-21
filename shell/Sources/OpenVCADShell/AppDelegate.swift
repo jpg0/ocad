@@ -8,6 +8,7 @@ struct Paths {
     let lib: URL
     let kernel: URL
     let scad: URL
+    let mcp: URL
 
     static func resolve() -> Paths {
         let env = ProcessInfo.processInfo.environment
@@ -22,7 +23,18 @@ struct Paths {
             engine: pick(env["OPENVCAD_ENGINE"], bundled?.engine, root.appendingPathComponent("engine/_build/default/bin/serve.bc")),
             lib: pick(env["OPENVCAD_LIB"], bundled?.lib, root.appendingPathComponent("engine/_build/default/lib")),
             kernel: pick(env["OPENVCAD_KERNEL"], bundled?.kernel, root.appendingPathComponent("target/debug/kernel-host")),
-            scad: pick(env["OPENVCAD_SCAD"], bundled?.scad, root.appendingPathComponent("target/debug/scad-import")))
+            scad: pick(env["OPENVCAD_SCAD"], bundled?.scad, root.appendingPathComponent("target/debug/scad-import")),
+            mcp: pick(env["OPENVCAD_MCP"], bundled?.mcp, root.appendingPathComponent("target/debug/openvcad-mcp")))
+    }
+
+    var mcpConfig: String? {
+        guard FileManager.default.isExecutableFile(atPath: mcp.path) else { return nil }
+        let server: [String: Any] = [
+            "command": mcp.path, "args": ["--engine", engine.path, "--lib", lib.path],
+        ]
+        let config = ["mcpServers": ["openvcad": server]]
+        guard let data = try? JSONSerialization.data(withJSONObject: config) else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
     static func bundledPaths() -> Paths? {
@@ -32,7 +44,8 @@ struct Paths {
             engine: engine.appendingPathComponent("serve.exe"),
             lib: engine.appendingPathComponent("lib"),
             kernel: resources.appendingPathComponent("Kernel/kernel-host"),
-            scad: resources.appendingPathComponent("scad-import"))
+            scad: resources.appendingPathComponent("scad-import"),
+            mcp: resources.appendingPathComponent("openvcad-mcp"))
         let fm = FileManager.default
         guard fm.fileExists(atPath: paths.engine.path),
             fm.fileExists(atPath: paths.kernel.path)
@@ -121,6 +134,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var gizmoVisible = true
     private var gizmoButton: NSButton!
     private var badge: BadgeView!
+    private var chatPane: ChatPane!
+    private var editorViews: [NSView] = []
+    private var modeControl: NSSegmentedControl!
+    private var chatSession: ClaudeSession?
     private var exportButton: NSButton!
     private let shellConsole = ShellConsole()
     private var autoReload: AutoReloadCoordinator!
@@ -204,6 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        chatSession?.stop()
         pipeline?.close()
     }
 
@@ -231,6 +249,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             menuItem.state = axesVisible ? .on : .off
         case #selector(toggleGizmoMenu):
             menuItem.state = gizmoVisible ? .on : .off
+        case #selector(toggleChat):
+            menuItem.state = chatPane.isHidden ? .off : .on
         case #selector(exportSTL(_:)):
             return lastMesh.map { !$0.triangles.isEmpty } ?? false
         case #selector(export3MF(_:)):
@@ -349,6 +369,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         menu.addItem(.separator())
         menu.addItem(commandItem("Show Axes", #selector(toggleAxesMenu)))
         menu.addItem(commandItem("Show Orientation", #selector(toggleGizmoMenu)))
+        menu.addItem(commandItem(
+            ChatPane.toggleTitle, #selector(toggleChat), key: ChatPane.toggleKeyEquivalent,
+            modifiers: [.command, .shift]))
         menu.addItem(.separator())
 
         kernelMenu = NSMenu(title: "Kernel")
@@ -379,6 +402,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
         stack.translatesAutoresizingMaskIntoConstraints = false
+
+        modeControl = NSSegmentedControl(
+            labels: ["Code", "Chat"], trackingMode: .selectOne, target: self, action: #selector(switchMode(_:)))
+        modeControl.selectedSegment = 0
+        modeControl.toolTip = "Switch the left pane between the code editor and the Claude chat"
+        modeControl.setAccessibilityLabel("Editor or chat")
+        stack.addArrangedSubview(modeControl)
 
         axesButton = NSButton(title: "Axes", target: self, action: #selector(toggleAxes(_:)))
         axesButton.setButtonType(.pushOnPushOff)
@@ -441,6 +471,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         editorPane.addSubview(tabStrip)
         editorPane.addSubview(tabView)
         editorPane.addSubview(badge)
+        editorViews = [tabStrip, tabView, badge]
+
+        chatSession = ClaudeTurn.locate().map { ClaudeSession(binary: $0) }
+        chatPane = ChatPane(session: chatSession, mcpConfig: Paths.resolve().mcpConfig)
+        chatPane.translatesAutoresizingMaskIntoConstraints = false
+        chatPane.isHidden = true
+        chatPane.document = { [weak self] in
+            self?.activeDocument.map {
+                ChatDocument(url: $0.url, isEdited: $0.isEdited, language: $0.language)
+            }
+        }
+        editorPane.addSubview(chatPane)
+        NSLayoutConstraint.activate([
+            chatPane.topAnchor.constraint(equalTo: editorPane.topAnchor),
+            chatPane.leadingAnchor.constraint(equalTo: editorPane.leadingAnchor),
+            chatPane.trailingAnchor.constraint(equalTo: editorPane.trailingAnchor),
+            chatPane.bottomAnchor.constraint(equalTo: editorPane.bottomAnchor),
+        ])
         NSLayoutConstraint.activate([
             tabStrip.topAnchor.constraint(equalTo: editorPane.topAnchor),
             tabStrip.leadingAnchor.constraint(equalTo: editorPane.leadingAnchor),
@@ -745,7 +793,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     ) -> Document {
         let doc = Document(language: language, source: source, url: url, suggestedName: suggestedName)
         doc.textView.delegate = self
-        doc.onTitleChange = { [weak self] document in self?.tabStrip.refresh(document) }
+        doc.onTitleChange = { [weak self] document in
+            self?.tabStrip.refresh(document)
+            self?.chatPane.refresh()
+        }
         doc.isEdited = edited
         doc.refreshLabel()
         documents.append(doc)
@@ -809,6 +860,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         guard !suppressTabActivation else { return }
         guard let item = tabViewItem, let doc = document(for: item) else { return }
         activate(doc)
+        chatPane.refresh()
+    }
+
+    @objc private func toggleChat() {
+        showChat(chatPane.isHidden)
+    }
+
+    @objc private func switchMode(_ sender: NSSegmentedControl) {
+        showChat(sender.selectedSegment == 1)
+    }
+
+    private func showChat(_ chat: Bool) {
+        chatPane.isHidden = !chat
+        for view in editorViews { view.isHidden = chat }
+        modeControl.selectedSegment = chat ? 1 : 0
+        chatPane.refresh()
+        if chat {
+            chatPane.focusInput()
+        } else if let doc = activeDocument {
+            window.makeFirstResponder(doc.textView)
+        }
     }
 
     private func showBadgeMenu() {
