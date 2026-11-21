@@ -103,13 +103,64 @@ difference() {
 
 private enum SaveDecision { case save, discard, cancel }
 
+private enum IndicatorPresentationState {
+    case hidden
+    case scheduled(token: Int, timer: Timer)
+    case visible(token: Int, text: String, savedStatus: (text: String, color: NSColor))
+
+    mutating func begin(token: Int, timer: Timer) {
+        if case .scheduled(_, let existingTimer) = self {
+            existingTimer.invalidate()
+        }
+        self = .scheduled(token: token, timer: timer)
+    }
+
+    mutating func reveal(token: Int, text: String, status: (text: String, color: NSColor)) {
+        guard case .scheduled(let currentToken, let timer) = self, currentToken == token else {
+            return
+        }
+        timer.invalidate()
+        self = .visible(token: token, text: text, savedStatus: status)
+    }
+
+    mutating func finish(token: Int) -> (text: String, color: NSColor)? {
+        switch self {
+        case .hidden:
+            return nil
+        case .scheduled(let currentToken, let timer):
+            guard currentToken == token else { return nil }
+            timer.invalidate()
+            self = .hidden
+            return nil
+        case .visible(let currentToken, _, let savedStatus):
+            guard currentToken == token else { return nil }
+            self = .hidden
+            return savedStatus
+        }
+    }
+
+    mutating func cancel() -> (text: String, color: NSColor)? {
+        switch self {
+        case .hidden:
+            return nil
+        case .scheduled(_, let timer):
+            timer.invalidate()
+            self = .hidden
+            return nil
+        case .visible(_, _, let savedStatus):
+            self = .hidden
+            return savedStatus
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate,
     SCNSceneRendererDelegate, NSMenuDelegate, NSMenuItemValidation, NSTabViewDelegate
 {
     private var window: NSWindow!
     private var tabView: NSTabView!
     private var tabStrip: TabStrip!
-    private var sceneView: SCNView!
+    private var sceneView: InteractiveSCNView!
     private var status: NSTextField!
     private var content = SCNNode()
     private let cameraNode = SCNNode()
@@ -145,11 +196,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var importer: ScadImporter?
     private var pipeline: Pipeline?
     private var debounce: Timer?
+    private var settleTimer: Timer?
     private let renderQueue = DispatchQueue(label: "openvcad.render")
     private var indicator = RenderIndicator()
-    private var indicatorTimer: Timer?
-    private var indicatorText: String?
-    private var statusBehindIndicator: (text: String, color: NSColor) = ("", .secondaryLabelColor)
+    private var indicatorPresentation: IndicatorPresentationState = .hidden
 
     private static let openContentTypes: [UTType] = {
         var types: [UTType] = []
@@ -227,6 +277,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         resolveUnsavedChanges()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        settleTimer?.invalidate()
+        settleTimer = nil
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        requestSceneDisplay()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -523,11 +582,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             self.select(document)
         }
 
-        sceneView = SCNView()
+        sceneView = InteractiveSCNView()
         sceneView.translatesAutoresizingMaskIntoConstraints = false
         sceneView.allowsCameraControl = true
         sceneView.autoenablesDefaultLighting = false
         sceneView.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
+        sceneView.onInteraction = { [weak self] in self?.beginInteractiveDisplay() }
         buildScene()
         sceneView.defaultCameraController.worldUp = SCNVector3(0, 0, 1)
 
@@ -535,7 +595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         gizmoView.translatesAutoresizingMaskIntoConstraints = false
         gizmoView.backgroundColor = .clear
         gizmoView.allowsCameraControl = false
-        gizmoView.isPlaying = true
+        gizmoView.isPlaying = false
         gizmoView.isHidden = !gizmoVisible
         buildGizmoScene()
         sceneView.addSubview(gizmoView)
@@ -590,6 +650,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         window.contentView = root
         window.center()
         window.makeKeyAndOrderFront(nil)
+        requestSceneDisplay()
     }
 
     private func buildScene() {
@@ -615,7 +676,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         sceneView.scene = scene
         sceneView.pointOfView = cameraNode
         sceneView.delegate = self
+        sceneView.isPlaying = false
+    }
+
+    func requestSceneDisplay() {
+        syncHeadlightAndGizmo()
+        sceneView.needsDisplay = true
+        if !gizmoView.isHidden { gizmoView.needsDisplay = true }
+    }
+
+    private func syncHeadlightAndGizmo() {
+        guard let pov = sceneView.pointOfView else { return }
+        headlight.transform = pov.presentation.worldTransform
+        guard gizmoVisible else { return }
+        let q = pov.presentation.orientation
+        gizmoContent.orientation = SCNQuaternion(x: -q.x, y: -q.y, z: -q.z, w: q.w)
+    }
+
+    private func beginInteractiveDisplay() {
         sceneView.isPlaying = true
+        gizmoView.isPlaying = true
+        settleTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.5, repeats: false) { [weak self] _ in
+            self?.endInteractiveDisplay()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        settleTimer = timer
+    }
+
+    private func endInteractiveDisplay() {
+        settleTimer?.invalidate()
+        settleTimer = nil
+        sceneView.isPlaying = false
+        gizmoView.isPlaying = false
+        requestSceneDisplay()
     }
 
     private func preparePipeline() {
@@ -671,45 +765,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func beginIndicator() -> Int {
         let token = indicator.begin()
-        indicatorTimer?.invalidate()
         let timer = Timer(timeInterval: RenderIndicator.showDelay, repeats: false) { [weak self] _ in
             self?.revealIndicator(token)
         }
         RunLoop.main.add(timer, forMode: .common)
-        indicatorTimer = timer
+        indicatorPresentation.begin(token: token, timer: timer)
         return token
     }
 
     private func revealIndicator(_ token: Int) {
         guard indicator.isCurrent(token) else { return }
-        indicatorTimer = nil
-        statusBehindIndicator = (status.stringValue, status.textColor ?? .secondaryLabelColor)
         let text = RenderIndicator.text(hasMesh: lastMesh != nil)
-        indicatorText = text
+        indicatorPresentation.reveal(
+            token: token, text: text,
+            status: (status.stringValue, status.textColor ?? .secondaryLabelColor))
+        guard case .visible(let currentToken, _, _) = indicatorPresentation, currentToken == token else {
+            return
+        }
         status.stringValue = text
         status.textColor = .secondaryLabelColor
     }
 
     private func endIndicator(_ token: Int) {
         guard indicator.finish(token) else { return }
-        indicatorTimer?.invalidate()
-        indicatorTimer = nil
-        restoreStatusBehindIndicator()
+        if let saved = indicatorPresentation.finish(token: token) {
+            status.stringValue = saved.text
+            status.textColor = saved.color
+        }
     }
 
     private func cancelIndicator() {
         indicator.cancel()
-        indicatorTimer?.invalidate()
-        indicatorTimer = nil
-        restoreStatusBehindIndicator()
-    }
-
-    private func restoreStatusBehindIndicator() {
-        guard let shown = indicatorText else { return }
-        indicatorText = nil
-        guard status.stringValue == shown else { return }
-        status.stringValue = statusBehindIndicator.text
-        status.textColor = statusBehindIndicator.color
+        if let saved = indicatorPresentation.cancel() {
+            status.stringValue = saved.text
+            status.textColor = saved.color
+        }
     }
 
     private func scheduleRender() {
@@ -767,6 +857,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         lastMesh = mesh
         exportButton?.isEnabled = !mesh.triangles.isEmpty
         rebuildAxes(for: mesh)
+        requestSceneDisplay()
     }
 
     private func present(
@@ -1214,6 +1305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         axesButton?.state = visible ? .on : .off
         axesNode.isHidden = !visible
         if visible, let mesh = lastMesh { rebuildAxes(for: mesh) }
+        requestSceneDisplay()
     }
 
     private func rebuildAxes(for mesh: Mesh) {
@@ -1287,6 +1379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         gizmoVisible = visible
         gizmoButton?.state = visible ? .on : .off
         gizmoView?.isHidden = !visible
+        requestSceneDisplay()
     }
 
     private func buildGizmoScene() {
@@ -1336,11 +1429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-        guard let pov = renderer.pointOfView else { return }
-        headlight.transform = pov.presentation.worldTransform
-        guard gizmoVisible else { return }
-        let q = pov.presentation.orientation
-        gizmoContent.orientation = SCNQuaternion(x: -q.x, y: -q.y, z: -q.z, w: q.w)
+        syncHeadlightAndGizmo()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -1411,6 +1500,50 @@ extension AppDelegate: ViewCommandsHost {
 
     func viewState(of document: Document) -> ViewState { document.view }
     func setViewState(_ state: ViewState, of document: Document) { document.view = state }
+}
+
+final class InteractiveSCNView: SCNView {
+    var onInteraction: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onInteraction?()
+        super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        onInteraction?()
+        super.mouseUp(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        onInteraction?()
+        super.mouseDragged(with: event)
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        onInteraction?()
+        super.rightMouseDragged(with: event)
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        onInteraction?()
+        super.otherMouseDragged(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        onInteraction?()
+        super.scrollWheel(with: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        onInteraction?()
+        super.magnify(with: event)
+    }
+
+    override func rotate(with event: NSEvent) {
+        onInteraction?()
+        super.rotate(with: event)
+    }
 }
 
 final class PassthroughSCNView: SCNView {

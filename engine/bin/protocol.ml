@@ -12,3 +12,42 @@ let reply oc kind id payload =
 let read_header ic = try Some (input_line ic) with End_of_file -> None
 
 let split line = String.split_on_char ' ' line |> List.filter (fun s -> s <> "")
+
+type reader = { fd : Unix.file_descr; mutable pending : string }
+
+let reader fd = { fd; pending = "" }
+
+let rec pull r ~timeout =
+  try
+    match Unix.select [ r.fd ] [] [] timeout with
+    | [], _, _ -> `Idle
+    | _ -> (
+        let bytes = Bytes.create 65536 in
+        match Unix.read r.fd bytes 0 (Bytes.length bytes) with
+        | 0 -> `Closed
+        | n ->
+            r.pending <- r.pending ^ Bytes.sub_string bytes 0 n;
+            `Arrived)
+  with Unix.Unix_error (Unix.EINTR, _, _) -> pull r ~timeout
+
+let rec read_line r ~timeout =
+  match String.index_opt r.pending '\n' with
+  | Some i ->
+      let line = String.sub r.pending 0 i in
+      r.pending <- String.sub r.pending (i + 1) (String.length r.pending - i - 1);
+      `Line line
+  | None -> (
+      match pull r ~timeout with
+      | `Arrived -> read_line r ~timeout
+      | `Idle -> `Idle
+      | `Closed -> `Closed)
+
+let rec read_bytes r n =
+  if String.length r.pending >= n then (
+    let bytes = String.sub r.pending 0 n in
+    r.pending <- String.sub r.pending n (String.length r.pending - n);
+    Some bytes)
+  else
+    match pull r ~timeout:(-1.) with
+    | `Arrived -> read_bytes r n
+    | `Idle | `Closed -> None

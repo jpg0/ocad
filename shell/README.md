@@ -150,12 +150,18 @@ the real warm Engine pool and the real Kernel.
   gives free orbit. It is lit by a **headlight** that follows the camera, a dimmer
   world-space key and a little ambient, over a pale base colour — so a surface
   facing the viewer is never unlit, and the shading does not swing round as you
-  orbit. The headlight copies its transform from `SCNRenderer.pointOfView` every
-  frame, deliberately **not** from the Shell's own `cameraNode`: with
+  orbit. The headlight copies its transform from `SCNView.pointOfView` on every
+  redraw, deliberately **not** from the Shell's own `cameraNode`: with
   `allowsCameraControl` on, SceneKit creates its own camera node and leaves the
   camera objects already in the graph alone, so a light parented to `cameraNode`
   stays in world space and reads as a second fixed key no matter how the light is
   aimed.
+- **The viewport draws on demand.** Neither `SCNView` plays at rest, so an idle
+  window costs no CPU: `requestSceneDisplay()` marks the scene and its gizmo
+  overlay for display, and a new Mesh, a camera move, a resize or a visibility
+  toggle is what calls it. An orbit, zoom or pan event starts continuous playback
+  so the drag and its inertia stay smooth, and a 0.5 s settle timer, invalidated
+  when the window closes, stops it again with a final redraw.
 - **OpenSCAD scripts** (`.scad`) render their preview *directly*: `.scad` →
   Geometry tree (`scad-import`) → Kernel (ADR-0013/0014), no DSL round-trip. The
   language **badge** floats in the editor pane's top-right corner and names the

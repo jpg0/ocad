@@ -62,11 +62,17 @@ public enum EngineError: Error, CustomStringConvertible {
     }
 }
 
+private enum EngineSessionState {
+    case active
+    case closed
+}
+
 public final class EngineClient {
     private let process = Process()
     private let input: FileHandle
     private let reader: FDReader
     private var nextID = 1
+    private var state: EngineSessionState = .active
 
     public init(engineBinary: URL, libDirectory: URL, poolSize: Int = 2, maxEvals: Int = 100) throws {
         process.executableURL = engineBinary
@@ -90,6 +96,7 @@ public final class EngineClient {
     public func evaluate(
         model: String, deadlineMS: Int = 2000, tessellationDeg: Double = 15.0
     ) throws -> EvalResult {
+        guard state == .active else { throw EngineError.closed }
         let id = nextID
         nextID += 1
         let payload = Data(model.utf8)
@@ -110,6 +117,7 @@ public final class EngineClient {
     }
 
     public func close() {
+        state = .closed
         try? input.close()
         if process.isRunning { process.terminate() }
     }

@@ -100,6 +100,20 @@ final class AutoReloadTests: XCTestCase {
         XCTAssertEqual(watcher.poll(), .missing)
     }
 
+    func testAFileThatComesBackUnchangedKeepsItsBaseline() {
+        let probe = StubProbe(identity: identity(1, 10))
+        let watcher = FileWatcher(url: url, probe: probe)
+        probe.identity = nil
+        XCTAssertEqual(watcher.poll(), .missing)
+        probe.identity = identity(1, 10)
+        XCTAssertEqual(watcher.poll(), .unchanged)
+        XCTAssertEqual(probe.reads, 0)
+        probe.identity = identity(2, 10)
+        probe.contents = "new"
+        XCTAssertEqual(watcher.poll(), .changed(source: "new"))
+        XCTAssertEqual(watcher.baseline, identity(1, 10))
+    }
+
     func testRecreatingReportsChanged() throws {
         try write("cube ~size:(v 1. 1. 1.) ()")
         let watcher = FileWatcher(url: url)

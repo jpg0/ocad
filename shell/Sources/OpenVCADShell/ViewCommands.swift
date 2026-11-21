@@ -8,6 +8,7 @@ protocol ViewCommandsHost: AnyObject {
     var activeViewDocument: Document? { get }
     func viewState(of document: Document) -> ViewState
     func setViewState(_ state: ViewState, of document: Document)
+    func requestSceneDisplay()
 }
 
 final class ViewCommands: NSObject, NSMenuItemValidation {
@@ -16,8 +17,13 @@ final class ViewCommands: NSObject, NSMenuItemValidation {
     static let viewAllModifierMask: NSEvent.ModifierFlags = [.command, .shift]
     static let orthographicTitle = "Orthographic"
 
+    private enum CameraBinding: Equatable {
+        case detached
+        case bound(to: ObjectIdentifier)
+    }
+
     private weak var host: ViewCommandsHost?
-    private var cameraDocument: ObjectIdentifier?
+    private var cameraBinding: CameraBinding = .detached
 
     init(host: ViewCommandsHost) {
         self.host = host
@@ -58,10 +64,10 @@ final class ViewCommands: NSObject, NSMenuItemValidation {
     func restoreActiveView() {
         guard let host, let document = host.activeViewDocument else { return }
         guard host.viewState(of: document).isFramed else {
-            cameraDocument = nil
+            cameraBinding = .detached
             return
         }
-        cameraDocument = ObjectIdentifier(document)
+        cameraBinding = .bound(to: ObjectIdentifier(document))
         apply(host.viewState(of: document))
     }
 
@@ -75,10 +81,10 @@ final class ViewCommands: NSObject, NSMenuItemValidation {
         }
         host.setViewState(state, of: document)
         guard state.isFramed else {
-            cameraDocument = nil
+            cameraBinding = .detached
             return
         }
-        cameraDocument = ObjectIdentifier(document)
+        cameraBinding = .bound(to: ObjectIdentifier(document))
         apply(state)
     }
 
@@ -136,10 +142,12 @@ final class ViewCommands: NSObject, NSMenuItemValidation {
 
     private func currentState() -> ViewState? {
         guard let host, let document = host.activeViewDocument else { return nil }
-        guard ObjectIdentifier(document) == cameraDocument else {
+        switch cameraBinding {
+        case .bound(let id) where id == ObjectIdentifier(document):
+            return captured()
+        case .bound, .detached:
             return host.viewState(of: document)
         }
-        return captured()
     }
 
     private func captured() -> ViewState? {
@@ -160,10 +168,10 @@ final class ViewCommands: NSObject, NSMenuItemValidation {
         guard let host, let document = host.activeViewDocument else { return }
         host.setViewState(state, of: document)
         guard state.isFramed else {
-            cameraDocument = nil
+            cameraBinding = .detached
             return
         }
-        cameraDocument = ObjectIdentifier(document)
+        cameraBinding = .bound(to: ObjectIdentifier(document))
         apply(state)
     }
 
@@ -184,6 +192,7 @@ final class ViewCommands: NSObject, NSMenuItemValidation {
                 Projection.orthographicScale(
                     distance: framing.distance, fieldOfView: Float(camera.fieldOfView)))
         }
+        host.requestSceneDisplay()
     }
 
     private func point(_ vector: SCNVector3) -> Framing.Point {

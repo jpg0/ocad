@@ -132,11 +132,15 @@ public enum DiagnosticLine {
 }
 
 public final class DiagnosticStream {
+    private enum StreamCapacity {
+        case accepting(bytes: Int)
+        case overflowed
+    }
+
     private let lock = NSLock()
     private var buffer = Data()
     private var stored: [DiagnosticItem] = []
-    private var messageBytes = 0
-    private var overflowed = false
+    private var capacity: StreamCapacity = .accepting(bytes: 0)
 
     public init() {}
 
@@ -166,22 +170,28 @@ public final class DiagnosticStream {
     public var items: [DiagnosticItem] {
         lock.lock()
         defer { lock.unlock() }
-        return overflowed ? stored + [.truncated] : stored
+        switch capacity {
+        case .accepting:
+            return stored
+        case .overflowed:
+            return stored + [.truncated]
+        }
     }
 
     private func accept(_ line: String) {
         guard !line.isEmpty else { return }
+        guard case .accepting(let bytes) = capacity else { return }
         guard stored.count < Console.entriesPerRenderCap else {
-            overflowed = true
+            capacity = .overflowed
             return
         }
         let item = DiagnosticLine.decode(line)
-        let bytes = DiagnosticStream.byteCount(of: item)
-        guard messageBytes + bytes <= Console.messageBytesPerRenderCap else {
-            overflowed = true
+        let itemBytes = DiagnosticStream.byteCount(of: item)
+        guard bytes + itemBytes <= Console.messageBytesPerRenderCap else {
+            capacity = .overflowed
             return
         }
-        messageBytes += bytes
+        capacity = .accepting(bytes: bytes + itemBytes)
         stored.append(item)
     }
 

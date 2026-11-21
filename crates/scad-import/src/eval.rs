@@ -75,6 +75,11 @@ impl EArgs {
     }
 }
 
+enum RootResolution {
+    Default,
+    Override(Shape),
+}
+
 pub struct Evaluator {
     base_dir: PathBuf,
     include_stack: Vec<PathBuf>,
@@ -82,7 +87,7 @@ pub struct Evaluator {
     pub(crate) warnings: Vec<Warning>,
     frames: Vec<Rc<Frame>>,
     definitions: Vec<Rc<Definitions>>,
-    root_override: Option<Shape>,
+    root_resolution: RootResolution,
     depth: usize,
 }
 
@@ -95,7 +100,7 @@ impl Evaluator {
             warnings: Vec::new(),
             frames: Vec::new(),
             definitions: vec![Definitions::new()],
-            root_override: None,
+            root_resolution: RootResolution::Default,
             depth: 0,
         }
     }
@@ -108,9 +113,9 @@ impl Evaluator {
         let file = self.current_definitions();
         self.register_definitions(&program.stmts, &env, &file);
         let shapes = self.eval_stmts(&program.stmts, &env)?;
-        let shape = match self.root_override.take() {
-            Some(root) => root,
-            None => shape::union_all(shapes).ok_or_else(|| {
+        let shape = match self.root_resolution {
+            RootResolution::Override(root) => root,
+            RootResolution::Default => shape::union_all(shapes).ok_or_else(|| {
                 Diag::eval(
                     Pos::default(),
                     "the model produced no geometry (no cube/sphere/cylinder/… was instantiated)",
@@ -246,7 +251,7 @@ impl Evaluator {
                 let shape = self.call_module(name, args, children, stmt.pos, env)?;
                 if modifier.root {
                     if let Some(s) = &shape {
-                        self.root_override = Some(s.clone());
+                        self.root_resolution = RootResolution::Override(s.clone());
                     }
                 }
                 Ok(shape)

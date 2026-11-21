@@ -142,6 +142,23 @@ impl Scope {
             alignment2: None,
         }
     }
+
+    fn with_parent(mut self, parent: Parent) -> Self {
+        self.parent = Some(parent);
+        self
+    }
+
+    fn with_alignment(mut self, alignment: [f64; 3]) -> Self {
+        self.alignment = Some(alignment);
+        self.alignment2 = None;
+        self
+    }
+
+    fn with_alignment2(mut self, alignment2: [f64; 2]) -> Self {
+        self.alignment = None;
+        self.alignment2 = Some(alignment2);
+        self
+    }
 }
 
 thread_local! {
@@ -167,11 +184,7 @@ pub(crate) fn publishing<T>(geom: Geom, body: impl FnOnce() -> T) -> T {
 
 pub(crate) fn publishing_parent<T>(parent: Parent, body: impl FnOnce() -> T) -> T {
     within(
-        Scope {
-            parent: Some(parent),
-            alignment: None,
-            alignment2: None,
-        },
+        Scope::empty().with_parent(parent),
         || super::tags::for_attached_children(body),
     )
 }
@@ -633,14 +646,10 @@ fn align(
                 ),
             );
             let alignment = sub3(edge, scale3(face, factor));
-            let scope = Scope {
-                parent: current().parent,
-                alignment: if two_d { None } else { Some(alignment) },
-                alignment2: if two_d {
-                    Some([alignment[0], alignment[1]])
-                } else {
-                    None
-                },
+            let scope = if two_d {
+                current().with_alignment2([alignment[0], alignment[1]])
+            } else {
+                current().with_alignment(alignment)
             };
             let placed = within(scope, || children_of(ev, children, env, pos, "align"))?;
             if let Some(child) = placed {

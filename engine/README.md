@@ -21,6 +21,7 @@ cd engine
   | ../target/debug/kernel-host out.stl   # full slice: Model -> STL
 dune test                                 # DSL golden/property tests
 python3 scripts/pool_smoke.py _build/default/lib   # warm loop + sandbox checks
+python3 scripts/pool_orphans.py _build/default/lib # no workers outlive the supervisor
 ```
 
 ## Layout
@@ -57,7 +58,12 @@ preview default (15). It is how preview and export share one Engine.
 
 Workers are warm (the DSL loads once) and isolated in their own processes under
 `ulimit` caps (CPU, processes, file size), with a per-edit timer and a
-supervisor wall-clock backstop that kills and replaces a hung worker. Warm edits
-are ~3 ms; a full one-shot run is ~40 ms. Memory and capability limits are
-**not** enforced yet — see `../docs/research/engine-pool.md`.
+supervisor wall-clock backstop that kills and replaces a hung worker. Workers
+never outlive the supervisor either: pipe ends are close-on-exec so no worker
+inherits a sibling's (or its own) stdin write end, the supervisor disposes every
+worker on `SHUTDOWN`/SIGTERM/SIGINT/SIGHUP, and an idle worker that sees its
+parent reparented exits by itself, so even a `kill -9` of the supervisor leaves
+nothing behind. Warm edits are ~3 ms; a full one-shot run is ~40 ms. Memory and
+capability limits are **not** enforced yet — see
+`../docs/research/engine-pool.md`.
 

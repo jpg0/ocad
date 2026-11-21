@@ -46,56 +46,97 @@ public struct SystemFileProbe: FileProbing {
     }
 }
 
+public enum WatcherState: Equatable {
+    case uninitialized
+    case synced(baseline: FileIdentity)
+    case changed(baseline: FileIdentity, identity: FileIdentity, change: FileChange)
+    case missing
+    case unreadable(message: String)
+}
+
 public final class FileWatcher {
     public let url: URL
-    public private(set) var baseline: FileIdentity?
+    public private(set) var state: WatcherState
 
     private let probe: FileProbing
-    private var reportedIdentity: FileIdentity?
-    private var reportedChange: FileChange?
+
+    public var baseline: FileIdentity? {
+        switch state {
+        case .uninitialized, .missing, .unreadable:
+            return nil
+        case .synced(let baseline):
+            return baseline
+        case .changed(let baseline, _, _):
+            return baseline
+        }
+    }
 
     public init(url: URL, probe: FileProbing = SystemFileProbe()) {
         self.url = url
         self.probe = probe
-        baseline = probe.identity(of: url)
+        if let initial = probe.identity(of: url) {
+            state = .synced(baseline: initial)
+        } else {
+            state = .uninitialized
+        }
     }
 
     public func poll() -> FileChange {
         guard let current = probe.identity(of: url) else {
-            forgetReport()
+            state = baseline.map { .synced(baseline: $0) } ?? .missing
             return .missing
         }
-        if current == baseline {
-            forgetReport()
-            return .unchanged
+        switch state {
+        case .synced(let baseline):
+            if current == baseline {
+                return .unchanged
+            }
+            do {
+                let change = FileChange.changed(source: try probe.read(url))
+                state = .changed(baseline: baseline, identity: current, change: change)
+                return change
+            } catch {
+                return .unreadable(message: "\(error)")
+            }
+        case .changed(let baseline, let reportedIdentity, let reportedChange):
+            if current == baseline {
+                state = .synced(baseline: baseline)
+                return .unchanged
+            }
+            if current == reportedIdentity {
+                return reportedChange
+            }
+            do {
+                let change = FileChange.changed(source: try probe.read(url))
+                state = .changed(baseline: baseline, identity: current, change: change)
+                return change
+            } catch {
+                state = .synced(baseline: baseline)
+                return .unreadable(message: "\(error)")
+            }
+        case .uninitialized, .missing, .unreadable:
+            do {
+                let change = FileChange.changed(source: try probe.read(url))
+                state = .changed(baseline: current, identity: current, change: change)
+                return change
+            } catch {
+                state = .unreadable(message: "\(error)")
+                return .unreadable(message: "\(error)")
+            }
         }
-        if let reportedChange, reportedIdentity == current { return reportedChange }
-        let change: FileChange
-        do {
-            change = .changed(source: try probe.read(url))
-        } catch {
-            forgetReport()
-            return .unreadable(message: "\(error)")
-        }
-        reportedIdentity = current
-        reportedChange = change
-        return change
     }
 
     public func captureBaseline() {
-        baseline = probe.identity(of: url)
-        forgetReport()
+        guard let current = probe.identity(of: url) else {
+            state = .missing
+            return
+        }
+        state = .synced(baseline: current)
     }
 
     public func commitBaseline() {
-        guard let reportedIdentity else { return }
-        baseline = reportedIdentity
-        forgetReport()
-    }
-
-    private func forgetReport() {
-        reportedIdentity = nil
-        reportedChange = nil
+        guard case .changed(_, let reportedIdentity, _) = state else { return }
+        state = .synced(baseline: reportedIdentity)
     }
 }
 

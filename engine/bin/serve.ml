@@ -6,8 +6,8 @@ type worker_state =
   | Dead
 
 let spawn ~bin ~libdir ~cpu =
-  let i_r, i_w = Unix.pipe () in
-  let o_r, o_w = Unix.pipe () in
+  let i_r, i_w = Unix.pipe ~cloexec:true () in
+  let o_r, o_w = Unix.pipe ~cloexec:true () in
   let cmd =
     Printf.sprintf "ulimit -t %d -f %d; exec %s %s" cpu 200000
       (Filename.quote bin) (Filename.quote libdir)
@@ -77,12 +77,23 @@ let () =
     transition_to_dead i;
     workers.(i) <- spawn ~bin ~libdir ~cpu
   in
-  let shutdown () =
+  let dispose_all () =
     for i = 0 to pool_size - 1 do
       transition_to_dead i
-    done;
-    exit 0
+    done
   in
+  let stopping = ref false in
+  let shutdown () =
+    if not !stopping then (
+      stopping := true;
+      dispose_all ();
+      exit 0)
+  in
+  at_exit dispose_all;
+  let on_signal _ = shutdown () in
+  List.iter
+    (fun s -> Sys.set_signal s (Sys.Signal_handle on_signal))
+    [ Sys.sigterm; Sys.sigint; Sys.sighup ];
 
   let rec loop () =
     match Protocol.read_header stdin with

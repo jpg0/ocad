@@ -6,35 +6,88 @@ use crate::eval::{EArgs, Evaluator};
 use crate::shape::{self, Shape};
 use crate::value::{Env, Value};
 
+#[derive(Clone, Debug, PartialEq)]
+enum TagFilter {
+    All,
+    Only(Vec<String>),
+}
+
 #[derive(Clone)]
 struct TagState {
     tag: String,
     save_tag: Option<String>,
     hidden: Vec<String>,
-    shown: Option<Vec<String>>,
+    filter: TagFilter,
 }
 
 impl TagState {
-    fn initial() -> TagState {
-        TagState {
+    fn new() -> Self {
+        Self {
             tag: String::new(),
             save_tag: None,
             hidden: Vec::new(),
-            shown: None,
+            filter: TagFilter::All,
         }
     }
 
     fn is_shown(&self) -> bool {
-        let shown = match &self.shown {
-            None => true,
-            Some(list) => list.contains(&self.tag),
+        let shown = match &self.filter {
+            TagFilter::All => true,
+            TagFilter::Only(list) => list.contains(&self.tag),
         };
         shown && !self.hidden.contains(&self.tag)
+    }
+
+    fn with_tag(&self, tag: &str) -> Self {
+        let mut next = self.clone();
+        next.tag = tag.to_string();
+        next
+    }
+
+    fn with_hidden(&self, tags: &[String]) -> Self {
+        let mut next = self.clone();
+        next.hidden.extend(tags.iter().cloned());
+        next
+    }
+
+    fn with_only(&self, tags: Vec<String>) -> Self {
+        let mut next = self.clone();
+        next.filter = TagFilter::Only(tags);
+        next
+    }
+
+    fn intersect_only(&self, tags: Vec<String>) -> Self {
+        let mut next = self.clone();
+        next.filter = match next.filter {
+            TagFilter::All => TagFilter::Only(tags),
+            TagFilter::Only(existing) => {
+                TagFilter::Only(existing.into_iter().filter(|t| tags.contains(t)).collect())
+            }
+        };
+        next
+    }
+
+    fn show_all(&self) -> Self {
+        let mut next = self.clone();
+        next.filter = TagFilter::All;
+        next.hidden.clear();
+        next
+    }
+
+    fn save_tag(&mut self, new_tag: String) {
+        self.save_tag = Some(self.tag.clone());
+        self.tag = new_tag;
+    }
+
+    fn restore_tag(&mut self) {
+        if let Some(saved) = self.save_tag.take() {
+            self.tag = saved;
+        }
     }
 }
 
 thread_local! {
-    static STATES: RefCell<Vec<TagState>> = RefCell::new(vec![TagState::initial()]);
+    static STATES: RefCell<Vec<TagState>> = RefCell::new(vec![TagState::new()]);
 }
 
 fn current() -> TagState {
@@ -43,7 +96,7 @@ fn current() -> TagState {
             .borrow()
             .last()
             .cloned()
-            .unwrap_or_else(TagState::initial)
+            .unwrap_or_else(TagState::new)
     })
 }
 
@@ -66,16 +119,12 @@ pub(crate) fn current_tag() -> String {
 
 pub(crate) fn for_attached_children<T>(body: impl FnOnce() -> T) -> T {
     let mut state = current();
-    if let Some(saved) = state.save_tag.take() {
-        state.tag = saved;
-    }
+    state.restore_tag();
     within(state, body)
 }
 
 pub(crate) fn tagged<T>(tag: &str, body: impl FnOnce() -> T) -> T {
-    let mut state = current();
-    state.tag = tag.to_string();
-    within(state, body)
+    within(current().with_tag(tag), body)
 }
 
 pub(crate) fn call(
@@ -95,55 +144,49 @@ pub(crate) fn call(
     match name {
         "tag" => {
             let tag = tag_arg(args, "tag", pos, name)?;
-            run(ev, children, env, with_tag(&tag))
+            evaluate(ev, children, env, current().with_tag(&tag))
         }
         "tag_this" => {
             let tag = tag_arg(args, "tag", pos, name)?;
-            run(ev, children, env, move |state| {
-                state.save_tag = Some(state.tag.clone());
-                state.tag = tag;
-            })
+            let mut state = current();
+            state.save_tag(tag);
+            evaluate(ev, children, env, state)
         }
         "default_tag" => {
             let tag = tag_arg(args, "tag", pos, name)?;
             let do_tag = args.named("do_tag").or_else(|| args.pos(1));
             let apply = do_tag.is_none_or(Value::truthy);
-            if apply && current().tag.is_empty() {
-                run(ev, children, env, with_tag(&tag))
+            let state = if apply && current().tag.is_empty() {
+                current().with_tag(&tag)
             } else {
-                run(ev, children, env, |_| {})
-            }
+                current()
+            };
+            evaluate(ev, children, env, state)
         }
         "force_tag" => {
             let tag = match args.named("tag").or_else(|| args.pos(0)) {
                 Some(value) if !value.is_undef() => tag_arg(args, "tag", pos, name)?,
                 _ => current().tag,
             };
-            let mut state = current();
-            state.tag = tag;
+            let state = current().with_tag(&tag);
             if !state.is_shown() {
                 return Ok(None);
             }
-            state.shown = None;
-            state.hidden.clear();
-            evaluate(ev, children, env, state)
+            evaluate(ev, children, env, state.show_all())
         }
         "hide" => {
             let tags = tag_list(args, "tags", pos, name)?;
-            run(ev, children, env, move |state| state.hidden.extend(tags))
+            evaluate(ev, children, env, current().with_hidden(&tags))
         }
         "show_only" => {
             let tags = tag_list(args, "tags", pos, name)?;
-            run(ev, children, env, move |state| state.shown = Some(tags))
+            evaluate(ev, children, env, current().with_only(tags))
         }
         "show_int" => {
             let tags = tag_list(args, "tags", pos, name)?;
-            run(ev, children, env, move |state| narrow(state, tags))
+            evaluate(ev, children, env, current().intersect_only(tags))
         }
-        "show_all" => run(ev, children, env, |state| {
-            state.shown = None;
-            state.hidden.clear();
-        }),
+        "show_all" => evaluate(ev, children, env, current().show_all()),
         "diff" => diff(ev, args, children, pos, env),
         other => Err(Diag::eval(
             pos,
@@ -165,43 +208,18 @@ fn diff(
     if is_shown() {
         let mut hidden = remove.clone();
         hidden.extend(keep.iter().cloned());
-        let positive = run(ev, children, env, move |state| state.hidden.extend(hidden))?;
-        let removal = run(ev, children, env, {
-            let remove = remove.clone();
-            move |state| state.shown = Some(remove)
-        })?;
+        let positive = evaluate(ev, children, env, current().with_hidden(&hidden))?;
+        let removal = evaluate(ev, children, env, current().with_only(remove))?;
         body = match (positive, removal) {
             (Some(positive), Some(removal)) => Some(positive.difference(removal)),
             (positive, _) => positive,
         };
     }
-    let kept = run(ev, children, env, move |state| narrow(state, keep))?;
+    let kept = evaluate(ev, children, env, current().intersect_only(keep))?;
     Ok(match (body, kept) {
         (Some(body), Some(kept)) => Some(body.union(kept)),
         (body, kept) => body.or(kept),
     })
-}
-
-fn narrow(state: &mut TagState, tags: Vec<String>) {
-    state.shown = Some(match state.shown.take() {
-        None => tags,
-        Some(existing) => existing.into_iter().filter(|t| tags.contains(t)).collect(),
-    });
-}
-
-fn with_tag(tag: &str) -> impl FnOnce(&mut TagState) + '_ {
-    move |state| state.tag = tag.to_string()
-}
-
-fn run(
-    ev: &mut Evaluator,
-    children: &[Stmt],
-    env: &Env,
-    update: impl FnOnce(&mut TagState),
-) -> Result<Option<Shape>, Diag> {
-    let mut state = current();
-    update(&mut state);
-    evaluate(ev, children, env, state)
 }
 
 fn evaluate(
