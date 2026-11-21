@@ -18,10 +18,31 @@ final class ClaudeSessionTests: XCTestCase {
         XCTAssertEqual(events, [
             .session("s-1"),
             .text("hi"),
-            .tool(name: "Edit", detail: "box.ocad"),
-            .tool(name: "meshcheck", detail: nil),
+            .tool(id: "t1", name: "Edit", detail: "box.ocad",
+                  input: "{\n  \"file_path\" : \"/m/box.ocad\",\n  \"new_string\" : \"b\",\n  \"old_string\" : \"a\"\n}"),
+            .tool(id: "t2", name: "meshcheck", detail: "box.ocad", input: "{\n  \"model\" : \"box.ocad\"\n}"),
+            .toolResult(id: "t1", output: "ok", isError: false),
             .finished(error: nil),
         ])
+    }
+
+    func testToolResultsFillInTheirCallAndHiddenToolsStayOut() {
+        var chat = ChatTranscript()
+        chat.add(.user("widen it"))
+        let lines = [
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"s","name":"ToolSearch","input":{}}]}}"#,
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"WebSearch","input":{"query":"m3 nut"}}]}}"#,
+            #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"blocked"},{"type":"image"}]}]}}"#,
+            #"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
+        ]
+        for event in lines.flatMap(ChatStream.events(fromLine:)) { chat.apply(event) }
+        XCTAssertEqual(chat.items.map(\.kind), [
+            .user("widen it"),
+            .tool(ToolCall(id: "t1", name: "WebSearch", detail: "m3 nut",
+                           input: "{\n  \"query\" : \"m3 nut\"\n}", output: "blocked\n[image]", isError: true)),
+            .assistant("done"),
+        ])
+        XCTAssertEqual(chat.items.map(\.id), [0, 1, 2])
     }
 
     func testAFailedResultCarriesItsReason() {

@@ -1,5 +1,6 @@
 import AppKit
 import OpenVCADKit
+import SwiftUI
 
 struct ChatDocument {
     let url: URL?
@@ -7,128 +8,28 @@ struct ChatDocument {
     let language: DocumentLanguage
 }
 
-final class ChatPane: NSView, NSTextViewDelegate {
-    static let toggleTitle = "Show Chat"
-    static let toggleKeyEquivalent = "c"
-    static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-    static let inputMaxLines: CGFloat = 8
+final class ChatModel: ObservableObject {
+    @Published var transcript = ChatTranscript()
+    @Published var draft = ""
+    @Published var running = false
+    @Published var notice: String?
+    @Published var focusRequest = 0
 
     var document: () -> ChatDocument? = { nil }
 
     private let session: ClaudeSession?
     private let mcpConfig: String?
-    private let transcriptScroll = NSTextView.scrollableTextView()
-    private var transcript: NSTextView { transcriptScroll.documentView as! NSTextView }
-    private let notice = NSTextField(wrappingLabelWithString: "")
-    private let inputScroll = NSTextView.scrollableTextView()
-    private var input: NSTextView { inputScroll.documentView as! NSTextView }
-    private let placeholder = NSTextField(labelWithString: "Ask Claude to change this model…")
-    private var inputHeight: NSLayoutConstraint!
-    private let sendButton = NSButton(title: "Send", target: nil, action: nil)
-    private var running = false
 
     init(session: ClaudeSession?, mcpConfig: String?) {
         self.session = session
         self.mcpConfig = mcpConfig
-        super.init(frame: .zero)
-        setup()
+        if session?.sessionID != nil { transcript.add(.note("Continuing your previous chat.")) }
     }
 
-    required init?(coder: NSCoder) { fatalError("ChatPane is built in code") }
-
-    private func setup() {
-        wantsLayer = true
-        layer?.backgroundColor = Darcula.background.cgColor
-
-        let title = NSTextField(labelWithString: "Claude")
-        title.font = .systemFont(ofSize: 12, weight: .semibold)
-        title.textColor = .secondaryLabelColor
-        let newChat = NSButton(title: "New Chat", target: self, action: #selector(newChat))
-        newChat.bezelStyle = .recessed
-        newChat.controlSize = .small
-        newChat.toolTip = "Forget this conversation and start a fresh one"
-        let header = NSStackView(views: [title, NSView(), newChat])
-        header.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
-
-        let scroll = transcriptScroll
-        scroll.drawsBackground = true
-        scroll.backgroundColor = Darcula.background
-        transcript.isEditable = false
-        transcript.isRichText = true
-        transcript.drawsBackground = true
-        transcript.backgroundColor = Darcula.background
-        transcript.textContainerInset = NSSize(width: 8, height: 6)
-        transcript.setAccessibilityLabel("Chat transcript")
-
-        notice.font = .systemFont(ofSize: 11, weight: .medium)
-        notice.textColor = ReloadNotice.background
-        notice.isHidden = true
-
-        input.isRichText = false
-        input.allowsUndo = true
-        input.font = Self.font
-        input.textColor = Darcula.foreground
-        input.insertionPointColor = Darcula.caret
-        input.backgroundColor = Darcula.selection.withAlphaComponent(0.25)
-        input.drawsBackground = true
-        input.isAutomaticQuoteSubstitutionEnabled = false
-        input.isAutomaticDashSubstitutionEnabled = false
-        input.textContainerInset = NSSize(width: 4, height: 4)
-        input.delegate = self
-        input.setAccessibilityLabel("Message to Claude")
-        inputScroll.drawsBackground = false
-        inputScroll.borderType = .bezelBorder
-        inputScroll.hasVerticalScroller = false
-        inputScroll.translatesAutoresizingMaskIntoConstraints = false
-        inputHeight = inputScroll.heightAnchor.constraint(equalToConstant: Self.inputHeight(lines: 1))
-        inputHeight.isActive = true
-        placeholder.font = Self.font
-        placeholder.textColor = .placeholderTextColor
-        placeholder.translatesAutoresizingMaskIntoConstraints = false
-        inputScroll.addSubview(placeholder)
-        NSLayoutConstraint.activate([
-            placeholder.leadingAnchor.constraint(equalTo: inputScroll.leadingAnchor, constant: 10),
-            placeholder.topAnchor.constraint(equalTo: inputScroll.topAnchor, constant: 5),
-        ])
-        sendButton.target = self
-        sendButton.action = #selector(sendOrStop)
-        sendButton.keyEquivalent = ""
-        let inputRow = NSStackView(views: [inputScroll, sendButton])
-        inputRow.alignment = .bottom
-        inputRow.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 8, right: 10)
-
-        let stack = NSStackView(views: [header, scroll, notice, inputRow])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 0
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        for view in [header, scroll, inputRow] {
-            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            notice.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 10),
-            notice.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -10),
-        ])
-
-        if session?.sessionID != nil { append("Continuing your previous chat.\n", color: Darcula.comment) }
-        refresh()
-    }
-
-    func focusInput() {
-        window?.makeFirstResponder(input)
-    }
+    var canSend: Bool { notice == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     func refresh() {
-        let reason = blockReason()
-        notice.stringValue = reason ?? ""
-        notice.isHidden = reason == nil
-        sendButton.title = running ? "Stop" : "Send"
-        sendButton.isEnabled = running || reason == nil
+        notice = blockReason()
     }
 
     private func blockReason() -> String? {
@@ -141,116 +42,82 @@ final class ChatPane: NSView, NSTextViewDelegate {
         return nil
     }
 
-    private static func inputHeight(lines: CGFloat) -> CGFloat {
-        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
-        return ceil(lineHeight * lines) + 10
-    }
-
-    func textDidChange(_ notification: Notification) {
-        resizeInput()
-    }
-
-    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
-        let flags = NSApp.currentEvent?.modifierFlags ?? []
-        if flags.contains(.shift) || flags.contains(.option) {
-            textView.insertNewlineIgnoringFieldEditor(nil)
-        } else if !running {
-            sendOrStop()
-        }
-        return true
-    }
-
-    private func resizeInput() {
-        placeholder.isHidden = !input.string.isEmpty
-        guard let container = input.textContainer, let layout = input.layoutManager else { return }
-        layout.ensureLayout(for: container)
-        let needed = layout.usedRect(for: container).height + 10
-        let limit = Self.inputHeight(lines: Self.inputMaxLines)
-        inputHeight.constant = min(max(needed, Self.inputHeight(lines: 1)), limit)
-        inputScroll.hasVerticalScroller = needed > limit
-        input.scrollRangeToVisible(input.selectedRange())
-    }
-
-    @objc private func sendOrStop() {
+    func sendOrStop() {
         guard let session else { return }
         if running {
             session.stop()
             return
         }
         refresh()
-        let prompt = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard blockReason() == nil, !prompt.isEmpty, let document = document(), let url = document.url
+        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard notice == nil, !prompt.isEmpty, let document = document(), let url = document.url
         else { return }
-        append("\n› " + prompt + "\n", color: Darcula.function)
+        transcript.add(.user(prompt))
         do {
             try session.send(
                 prompt, in: url.deletingLastPathComponent(),
-                systemPrompt: Self.systemPrompt(for: url, language: document.language),
+                systemPrompt: ChatPane.systemPrompt(for: url, language: document.language),
                 mcpConfig: mcpConfig
             ) { [weak self] event in
                 DispatchQueue.main.async { self?.handle(event) }
             }
         } catch {
-            append("Could not start Claude: \(error.localizedDescription)\n", color: Darcula.keyword)
+            transcript.add(.error("Could not start Claude: \(error.localizedDescription)"))
             return
         }
-        input.string = ""
-        resizeInput()
+        draft = ""
         running = true
-        refresh()
     }
 
     private func handle(_ event: ChatEvent) {
-        switch event {
-        case .session:
-            break
-        case .text(let text):
-            appendMarkdown(text + "\n")
-        case .tool(let name, let detail):
-            append("· " + name + (detail.map { " " + $0 } ?? "") + "\n", color: Darcula.comment)
-        case .finished(let error):
-            if let error { append("✕ " + error + "\n", color: Darcula.keyword) }
+        transcript.apply(event)
+        if case .finished = event {
             running = false
             refresh()
         }
     }
 
-    @objc private func newChat() {
+    func newChat() {
         session?.reset()
-        transcript.string = ""
+        transcript.clear()
         refresh()
     }
+}
 
-    private func appendMarkdown(_ text: String) {
-        let styled = NSMutableAttributedString()
-        for span in ChatMarkdown.spans(text) {
-            var attributes: [NSAttributedString.Key: Any] = [
-                .font: Self.font(for: span.style), .foregroundColor: Darcula.foreground,
-            ]
-            if span.style.contains(.code) { attributes[.foregroundColor] = Darcula.string }
-            if span.style.contains(.strikethrough) {
-                attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            }
-            if let link = span.link { attributes[.link] = link }
-            styled.append(NSAttributedString(string: span.text, attributes: attributes))
-        }
-        transcript.textStorage?.append(styled)
-        transcript.scrollToEndOfDocument(nil)
+final class ChatPane: NSView {
+    static let toggleTitle = "Show Chat"
+    static let toggleKeyEquivalent = "c"
+
+    var document: () -> ChatDocument? {
+        get { model.document }
+        set { model.document = newValue }
     }
 
-    private static func font(for style: ChatSpan.Style) -> NSFont {
-        let base = NSFont.monospacedSystemFont(
-            ofSize: font.pointSize, weight: style.contains(.bold) ? .bold : .regular)
-        guard style.contains(.italic) else { return base }
-        return NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+    private let model: ChatModel
+
+    init(session: ClaudeSession?, mcpConfig: String?) {
+        model = ChatModel(session: session, mcpConfig: mcpConfig)
+        super.init(frame: .zero)
+        let host = NSHostingView(rootView: ChatView(model: model))
+        host.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host)
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo: topAnchor),
+            host.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        model.refresh()
     }
 
-    private func append(_ text: String, color: NSColor) {
-        let attributed = NSAttributedString(
-            string: text, attributes: [.font: Self.font, .foregroundColor: color])
-        transcript.textStorage?.append(attributed)
-        transcript.scrollToEndOfDocument(nil)
+    required init?(coder: NSCoder) { fatalError("ChatPane is built in code") }
+
+    func focusInput() {
+        model.focusRequest += 1
+    }
+
+    func refresh() {
+        model.refresh()
     }
 
     static func systemPrompt(for url: URL, language: DocumentLanguage) -> String {
@@ -262,5 +129,263 @@ final class ChatPane: NSView, NSTextViewDelegate {
             with the openvcad tools (meshcheck first, then section, view or verify as fits) \
             before saying a change is done. Keep replies short: the chat pane is narrow.
             """
+    }
+}
+
+private enum ChatStyle {
+    static let background = Color(nsColor: Darcula.background)
+    static let foreground = Color(nsColor: Darcula.foreground)
+    static let code = Color(nsColor: Darcula.string)
+    static let muted = Color(nsColor: Darcula.comment)
+    static let error = Color(nsColor: Darcula.keyword)
+    static let accent = Color(nsColor: Darcula.function)
+    static let raised = Color.white.opacity(0.05)
+    static let stroke = Color.white.opacity(0.12)
+    static let mono = Font.system(size: 12, design: .monospaced)
+}
+
+struct ChatView: View {
+    @ObservedObject var model: ChatModel
+    @FocusState private var inputFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            transcript
+            if let notice = model.notice {
+                Text(notice)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Color(nsColor: ReloadNotice.background))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+            }
+            input
+        }
+        .background(ChatStyle.background)
+        .onChange(of: model.focusRequest) { _ in inputFocused = true }
+    }
+
+    private var header: some View {
+        HStack {
+            Text("Claude").font(.system(size: 12, weight: .semibold)).foregroundColor(.secondary)
+            Spacer()
+            Button("New Chat") { model.newChat() }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Forget this conversation and start a fresh one")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(model.transcript.items) { item in
+                        ChatItemView(item: item).id(item.id)
+                    }
+                    if model.running {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Working…").font(.system(size: 11)).foregroundColor(ChatStyle.muted)
+                        }
+                        .id(-1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            .onChange(of: model.transcript.items) { items in
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(items.last?.id, anchor: .bottom) }
+            }
+            .onChange(of: model.running) { running in
+                if running { proxy.scrollTo(-1, anchor: .bottom) }
+            }
+        }
+    }
+
+    private var input: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Ask Claude to change this model…", text: $model.draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .lineLimit(1...8)
+                .focused($inputFocused)
+                .onSubmit { model.sendOrStop() }
+                .accessibilityLabel("Message to Claude")
+            Button(action: model.sendOrStop) {
+                Image(systemName: model.running ? "stop.circle.fill" : "arrow.up.circle.fill")
+                    .font(.system(size: 20))
+            }
+            .buttonStyle(.borderless)
+            .foregroundColor(model.running ? ChatStyle.error : (model.canSend ? ChatStyle.accent : ChatStyle.muted))
+            .disabled(!model.running && !model.canSend)
+            .help(model.running ? "Stop Claude" : "Send (Return). Option-Return adds a line.")
+            .accessibilityLabel(model.running ? "Stop" : "Send")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(ChatStyle.raised))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(inputFocused ? ChatStyle.accent.opacity(0.6) : ChatStyle.stroke))
+        .padding(10)
+    }
+}
+
+private struct ChatItemView: View {
+    let item: ChatItem
+
+    var body: some View {
+        switch item.kind {
+        case .user(let text):
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundColor(ChatStyle.foreground)
+                .textSelection(.enabled)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8).fill(ChatStyle.accent.opacity(0.14)))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        case .assistant(let text):
+            MarkdownView(text: text)
+        case .tool(let call):
+            ToolCallView(call: call)
+        case .note(let text):
+            Text(text).font(.system(size: 11)).foregroundColor(ChatStyle.muted)
+        case .error(let text):
+            Label(text, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundColor(ChatStyle.error)
+                .textSelection(.enabled)
+        }
+    }
+}
+
+private struct MarkdownView: View {
+    let text: String
+
+    private enum Block: Identifiable {
+        case prose(Int, AttributedString)
+        case code(Int, String)
+        var id: Int {
+            switch self {
+            case .prose(let id, _), .code(let id, _): return id
+            }
+        }
+    }
+
+    private var blocks: [Block] {
+        var blocks: [Block] = []
+        var prose = AttributedString()
+        func flush() {
+            while let last = prose.characters.last, last.isNewline {
+                prose.characters.removeLast()
+            }
+            if !String(prose.characters).trimmingCharacters(in: .whitespaces).isEmpty {
+                blocks.append(.prose(blocks.count, prose))
+            }
+            prose = AttributedString()
+        }
+        for span in ChatMarkdown.spans(text) {
+            if span.style.contains(.codeBlock) {
+                flush()
+                blocks.append(.code(blocks.count, span.text.trimmingCharacters(in: .newlines)))
+                continue
+            }
+            var run = AttributedString(span.text)
+            var font = span.style.contains(.code) ? ChatStyle.mono : Font.system(size: 13)
+            if span.style.contains(.bold) { font = font.bold() }
+            if span.style.contains(.italic) { font = font.italic() }
+            run.font = font
+            run.foregroundColor = span.style.contains(.code) ? ChatStyle.code : ChatStyle.foreground
+            if span.style.contains(.strikethrough) { run.strikethroughStyle = .single }
+            if let link = span.link {
+                run.link = link
+                run.foregroundColor = ChatStyle.accent
+                run.underlineStyle = .single
+            }
+            prose += run
+        }
+        flush()
+        return blocks
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks) { block in
+                switch block {
+                case .prose(_, let text):
+                    Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                case .code(_, let code):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(code).font(ChatStyle.mono).foregroundColor(ChatStyle.code).textSelection(.enabled)
+                            .padding(8)
+                    }
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.25)))
+                }
+            }
+        }
+    }
+}
+
+private struct ToolCallView: View {
+    static let outputLimit = 4000
+
+    let call: ToolCall
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 6) {
+                if !["", "{}", "{\n\n}"].contains(call.input) {
+                    section("Input", call.input)
+                }
+                if let output = call.output {
+                    section(call.isError ? "Error" : "Result", Self.clipped(output))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 4)
+        } label: {
+            HStack(spacing: 6) {
+                status
+                Text(call.name).font(.system(size: 12, weight: .semibold)).foregroundColor(ChatStyle.foreground)
+                if let detail = call.detail {
+                    Text(detail).font(ChatStyle.mono).foregroundColor(ChatStyle.muted)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.easeOut(duration: 0.12)) { expanded.toggle() } }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 6).fill(ChatStyle.raised))
+    }
+
+    @ViewBuilder private var status: some View {
+        if call.output == nil {
+            ProgressView().controlSize(.mini)
+        } else if call.isError {
+            Image(systemName: "xmark.circle.fill").foregroundColor(ChatStyle.error).font(.system(size: 11))
+        } else {
+            Image(systemName: "checkmark.circle.fill").foregroundColor(ChatStyle.code).font(.system(size: 11))
+        }
+    }
+
+    private func section(_ title: String, _ body: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 10, weight: .semibold)).foregroundColor(ChatStyle.muted)
+            Text(body).font(.system(size: 11, design: .monospaced)).foregroundColor(ChatStyle.foreground)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private static func clipped(_ text: String) -> String {
+        guard text.count > outputLimit else { return text }
+        return String(text.prefix(outputLimit)) + "\n… \(text.count - outputLimit) more characters"
     }
 }

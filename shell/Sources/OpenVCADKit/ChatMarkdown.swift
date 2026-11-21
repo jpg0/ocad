@@ -8,6 +8,7 @@ public struct ChatSpan: Equatable {
         public static let italic = Style(rawValue: 2)
         public static let code = Style(rawValue: 4)
         public static let strikethrough = Style(rawValue: 8)
+        public static let codeBlock = Style(rawValue: 16)
     }
 
     public let text: String
@@ -34,7 +35,7 @@ public enum ChatMarkdown {
             let isFence = line.trimmingCharacters(in: .whitespaces).hasPrefix("```")
             if var open = fence {
                 if isFence {
-                    spans.append(ChatSpan(open.joined(separator: "\n") + "\n", style: .code))
+                    spans.append(ChatSpan(open.joined(separator: "\n") + "\n", style: .codeBlock))
                     fence = nil
                 } else {
                     open.append(line)
@@ -47,7 +48,7 @@ public enum ChatMarkdown {
                 prose.append(line)
             }
         }
-        if let open = fence { spans.append(ChatSpan(open.joined(separator: "\n"), style: .code)) }
+        if let open = fence { spans.append(ChatSpan(open.joined(separator: "\n"), style: .codeBlock)) }
         if !prose.isEmpty { spans += inline(prose.joined(separator: "\n")) }
         return spans
     }

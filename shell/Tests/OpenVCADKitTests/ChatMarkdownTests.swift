@@ -30,12 +30,12 @@ final class ChatMarkdownTests: XCTestCase {
     func testFencedCodeIsKeptVerbatimWithoutItsFences() {
         XCTAssertEqual(ChatMarkdown.spans("Here:\n```ocaml\nlet x = 1 *. 2.\nlet y = **z**\n```\ndone"), [
             ChatSpan("Here:\n"),
-            ChatSpan("let x = 1 *. 2.\nlet y = **z**\n", style: .code),
+            ChatSpan("let x = 1 *. 2.\nlet y = **z**\n", style: .codeBlock),
             ChatSpan("done"),
         ])
     }
 
     func testAnUnclosedFenceStillShowsItsCode() {
-        XCTAssertEqual(ChatMarkdown.spans("```\ncube ()"), [ChatSpan("cube ()", style: .code)])
+        XCTAssertEqual(ChatMarkdown.spans("```\ncube ()"), [ChatSpan("cube ()", style: .codeBlock)])
     }
 }

@@ -3,7 +3,8 @@ import Foundation
 public enum ChatEvent: Equatable {
     case session(String)
     case text(String)
-    case tool(name: String, detail: String?)
+    case tool(id: String, name: String, detail: String?, input: String)
+    case toolResult(id: String, output: String, isError: Bool)
     case finished(error: String?)
 }
 
@@ -13,15 +14,16 @@ public enum ChatStream {
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let type = object["type"] as? String
         else { return [] }
+        let content = (object["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
         switch type {
         case "system":
             guard object["subtype"] as? String == "init", let id = object["session_id"] as? String
             else { return [] }
             return [.session(id)]
         case "assistant":
-            let message = object["message"] as? [String: Any]
-            let content = message?["content"] as? [[String: Any]] ?? []
             return content.compactMap(event(fromBlock:))
+        case "user":
+            return content.compactMap(result(fromBlock:))
         case "result":
             let failed = (object["is_error"] as? Bool ?? false) || object["subtype"] as? String != "success"
             let reason = object["result"] as? String ?? object["subtype"] as? String ?? "failed"
@@ -37,19 +39,107 @@ public enum ChatStream {
             guard let text = block["text"] as? String, !text.isEmpty else { return nil }
             return .text(text)
         case "tool_use":
-            guard let name = block["name"] as? String else { return nil }
+            guard let id = block["id"] as? String, let name = block["name"] as? String else { return nil }
             let input = block["input"] as? [String: Any] ?? [:]
-            let detail = ["file_path", "path", "pattern", "file"].lazy
-                .compactMap { input[$0] as? String }.first
-                .map { URL(fileURLWithPath: $0).lastPathComponent }
-            return .tool(name: toolTitle(name), detail: detail)
+            return .tool(id: id, name: toolTitle(name), detail: detail(of: input), input: pretty(input))
         default:
             return nil
         }
     }
 
+    private static func result(fromBlock block: [String: Any]) -> ChatEvent? {
+        guard block["type"] as? String == "tool_result", let id = block["tool_use_id"] as? String
+        else { return nil }
+        let output: String
+        switch block["content"] {
+        case let text as String:
+            output = text
+        case let parts as [[String: Any]]:
+            output = parts.map { $0["text"] as? String ?? "[\($0["type"] as? String ?? "content")]" }
+                .joined(separator: "\n")
+        default:
+            output = ""
+        }
+        return .toolResult(id: id, output: output, isError: block["is_error"] as? Bool ?? false)
+    }
+
+    private static func detail(of input: [String: Any]) -> String? {
+        if let path = ["file_path", "path", "file", "model"].lazy.compactMap({ input[$0] as? String }).first {
+            return URL(fileURLWithPath: path).lastPathComponent
+        }
+        return ["pattern", "query", "url"].lazy.compactMap { input[$0] as? String }.first
+    }
+
+    private static func pretty(_ input: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: input, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     public static func toolTitle(_ name: String) -> String {
         name.hasPrefix("mcp__") ? String(name.split(separator: "_").last ?? Substring(name)) : name
+    }
+}
+
+public struct ToolCall: Equatable {
+    public let id: String
+    public let name: String
+    public let detail: String?
+    public let input: String
+    public var output: String?
+    public var isError = false
+}
+
+public struct ChatItem: Identifiable, Equatable {
+    public enum Kind: Equatable {
+        case user(String)
+        case assistant(String)
+        case tool(ToolCall)
+        case note(String)
+        case error(String)
+    }
+
+    public let id: Int
+    public var kind: Kind
+}
+
+public struct ChatTranscript: Equatable {
+    public static let hiddenTools: Set<String> = ["ToolSearch"]
+
+    public private(set) var items: [ChatItem] = []
+
+    public init() {}
+
+    public mutating func add(_ kind: ChatItem.Kind) {
+        items.append(ChatItem(id: items.count, kind: kind))
+    }
+
+    public mutating func apply(_ event: ChatEvent) {
+        switch event {
+        case .session:
+            break
+        case .text(let text):
+            add(.assistant(text))
+        case .tool(let id, let name, let detail, let input):
+            guard !Self.hiddenTools.contains(name) else { return }
+            add(.tool(ToolCall(id: id, name: name, detail: detail, input: input)))
+        case .toolResult(let id, let output, let isError):
+            guard let index = items.lastIndex(where: {
+                if case .tool(let call) = $0.kind { return call.id == id }
+                return false
+            }), case .tool(var call) = items[index].kind
+            else { return }
+            call.output = output
+            call.isError = isError
+            items[index].kind = .tool(call)
+        case .finished(let error):
+            if let error { add(.error(error)) }
+        }
+    }
+
+    public mutating func clear() {
+        items = []
     }
 }
 

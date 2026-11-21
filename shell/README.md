@@ -123,6 +123,9 @@ the real warm Engine pool and the real Kernel.
   Each message runs your installed `claude` CLI on your own sign-in, with only the
   file tools, web search and fetch, and the `openvcad-mcp` tools allowed. Claude
   edits the file on disk and auto-reload re-renders it. Send stays disabled until the tab is saved.
+  The transcript is SwiftUI: replies render their Markdown, and each tool call is
+  one foldable row (status, tool, file) that opens onto its input and result.
+  Return sends, Option-Return starts a new line.
   `OPENVCAD_CLAUDE` and `OPENVCAD_MCP` override where the two binaries are found.
 - The Engine is a **warm pool** (ADR-0010); one `Pipeline` holds it for the app's
   lifetime, so an edit costs ~3 ms, not a process spawn.
