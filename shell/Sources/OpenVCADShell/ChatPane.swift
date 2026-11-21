@@ -206,7 +206,7 @@ final class ChatPane: NSView, NSTextViewDelegate {
         case .session:
             break
         case .text(let text):
-            append(text + "\n", color: Darcula.foreground)
+            appendMarkdown(text + "\n")
         case .tool(let name, let detail):
             append("· " + name + (detail.map { " " + $0 } ?? "") + "\n", color: Darcula.comment)
         case .finished(let error):
@@ -220,6 +220,30 @@ final class ChatPane: NSView, NSTextViewDelegate {
         session?.reset()
         transcript.string = ""
         refresh()
+    }
+
+    private func appendMarkdown(_ text: String) {
+        let styled = NSMutableAttributedString()
+        for span in ChatMarkdown.spans(text) {
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: Self.font(for: span.style), .foregroundColor: Darcula.foreground,
+            ]
+            if span.style.contains(.code) { attributes[.foregroundColor] = Darcula.string }
+            if span.style.contains(.strikethrough) {
+                attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if let link = span.link { attributes[.link] = link }
+            styled.append(NSAttributedString(string: span.text, attributes: attributes))
+        }
+        transcript.textStorage?.append(styled)
+        transcript.scrollToEndOfDocument(nil)
+    }
+
+    private static func font(for style: ChatSpan.Style) -> NSFont {
+        let base = NSFont.monospacedSystemFont(
+            ofSize: font.pointSize, weight: style.contains(.bold) ? .bold : .regular)
+        guard style.contains(.italic) else { return base }
+        return NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
     }
 
     private func append(_ text: String, color: NSColor) {

@@ -91,6 +91,7 @@ without the backend every 2D op, text and both extrusions need (ADR-0018).
 | `Sources/OpenVCADKit/ModelFile.swift` | read/write a document's UTF-8 source |
 | `Sources/OpenVCADShell/` | the AppKit app (tabbed editor, SceneKit viewport, badge, status) |
 | `Sources/OpenVCADKit/ClaudeSession.swift` | one chat turn through the `claude` CLI; stream-json decoding |
+| `Sources/OpenVCADKit/ChatMarkdown.swift` | the chat's Markdown → styled spans (inline markup, fenced code kept verbatim) |
 | `Sources/OpenVCADKit/RecentFiles.swift` | the Open Recent list, persisted in `UserDefaults` |
 | `Sources/probe/` | a tiny CLI over the pipeline, for headless debugging |
 | `Tests/OpenVCADKitTests/` | headless end-to-end tests against the real binaries |
