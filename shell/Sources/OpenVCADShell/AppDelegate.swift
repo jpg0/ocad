@@ -1214,7 +1214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         let panel = NSSavePanel()
         panel.title = "Export STL"
-        panel.nameFieldStringValue = "model.stl"
+        panel.nameFieldStringValue = ((doc.name as NSString).deletingPathExtension as NSString).appendingPathExtension("stl") ?? "model.stl"
         panel.allowedContentTypes = [UTType(filenameExtension: "stl") ?? .data]
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { [weak self] response in

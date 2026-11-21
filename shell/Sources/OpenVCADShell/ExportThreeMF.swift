@@ -6,7 +6,6 @@ enum ThreeMFExportCommand {
     static let title = "Export 3MF…"
     static let keyEquivalent = "e"
     static let modifierMask: NSEvent.ModifierFlags = [.command, .shift, .option]
-    static let suggestedName = "model.3mf"
 
     static func menuItem(target: AnyObject, action: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
@@ -30,7 +29,7 @@ enum ThreeMFExportCommand {
     ) {
         let panel = NSSavePanel()
         panel.title = "Export 3MF"
-        panel.nameFieldStringValue = suggestedName
+        panel.nameFieldStringValue = ((documentName as NSString).deletingPathExtension as NSString).appendingPathExtension("3mf") ?? "model.3mf"
         panel.allowedContentTypes = [contentType()]
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { response in
