@@ -26,6 +26,7 @@ pub(crate) type Shape = cxx::UniquePtr<ffi::topo_ds::TopoDS_Shape>;
 #[derive(Default)]
 struct Eval {
     memo: HashMap<NodeId, Shape>,
+    parts: HashMap<NodeId, Option<SolidParts>>,
     degradations: Vec<Degradation>,
 }
 
@@ -78,10 +79,10 @@ fn eval(tree: &Tree, id: NodeId, state: &mut Eval) -> Result<Shape> {
             minor_radius,
             ..
         } => torus(*major_radius, *minor_radius),
-        Op::Union { left, right } => boolean(tree, *left, *right, Bool::Union, state)?,
-        Op::Difference { left, right } => boolean(tree, *left, *right, Bool::Difference, state)?,
+        Op::Union { left, right } => boolean(tree, id, *left, *right, Bool::Union, state)?,
+        Op::Difference { .. } => difference_chain(tree, id, state)?,
         Op::Intersection { left, right } => {
-            boolean(tree, *left, *right, Bool::Intersection, state)?
+            boolean(tree, id, *left, *right, Bool::Intersection, state)?
         }
         Op::Translate { child, offset } => {
             let inner = eval(tree, *child, state)?;
@@ -220,27 +221,292 @@ impl Bool {
     }
 }
 
-fn boolean(tree: &Tree, left: NodeId, right: NodeId, op: Bool, state: &mut Eval) -> Result<Shape> {
+type BBox = ([f64; 3], [f64; 3]);
+type SolidParts = Vec<(Shape, BBox)>;
+
+fn boxes_overlap(a: BBox, b: BBox) -> bool {
+    const MARGIN: f64 = 1e-4;
+    a.0[0] - MARGIN <= b.1[0]
+        && b.0[0] - MARGIN <= a.1[0]
+        && a.0[1] - MARGIN <= b.1[1]
+        && b.0[1] - MARGIN <= a.1[1]
+        && a.0[2] - MARGIN <= b.1[2]
+        && b.0[2] - MARGIN <= a.1[2]
+}
+
+fn has_solid(shape: &ffi::topo_ds::TopoDS_Shape) -> bool {
+    ffi::top_exp::TopExp_Explorer_new(shape, ffi::top_abs::TopAbs_ShapeEnum::TopAbs_SOLID).More()
+}
+
+fn solids_of(shape: &ffi::topo_ds::TopoDS_Shape) -> Vec<Shape> {
+    let mut solids = Vec::new();
+    let mut explorer =
+        ffi::top_exp::TopExp_Explorer_new(shape, ffi::top_abs::TopAbs_ShapeEnum::TopAbs_SOLID);
+    while explorer.More() {
+        solids.push(clone_shape(explorer.Current()));
+        explorer.pin_mut().Next();
+    }
+    solids
+}
+
+fn solid_parts(shape: &ffi::topo_ds::TopoDS_Shape) -> Option<SolidParts> {
+    let solids = solids_of(shape);
+    if solids.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(solids.len());
+    for solid in solids {
+        let bbox = bounding_box(&solid)?;
+        parts.push((solid, bbox));
+    }
+    Some(parts)
+}
+
+fn clone_parts(parts: &Option<SolidParts>) -> Option<SolidParts> {
+    parts.as_ref().map(|list| {
+        list.iter()
+            .map(|(solid, bbox)| (clone_shape(solid), *bbox))
+            .collect()
+    })
+}
+
+fn node_parts(
+    id: NodeId,
+    shape: &ffi::topo_ds::TopoDS_Shape,
+    state: &mut Eval,
+) -> Option<SolidParts> {
+    if let Some(cached) = state.parts.get(&id) {
+        return clone_parts(cached);
+    }
+    let computed = solid_parts(shape);
+    state.parts.insert(id, clone_parts(&computed));
+    computed
+}
+
+fn compound_of(shapes: &[Shape]) -> Shape {
+    if shapes.len() == 1 {
+        return clone_shape(&shapes[0]);
+    }
+    let builder = ffi::b_rep::BRep_Builder_new();
+    let builder = ffi::b_rep::BRep_Builder_upcast_to_topods_builder(&builder);
+    let mut compound = ffi::topo_ds::TopoDS_Compound_new();
+    builder.MakeCompound(compound.pin_mut());
+    let mut compound = ffi::topo_ds::TopoDS_Compound_as_shape(compound);
+    for shape in shapes {
+        builder.Add(compound.pin_mut(), shape);
+    }
+    compound
+}
+
+fn difference_chain(tree: &Tree, id: NodeId, state: &mut Eval) -> Result<Shape> {
+    let mut tools = Vec::new();
+    let mut curr = id;
+    while let Some(Op::Difference { left, right }) = tree.nodes.get(&curr) {
+        tools.push((curr, *left, *right));
+        if state.memo.contains_key(left) {
+            curr = *left;
+            break;
+        }
+        curr = *left;
+    }
+    tools.reverse();
+    let mut current = eval(tree, curr, state)?;
+    let mut current_parts = node_parts(curr, &current, state);
+    let mut index = 0;
+    while index < tools.len() {
+        let (_node_id, left, right) = tools[index];
+        let tool = eval(tree, right, state)?;
+        if let Some(first_parts) = node_parts(right, &tool, state) {
+            let mut batch_parts = first_parts;
+            let mut end = index + 1;
+            while end < tools.len() {
+                let next_right = tools[end].2;
+                let next_tool = eval(tree, next_right, state)?;
+                let Some(next_parts) = node_parts(next_right, &next_tool, state) else {
+                    break;
+                };
+                let disjoint = next_parts.iter().all(|(_, nb)| {
+                    batch_parts
+                        .iter()
+                        .all(|(_, eb)| !boxes_overlap(*nb, *eb))
+                });
+                if !disjoint {
+                    break;
+                }
+                batch_parts.extend(next_parts);
+                end += 1;
+            }
+            let batch_shapes: Vec<Shape> =
+                batch_parts.iter().map(|(s, _)| clone_shape(s)).collect();
+            let combined_tool = compound_of(&batch_shapes);
+            let (next_shape, next_parts) = boolean_shapes(
+                &current,
+                current_parts,
+                &combined_tool,
+                Some(batch_parts),
+                Bool::Difference,
+                left,
+                tools[end - 1].2,
+                state,
+            )?;
+            current = next_shape;
+            current_parts = next_parts;
+            index = end;
+        } else {
+            let (next_shape, next_parts) = boolean_shapes(
+                &current,
+                current_parts,
+                &tool,
+                None,
+                Bool::Difference,
+                left,
+                right,
+                state,
+            )?;
+            current = next_shape;
+            current_parts = next_parts;
+            index += 1;
+        }
+    }
+    state.parts.insert(id, current_parts);
+    Ok(current)
+}
+
+fn boolean(
+    tree: &Tree,
+    id: NodeId,
+    left: NodeId,
+    right: NodeId,
+    op: Bool,
+    state: &mut Eval,
+) -> Result<Shape> {
     let a = eval(tree, left, state)?;
+    let a_parts = node_parts(left, &a, state);
     let b = eval(tree, right, state)?;
+    let b_parts = node_parts(right, &b, state);
+    let (shape, parts) = boolean_shapes(&a, a_parts, &b, b_parts, op, left, right, state)?;
+    state.parts.insert(id, parts);
+    Ok(shape)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn boolean_shapes(
+    a: &ffi::topo_ds::TopoDS_Shape,
+    a_parts: Option<SolidParts>,
+    b: &ffi::topo_ds::TopoDS_Shape,
+    b_parts: Option<SolidParts>,
+    op: Bool,
+    left: NodeId,
+    right: NodeId,
+    state: &mut Eval,
+) -> Result<(Shape, Option<SolidParts>)> {
+    if let (Some(a_parts), Some(b_parts)) = (a_parts, b_parts) {
+        let mut a_active = Vec::new();
+        let mut a_disjoint = Vec::new();
+        for (solid, box_a) in &a_parts {
+            if b_parts
+                .iter()
+                .any(|(_, box_b)| boxes_overlap(*box_a, *box_b))
+            {
+                a_active.push(clone_shape(solid));
+            } else {
+                a_disjoint.push((clone_shape(solid), *box_a));
+            }
+        }
+        let mut b_active = Vec::new();
+        let mut b_disjoint = Vec::new();
+        for (solid, box_b) in &b_parts {
+            if a_parts
+                .iter()
+                .any(|(_, box_a)| boxes_overlap(*box_a, *box_b))
+            {
+                b_active.push(clone_shape(solid));
+            } else {
+                b_disjoint.push((clone_shape(solid), *box_b));
+            }
+        }
+        if a_active.is_empty() {
+            return match op {
+                Bool::Union => {
+                    let mut all_parts = a_disjoint;
+                    all_parts.extend(b_disjoint);
+                    let shapes: Vec<Shape> =
+                        all_parts.iter().map(|(s, _)| clone_shape(s)).collect();
+                    Ok((compound_of(&shapes), Some(all_parts)))
+                }
+                Bool::Difference => Ok((clone_shape(a), Some(a_disjoint))),
+                Bool::Intersection => {
+                    let name = op.name();
+                    state.degradations.push(Degradation {
+                        op: name.to_string(),
+                        node: Some(format!("{left}/{right}")),
+                        kind: "empty-boolean".to_string(),
+                        wrong_geometry: false,
+                        message: format!(
+                            "OCCT {name} of nodes {left} and {right} produced an empty shape with no faces: \
+                             the operands do not overlap there, so it contributes nothing to the Model"
+                        ),
+                    });
+                    Ok((compound_of(&[]), None))
+                }
+            };
+        }
+        if !a_disjoint.is_empty() || !b_disjoint.is_empty() {
+            let a_sub = compound_of(&a_active);
+            let b_sub = compound_of(&b_active);
+            let active = raw_boolean(&a_sub, &b_sub, op, left, right, state)?;
+            let active_parts = solid_parts(&active).unwrap_or_default();
+            return match op {
+                Bool::Union => {
+                    let mut all_parts = a_disjoint;
+                    all_parts.extend(active_parts);
+                    all_parts.extend(b_disjoint);
+                    let shapes: Vec<Shape> =
+                        all_parts.iter().map(|(s, _)| clone_shape(s)).collect();
+                    Ok((compound_of(&shapes), Some(all_parts)))
+                }
+                Bool::Difference => {
+                    let mut all_parts = a_disjoint;
+                    all_parts.extend(active_parts);
+                    let shapes: Vec<Shape> =
+                        all_parts.iter().map(|(s, _)| clone_shape(s)).collect();
+                    Ok((compound_of(&shapes), Some(all_parts)))
+                }
+                Bool::Intersection => Ok((active, Some(active_parts))),
+            };
+        }
+    }
+    let shape = raw_boolean(a, b, op, left, right, state)?;
+    let parts = solid_parts(&shape);
+    Ok((shape, parts))
+}
+
+fn raw_boolean(
+    a: &ffi::topo_ds::TopoDS_Shape,
+    b: &ffi::topo_ds::TopoDS_Shape,
+    op: Bool,
+    left: NodeId,
+    right: NodeId,
+    state: &mut Eval,
+) -> Result<Shape> {
     let name = op.name();
     let shape = match op {
         Bool::Union => {
-            let mut fused = ffi::b_rep_algo_api::BRepAlgoAPI_Fuse_new(&a, &b);
+            let mut fused = ffi::b_rep_algo_api::BRepAlgoAPI_Fuse_new(a, b);
             if !fused.IsDone() {
                 bail!("OCCT {name} of nodes {left} and {right} failed");
             }
             clone_shape(fused.pin_mut().Shape())
         }
         Bool::Difference => {
-            let mut cut = ffi::b_rep_algo_api::BRepAlgoAPI_Cut_new(&a, &b);
+            let mut cut = ffi::b_rep_algo_api::BRepAlgoAPI_Cut_new(a, b);
             if !cut.IsDone() {
                 bail!("OCCT {name} of nodes {left} and {right} failed");
             }
             clone_shape(cut.pin_mut().Shape())
         }
         Bool::Intersection => {
-            let mut common = ffi::b_rep_algo_api::BRepAlgoAPI_Common_new(&a, &b);
+            let mut common = ffi::b_rep_algo_api::BRepAlgoAPI_Common_new(a, b);
             if !common.IsDone() {
                 bail!("OCCT {name} of nodes {left} and {right} failed");
             }
@@ -262,12 +528,11 @@ fn boolean(tree: &Tree, left: NodeId, right: NodeId, op: Bool, state: &mut Eval)
             ),
         });
     }
-    refuse_a_lost_union(op, &a, &b, &shape, name, left, right)?;
-    refuse_a_fused_union_that_dropped_an_operand(op, &a, &b, &shape, name, left, right)?;
+    validate_union_result(op, a, b, &shape, name, left, right)?;
     Ok(unify_coplanar_result(shape))
 }
 
-fn refuse_a_lost_union(
+fn validate_union_result(
     op: Bool,
     a: &ffi::topo_ds::TopoDS_Shape,
     b: &ffi::topo_ds::TopoDS_Shape,
@@ -276,33 +541,24 @@ fn refuse_a_lost_union(
     left: NodeId,
     right: NodeId,
 ) -> Result<()> {
-    if !matches!(op, Bool::Union) || has_volume(shape) {
-        return Ok(());
-    }
-    if !has_volume(a) || !has_volume(b) {
-        return Ok(());
-    }
-    bail!(
-        "OCCT {name} of nodes {left} and {right} lost the solid: both operands enclose a volume, \
-         so their union has to as well, but the result encloses none. It is a shell of {faces} \
-         faces that bounds nothing, so it is refused rather than meshed into a wrong region.",
-        faces = face_count(shape)
-    );
-}
-
-fn refuse_a_fused_union_that_dropped_an_operand(
-    op: Bool,
-    a: &ffi::topo_ds::TopoDS_Shape,
-    b: &ffi::topo_ds::TopoDS_Shape,
-    shape: &ffi::topo_ds::TopoDS_Shape,
-    name: &str,
-    left: NodeId,
-    right: NodeId,
-) -> Result<()> {
-    if !matches!(op, Bool::Union) || !has_volume(shape) {
+    if !matches!(op, Bool::Union) {
         return Ok(());
     }
     let (open, edges) = open_edges(shape);
+    if open == 0 && has_solid(shape) {
+        return Ok(());
+    }
+    if !has_volume(shape) {
+        if !has_volume(a) || !has_volume(b) {
+            return Ok(());
+        }
+        bail!(
+            "OCCT {name} of nodes {left} and {right} lost the solid: both operands enclose a volume, \
+             so their union has to as well, but the result encloses none. It is a shell of {faces} \
+             faces that bounds nothing, so it is refused rather than meshed into a wrong region.",
+            faces = face_count(shape)
+        );
+    }
     if open == 0 {
         return Ok(());
     }
@@ -381,7 +637,7 @@ fn unify_coplanar_result(shape: Shape) -> Shape {
 }
 
 fn is_planar_region(shape: &ffi::topo_ds::TopoDS_Shape) -> bool {
-    !has_volume(shape) && every_face_is_planar(shape)
+    !has_solid(shape) && every_face_is_planar(shape) && !has_volume(shape)
 }
 
 fn has_volume(shape: &ffi::topo_ds::TopoDS_Shape) -> bool {
