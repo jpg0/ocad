@@ -347,12 +347,11 @@ pub(crate) fn shape_count(
 
 pub(crate) fn open_edges(shape: &ffi::topo_ds::TopoDS_Shape) -> (usize, usize) {
     let mut map = ffi::top_tools::new_indexed_data_map_of_shape_list_of_shape();
-    ffi::top_exp::TopExp::MapShapesAndUniqueAncestors(
+    ffi::top_exp::TopExp::MapShapesAndAncestors(
         shape,
         ffi::top_abs::TopAbs_ShapeEnum::TopAbs_EDGE,
         ffi::top_abs::TopAbs_ShapeEnum::TopAbs_FACE,
         map.pin_mut(),
-        false,
     );
     let mut open = 0usize;
     for index in 1..=map.Extent() {
