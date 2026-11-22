@@ -188,7 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var chatPane: ChatPane!
     private var editorViews: [NSView] = []
     private var modeControl: NSSegmentedControl!
-    private var chatSession: ClaudeSession?
+    private var claudeBinary: URL?
+    private var mcpConfig: String?
     private var exportButton: NSButton!
     private var orcaSlicerButton: NSButton!
     private let shellConsole = ShellConsole()
@@ -274,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        chatSession?.stop()
+        for doc in documents { doc.chat.stop() }
         pipeline?.close()
     }
 
@@ -549,20 +550,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         let editorPane = NSView()
         editorPane.translatesAutoresizingMaskIntoConstraints = false
-        editorPane.addSubview(tabStrip)
         editorPane.addSubview(tabView)
         editorPane.addSubview(badge)
-        editorViews = [tabStrip, tabView, badge]
+        editorViews = [tabView, badge]
 
-        chatSession = ClaudeTurn.locate().map { ClaudeSession(binary: $0) }
-        chatPane = ChatPane(session: chatSession, mcpConfig: Paths.resolve().mcpConfig)
+        claudeBinary = ClaudeTurn.locate()
+        mcpConfig = Paths.resolve().mcpConfig
+        chatPane = ChatPane()
         chatPane.translatesAutoresizingMaskIntoConstraints = false
         chatPane.isHidden = true
-        chatPane.document = { [weak self] in
-            self?.activeDocument.map {
-                ChatDocument(url: $0.url, isEdited: $0.isEdited, language: $0.language)
-            }
-        }
         editorPane.addSubview(chatPane)
         NSLayoutConstraint.activate([
             chatPane.topAnchor.constraint(equalTo: editorPane.topAnchor),
@@ -571,15 +567,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             chatPane.bottomAnchor.constraint(equalTo: editorPane.bottomAnchor),
         ])
         NSLayoutConstraint.activate([
-            tabStrip.topAnchor.constraint(equalTo: editorPane.topAnchor),
-            tabStrip.leadingAnchor.constraint(equalTo: editorPane.leadingAnchor),
-            tabStrip.trailingAnchor.constraint(equalTo: editorPane.trailingAnchor),
-            tabStrip.heightAnchor.constraint(equalToConstant: TabStrip.height),
-            tabView.topAnchor.constraint(equalTo: tabStrip.bottomAnchor),
+            tabView.topAnchor.constraint(equalTo: editorPane.topAnchor),
             tabView.leadingAnchor.constraint(equalTo: editorPane.leadingAnchor),
             tabView.trailingAnchor.constraint(equalTo: editorPane.trailingAnchor),
             tabView.bottomAnchor.constraint(equalTo: editorPane.bottomAnchor),
-            badge.topAnchor.constraint(equalTo: editorPane.topAnchor, constant: 32),
+            badge.topAnchor.constraint(equalTo: editorPane.topAnchor, constant: 8),
             badge.trailingAnchor.constraint(equalTo: editorPane.trailingAnchor, constant: -12),
             editorPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 360),
         ])
@@ -652,15 +644,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
         let root = NSView()
         let toolbar = buildToolbar()
+        let toolbarSeparator = NSView()
+        toolbarSeparator.translatesAutoresizingMaskIntoConstraints = false
+        toolbarSeparator.wantsLayer = true
+        toolbarSeparator.layer?.backgroundColor = TabColors.separator.cgColor
+        root.addSubview(tabStrip)
         root.addSubview(toolbar)
+        root.addSubview(toolbarSeparator)
         root.addSubview(mainStack)
         root.addSubview(status)
         NSLayoutConstraint.activate([
-            toolbar.topAnchor.constraint(equalTo: root.topAnchor),
+            tabStrip.topAnchor.constraint(equalTo: root.topAnchor),
+            tabStrip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            tabStrip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            tabStrip.heightAnchor.constraint(equalToConstant: TabStrip.height),
+            toolbar.topAnchor.constraint(equalTo: tabStrip.bottomAnchor),
             toolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             toolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             toolbar.heightAnchor.constraint(equalToConstant: 34),
-            mainStack.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
+            toolbarSeparator.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
+            toolbarSeparator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            toolbarSeparator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            toolbarSeparator.heightAnchor.constraint(equalToConstant: 1),
+            mainStack.topAnchor.constraint(equalTo: toolbarSeparator.bottomAnchor),
             mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             mainStack.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -4),
@@ -905,11 +911,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         _ language: DocumentLanguage, source: String, url: URL?, edited: Bool,
         suggestedName: String? = nil
     ) -> Document {
-        let doc = Document(language: language, source: source, url: url, suggestedName: suggestedName)
+        let session = claudeBinary.map { ClaudeSession(binary: $0, key: url.map(ClaudeSession.key(for:))) }
+        let chat = ChatModel(session: session, mcpConfig: mcpConfig, initialURL: url)
+        let doc = Document(
+            language: language, source: source, url: url, chat: chat, suggestedName: suggestedName)
+        chat.document = { [weak doc] in
+            doc.map { ChatDocument(name: $0.name, url: $0.url, isEdited: $0.isEdited, language: $0.language) }
+        }
+        chat.onSave = { [weak self, weak doc] in
+            guard let self, let doc else { return }
+            _ = self.save(doc)
+        }
         doc.textView.delegate = self
         doc.onTitleChange = { [weak self] document in
             self?.tabStrip.refresh(document)
-            self?.chatPane.refresh()
+            document.chat.refresh()
         }
         doc.isEdited = edited
         doc.refreshLabel()
@@ -953,6 +969,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         shellConsole.refresh(textView: doc.textView, documentName: doc.name)
         FindBar.focus(doc.textView)
         autoReload.activate(doc)
+        chatPane.show(doc.chat)
+        if !chatPane.isHidden { chatPane.focusInput() }
         if let url = doc.url { remember(url) }
     }
 
@@ -1156,6 +1174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     private func remove(document doc: Document) {
+        doc.chat.stop()
         doc.handle(event: .tabClose)
         withoutTabActivation {
             tabView.removeTabViewItem(doc.tabItem)
@@ -1163,6 +1182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         documents.removeAll { $0 === doc }
         autoReload.documentClosed(doc)
         if documents.isEmpty {
+            chatPane.show(nil)
             window.performClose(nil)
         } else if let active = activeDocument {
             activate(active)

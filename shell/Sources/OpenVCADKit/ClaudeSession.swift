@@ -176,19 +176,28 @@ public enum ClaudeTurn {
 public final class ClaudeSession {
     public static let defaultKey = "openvcad.chatSession"
 
+    public static func key(for url: URL) -> String {
+        "\(defaultKey).\(url.standardizedFileURL.path)"
+    }
+
     private let binary: URL
     private let defaults: UserDefaults
-    private let key: String
+    private var key: String?
     private let lock = NSLock()
     private var process: Process?
 
-    public init(binary: URL, defaults: UserDefaults = .standard, key: String = ClaudeSession.defaultKey) {
+    public init(binary: URL, defaults: UserDefaults = .standard, key: String? = ClaudeSession.defaultKey) {
         self.binary = binary
         self.defaults = defaults
         self.key = key
     }
 
-    public var sessionID: String? { defaults.string(forKey: key) }
+    public var sessionID: String? {
+        lock.lock()
+        let currentKey = key
+        lock.unlock()
+        return currentKey.flatMap { defaults.string(forKey: $0) }
+    }
 
     public var isRunning: Bool {
         lock.lock()
@@ -196,9 +205,18 @@ public final class ClaudeSession {
         return process != nil
     }
 
+    public func rekey(_ key: String?) {
+        lock.lock()
+        self.key = key
+        lock.unlock()
+    }
+
     public func reset() {
         stop()
-        defaults.removeObject(forKey: key)
+        lock.lock()
+        let currentKey = key
+        lock.unlock()
+        if let currentKey { defaults.removeObject(forKey: currentKey) }
     }
 
     public func stop() {
@@ -213,22 +231,24 @@ public final class ClaudeSession {
         onEvent: @escaping (ChatEvent) -> Void
     ) throws {
         let process = Process()
-        process.executableURL = binary
-        process.arguments = ClaudeTurn.arguments(
-            resume: sessionID, systemPrompt: systemPrompt, mcpConfig: mcpConfig)
-        process.currentDirectoryURL = directory
-        let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
-        process.standardInput = stdinPipe
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-
         lock.lock()
         guard self.process == nil else {
             lock.unlock()
             return
         }
+        let currentKey = key
         self.process = process
         lock.unlock()
+
+        process.executableURL = binary
+        process.arguments = ClaudeTurn.arguments(
+            resume: currentKey.flatMap { self.defaults.string(forKey: $0) },
+            systemPrompt: systemPrompt, mcpConfig: mcpConfig)
+        process.currentDirectoryURL = directory
+        let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
+        process.standardInput = stdinPipe
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
 
         do {
             try process.run()
@@ -248,13 +268,13 @@ public final class ClaudeSession {
             stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
             stderrDone.leave()
         }
-        let defaults = self.defaults, key = self.key
+        let defaults = self.defaults
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let reader = FDReader(stdoutPipe.fileHandleForReading)
             var finished = false
             while let line = reader.readLine() {
                 for event in ChatStream.events(fromLine: line) {
-                    if case .session(let id) = event { defaults.set(id, forKey: key) }
+                    if case .session(let id) = event, let currentKey { defaults.set(id, forKey: currentKey) }
                     if case .finished = event { finished = true }
                     onEvent(event)
                 }

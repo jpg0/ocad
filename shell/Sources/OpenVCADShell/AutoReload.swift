@@ -114,7 +114,7 @@ final class AutoReloadCoordinator: NSObject {
         notice.translatesAutoresizingMaskIntoConstraints = false
         noticeHost.addSubview(notice)
         NSLayoutConstraint.activate([
-            notice.topAnchor.constraint(equalTo: noticeHost.topAnchor, constant: 58),
+            notice.topAnchor.constraint(equalTo: noticeHost.topAnchor, constant: 34),
             notice.trailingAnchor.constraint(equalTo: noticeHost.trailingAnchor, constant: -12),
             notice.leadingAnchor.constraint(
                 greaterThanOrEqualTo: noticeHost.leadingAnchor, constant: 12),

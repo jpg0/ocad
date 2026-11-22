@@ -1,8 +1,9 @@
 # The chat pane runs the Claude Code CLI, one process per turn
 
-The Shell's left pane switches between the code editor and a chat with Claude
-(the toolbar's Code | Chat control, View ▸ Show Chat ⌘⇧C). The chat has to run on
-the user's own Claude subscription, edit the Model the user is looking at, and
+The window's `TabStrip` sits at the top above the toolbar, so switching the left
+pane between the code editor and the chat with Claude (the toolbar's Code | Chat
+control, View ▸ Show Chat ⌘⇧C) keeps the model tabs visible. The chat has to run
+on the user's own Claude subscription, edit the Model the user is looking at, and
 check its work with the same tools an agent outside the app would use.
 
 We had three ways to reach Claude: the Messages API with an API key, the Claude
@@ -15,10 +16,12 @@ and the bundle does not ship it.
 
 Each message is one `claude -p --output-format stream-json --verbose` process
 with the prompt on stdin, and `--resume <session id>` once a session exists, so
-the Shell holds no long-lived process. The working directory is the active
-document's folder. Resuming works across folders, so the conversation follows
-whichever tab is active. The session id is kept in `UserDefaults`
-(`openvcad.chatSession`) so a relaunch continues the chat. New Chat forgets it.
+the Shell holds no long-lived process. The working directory is the document's
+folder. Each document owns its own transcript and `ClaudeSession`, with its
+session id kept in `UserDefaults` under `openvcad.chatSession.<path>` (the
+standardized file path) so switching tabs isolates conversations per model and a
+relaunch continues each model's chat. New Chat forgets only that document's
+session.
 
 What Claude may do is fixed by flags, not by a prompt UI:
 `--permission-mode dontAsk --allowedTools "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,mcp__openvcad__*"`

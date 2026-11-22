@@ -96,4 +96,62 @@ final class ClaudeSessionTests: XCTestCase {
         XCTAssertEqual(events, [.session("fake-1"), .finished(error: "not logged in")])
         XCTAssertEqual(session.sessionID, "fake-1")
     }
+
+    func testSessionsAreIsolatedPerDocumentURLAndRekeyOnSave() throws {
+        let suite = "ClaudeSessionIsolationTests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let urlA = URL(fileURLWithPath: "/tmp/parts/bracket.ml")
+        let urlADot = URL(fileURLWithPath: "/tmp/parts/./sub/../bracket.ml")
+        let urlB = URL(fileURLWithPath: "/tmp/parts/lid.ml")
+        XCTAssertEqual(ClaudeSession.key(for: urlA), ClaudeSession.key(for: urlADot))
+        XCTAssertNotEqual(ClaudeSession.key(for: urlA), ClaudeSession.key(for: urlB))
+
+        func makeFakeClaude(sessionID: String) throws -> URL {
+            let script = FileManager.default.temporaryDirectory
+                .appendingPathComponent("fake-claude-\(sessionID)-\(UUID()).sh")
+            try """
+            #!/bin/sh
+            cat >/dev/null
+            echo '{"type":"system","subtype":"init","session_id":"\(sessionID)"}'
+            echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+            """.write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            return script
+        }
+
+        let scriptA = try makeFakeClaude(sessionID: "sess-a")
+        let scriptB = try makeFakeClaude(sessionID: "sess-b")
+        defer {
+            try? FileManager.default.removeItem(at: scriptA)
+            try? FileManager.default.removeItem(at: scriptB)
+        }
+
+        let sessionA = ClaudeSession(binary: scriptA, defaults: defaults, key: ClaudeSession.key(for: urlA))
+        let sessionB = ClaudeSession(binary: scriptB, defaults: defaults, key: ClaudeSession.key(for: urlB))
+
+        let doneA = expectation(description: "done A")
+        try sessionA.send("hi", in: FileManager.default.temporaryDirectory, systemPrompt: "p", mcpConfig: nil) {
+            if case .finished = $0 { doneA.fulfill() }
+        }
+        let doneB = expectation(description: "done B")
+        try sessionB.send("hi", in: FileManager.default.temporaryDirectory, systemPrompt: "p", mcpConfig: nil) {
+            if case .finished = $0 { doneB.fulfill() }
+        }
+        wait(for: [doneA, doneB], timeout: 10)
+
+        XCTAssertEqual(sessionA.sessionID, "sess-a")
+        XCTAssertEqual(sessionB.sessionID, "sess-b")
+
+        sessionA.reset()
+        XCTAssertNil(sessionA.sessionID)
+        XCTAssertEqual(sessionB.sessionID, "sess-b")
+
+        let untitled = ClaudeSession(binary: scriptB, defaults: defaults, key: nil)
+        XCTAssertNil(untitled.sessionID)
+        untitled.rekey(ClaudeSession.key(for: urlB))
+        XCTAssertEqual(untitled.sessionID, "sess-b")
+    }
 }

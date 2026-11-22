@@ -3,6 +3,7 @@ import OpenVCADKit
 import SwiftUI
 
 struct ChatDocument {
+    let name: String
     let url: URL?
     let isEdited: Bool
     let language: DocumentLanguage
@@ -14,22 +15,43 @@ final class ChatModel: ObservableObject {
     @Published var running = false
     @Published var notice: String?
     @Published var focusRequest = 0
+    @Published var documentName = ""
+    @Published var languageName = ""
+    @Published var needsSave = false
 
     var document: () -> ChatDocument? = { nil }
+    var onSave: (() -> Void)?
 
     private let session: ClaudeSession?
     private let mcpConfig: String?
+    private var boundURL: URL?
 
-    init(session: ClaudeSession?, mcpConfig: String?) {
+    init(session: ClaudeSession?, mcpConfig: String?, initialURL: URL? = nil) {
         self.session = session
         self.mcpConfig = mcpConfig
+        self.boundURL = initialURL
         if session?.sessionID != nil { transcript.add(.note("Continuing your previous chat.")) }
     }
 
     var canSend: Bool { notice == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    func stop() {
+        session?.stop()
+    }
+
     func refresh() {
+        let doc = document()
+        documentName = doc?.name ?? ""
+        languageName = doc?.language.displayName ?? ""
+        if doc?.url != boundURL {
+            boundURL = doc?.url
+            session?.rekey(doc?.url.map(ClaudeSession.key(for:)))
+            if transcript.items.isEmpty && session?.sessionID != nil {
+                transcript.add(.note("Continuing your previous chat."))
+            }
+        }
         notice = blockReason()
+        needsSave = session != nil && doc != nil && (doc?.url == nil || doc?.isEdited == true)
     }
 
     private func blockReason() -> String? {
@@ -84,40 +106,54 @@ final class ChatModel: ObservableObject {
     }
 }
 
+private final class ChatPaneHost: ObservableObject {
+    @Published var active: ChatModel?
+}
+
+private struct ChatHostView: View {
+    @ObservedObject var host: ChatPaneHost
+
+    var body: some View {
+        if let model = host.active {
+            ChatView(model: model)
+        } else {
+            ChatStyle.background
+        }
+    }
+}
+
 final class ChatPane: NSView {
     static let toggleTitle = "Show Chat"
     static let toggleKeyEquivalent = "c"
 
-    var document: () -> ChatDocument? {
-        get { model.document }
-        set { model.document = newValue }
-    }
+    private let host = ChatPaneHost()
 
-    private let model: ChatModel
-
-    init(session: ClaudeSession?, mcpConfig: String?) {
-        model = ChatModel(session: session, mcpConfig: mcpConfig)
+    init() {
         super.init(frame: .zero)
-        let host = NSHostingView(rootView: ChatView(model: model))
-        host.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(host)
+        let hostingView = NSHostingView(rootView: ChatHostView(host: host))
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hostingView)
         NSLayoutConstraint.activate([
-            host.topAnchor.constraint(equalTo: topAnchor),
-            host.leadingAnchor.constraint(equalTo: leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: trailingAnchor),
-            host.bottomAnchor.constraint(equalTo: bottomAnchor),
+            hostingView.topAnchor.constraint(equalTo: topAnchor),
+            hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        model.refresh()
     }
 
     required init?(coder: NSCoder) { fatalError("ChatPane is built in code") }
 
+    func show(_ model: ChatModel?) {
+        host.active = model
+        model?.refresh()
+    }
+
     func focusInput() {
-        model.focusRequest += 1
+        host.active?.focusRequest += 1
     }
 
     func refresh() {
-        model.refresh()
+        host.active?.refresh()
     }
 
     static func systemPrompt(for url: URL, language: DocumentLanguage) -> String {
@@ -154,12 +190,20 @@ struct ChatView: View {
             Divider()
             transcript
             if let notice = model.notice {
-                Text(notice)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(Color(nsColor: ReloadNotice.background))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
+                HStack(spacing: 8) {
+                    Text(notice)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color(nsColor: ReloadNotice.background))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if model.needsSave {
+                        Button("Save") { model.onSave?() }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                            .foregroundColor(ChatStyle.accent)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
             }
             input
         }
@@ -168,8 +212,17 @@ struct ChatView: View {
     }
 
     private var header: some View {
-        HStack {
-            Text("Claude").font(.system(size: 12, weight: .semibold)).foregroundColor(.secondary)
+        HStack(spacing: 6) {
+            Text(model.documentName.isEmpty ? "Claude" : model.documentName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(ChatStyle.foreground)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if !model.languageName.isEmpty {
+                Text(model.languageName)
+                    .font(.system(size: 11))
+                    .foregroundColor(ChatStyle.muted)
+            }
             Spacer()
             Button("New Chat") { model.newChat() }
                 .buttonStyle(.borderless)

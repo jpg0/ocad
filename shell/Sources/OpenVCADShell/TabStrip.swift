@@ -3,7 +3,7 @@ import OpenVCADKit
 
 enum TabColors {
     static let background = NSColor(hex: 0x313335)
-    static let selected = Darcula.background
+    static let selected = NSColor.windowBackgroundColor
     static let separator = NSColor(hex: 0x1E1F22)
     static let accent = Badge.openvcad
     static let title = Darcula.foreground
@@ -72,7 +72,8 @@ final class TabStrip: NSView {
             available: Double(bounds.width) - 2 * Self.inset)
         var x = Self.inset
         for (tab, width) in zip(tabs, widths) {
-            tab.item.frame = NSRect(x: x, y: 0, width: width, height: bounds.height - 1)
+            let height = tab.document === selected ? bounds.height : bounds.height - 1
+            tab.item.frame = NSRect(x: x, y: 0, width: width, height: height)
             x += width
         }
     }

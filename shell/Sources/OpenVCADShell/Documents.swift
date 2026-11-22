@@ -13,14 +13,19 @@ final class Document {
     let textView: EditorTextView
     let scrollView: NSScrollView
     let tabItem: NSTabViewItem
+    let chat: ChatModel
 
     var onTitleChange: ((Document) -> Void)?
 
     private var suggestedName: String?
 
-    init(language: DocumentLanguage, source: String, url: URL?, suggestedName: String? = nil) {
+    init(
+        language: DocumentLanguage, source: String, url: URL?, chat: ChatModel,
+        suggestedName: String? = nil
+    ) {
         self.language = language
         self.url = url
+        self.chat = chat
         self.suggestedName = suggestedName
 
         let scroll = NSScrollView()
