@@ -31,8 +31,13 @@ struct Eval {
 
 pub struct Occt;
 
+static INIT_PARALLEL: std::sync::Once = std::sync::Once::new();
+
 impl Kernel for Occt {
     fn realize(&self, tree: &Tree, tessellation: Tessellation) -> Result<Evaluation> {
+        INIT_PARALLEL.call_once(|| {
+            ffi::bop_algo::BOPAlgo_Options_SetParallelMode(true);
+        });
         let mut state = Eval::default();
         let shape = eval(tree, tree.root, &mut state)?;
         let mesh = mesh_shape(&shape, tessellation.deg)?;
@@ -567,7 +572,7 @@ fn mesh_shape(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> Result<Mesh> {
         shape,
         deflection(shape, deg),
         angular_deflection(deg),
-        false,
+        true,
     );
     if !mesher.IsDone() {
         bail!("OCCT failed to tessellate the shape");
