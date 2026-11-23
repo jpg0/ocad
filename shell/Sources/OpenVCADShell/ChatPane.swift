@@ -20,7 +20,9 @@ final class ChatModel: ObservableObject {
     @Published var needsSave = false
 
     var document: () -> ChatDocument? = { nil }
+    var prepareURL: (() -> URL?)?
     var onSave: (() -> Void)?
+    var onTurnFinished: (() -> Void)?
 
     private let session: ClaudeSession?
     private let mcpConfig: String?
@@ -51,7 +53,7 @@ final class ChatModel: ObservableObject {
             }
         }
         notice = blockReason()
-        needsSave = session != nil && doc != nil && (doc?.url == nil || doc?.isEdited == true)
+        needsSave = session != nil && doc != nil && doc?.url != nil && doc?.isEdited == true
     }
 
     private func blockReason() -> String? {
@@ -59,8 +61,7 @@ final class ChatModel: ObservableObject {
             return "Claude Code isn't installed. Install it from claude.com/code, run `claude` once to sign in, then reopen OpenVCAD."
         }
         guard let document = document() else { return "Open a model to chat about it." }
-        guard document.url != nil else { return "Save this model (⌘S) so Claude can read it." }
-        if document.isEdited { return "Save (⌘S) so Claude sees your changes." }
+        if document.url != nil && document.isEdited { return "Save (⌘S) so Claude sees your changes." }
         return nil
     }
 
@@ -72,7 +73,8 @@ final class ChatModel: ObservableObject {
         }
         refresh()
         let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard notice == nil, !prompt.isEmpty, let document = document(), let url = document.url
+        guard notice == nil, !prompt.isEmpty, let document = document(),
+            let url = prepareURL?() ?? document.url
         else { return }
         transcript.add(.user(prompt))
         do {
@@ -95,6 +97,7 @@ final class ChatModel: ObservableObject {
         transcript.apply(event)
         if case .finished = event {
             running = false
+            onTurnFinished?()
             refresh()
         }
     }

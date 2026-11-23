@@ -151,6 +151,10 @@ final class AutoReloadCoordinator: NSObject {
         notice.activate(document)
     }
 
+    func pollNow() {
+        poll()
+    }
+
     @objc private func applicationDidBecomeActive() {
         start()
         poll()
@@ -176,7 +180,7 @@ final class AutoReloadCoordinator: NSObject {
     private func watch(_ document: Document) {
         let key = ObjectIdentifier(document)
         notice.set(nil, for: document)
-        guard let url = document.url else {
+        guard let url = document.watchURL else {
             watchers[key] = nil
             return
         }
@@ -186,7 +190,8 @@ final class AutoReloadCoordinator: NSObject {
     private func poll() {
         for document in documents() {
             guard let watcher = watchers[ObjectIdentifier(document)] else { continue }
-            switch AutoReload.decide(isEdited: document.isEdited, report: watcher.poll()) {
+            let isEdited = document.url == nil ? false : document.isEdited
+            switch AutoReload.decide(isEdited: isEdited, report: watcher.poll()) {
             case .nothing:
                 continue
             case .reload(let source):
@@ -204,7 +209,7 @@ final class AutoReloadCoordinator: NSObject {
         if let storage = document.textView.textStorage {
             SyntaxHighlighting.apply(to: storage, language: document.language)
         }
-        document.isEdited = false
+        document.isEdited = document.url == nil ? !source.isEmpty : false
         document.refreshLabel()
         window.isDocumentEdited = documents().contains { $0.isEdited }
         render(document)

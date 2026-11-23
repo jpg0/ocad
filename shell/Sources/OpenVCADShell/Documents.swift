@@ -4,6 +4,7 @@ import OpenVCADKit
 final class Document {
     let language: DocumentLanguage
     var url: URL?
+    private(set) var scratchURL: URL?
     var isEdited = false
     var mesh: Mesh?
     var held: HeldRender?
@@ -60,6 +61,8 @@ final class Document {
 
     var name: String { url?.lastPathComponent ?? suggestedName ?? language.defaultName }
 
+    var watchURL: URL? { url ?? scratchURL }
+
     var title: String { (isEdited ? "• " : "") + name }
 
     var source: String { textView.string }
@@ -71,8 +74,25 @@ final class Document {
 
     func setURL(_ url: URL?) {
         self.url = url
+        if url != nil { cleanupScratch() }
         suggestedName = nil
         refreshLabel()
+    }
+
+    func ensureScratchURL() throws -> URL {
+        if let scratchURL { return scratchURL }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openvcad-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent(name)
+        scratchURL = file
+        return file
+    }
+
+    func cleanupScratch() {
+        guard let scratchURL else { return }
+        try? FileManager.default.removeItem(at: scratchURL.deletingLastPathComponent())
+        self.scratchURL = nil
     }
 
     func handle(event: HeldRenderEvent) {

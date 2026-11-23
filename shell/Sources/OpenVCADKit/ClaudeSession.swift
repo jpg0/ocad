@@ -183,6 +183,7 @@ public final class ClaudeSession {
     private let binary: URL
     private let defaults: UserDefaults
     private var key: String?
+    private var inMemorySessionID: String?
     private let lock = NSLock()
     private var process: Process?
 
@@ -195,8 +196,9 @@ public final class ClaudeSession {
     public var sessionID: String? {
         lock.lock()
         let currentKey = key
+        let memID = inMemorySessionID
         lock.unlock()
-        return currentKey.flatMap { defaults.string(forKey: $0) }
+        return currentKey.flatMap { defaults.string(forKey: $0) } ?? memID
     }
 
     public var isRunning: Bool {
@@ -208,6 +210,7 @@ public final class ClaudeSession {
     public func rekey(_ key: String?) {
         lock.lock()
         self.key = key
+        if key != nil { self.inMemorySessionID = nil }
         lock.unlock()
     }
 
@@ -215,6 +218,7 @@ public final class ClaudeSession {
         stop()
         lock.lock()
         let currentKey = key
+        inMemorySessionID = nil
         lock.unlock()
         if let currentKey { defaults.removeObject(forKey: currentKey) }
     }
@@ -237,12 +241,13 @@ public final class ClaudeSession {
             return
         }
         let currentKey = key
+        let resumeID = currentKey.flatMap { self.defaults.string(forKey: $0) } ?? inMemorySessionID
         self.process = process
         lock.unlock()
 
         process.executableURL = binary
         process.arguments = ClaudeTurn.arguments(
-            resume: currentKey.flatMap { self.defaults.string(forKey: $0) },
+            resume: resumeID,
             systemPrompt: systemPrompt, mcpConfig: mcpConfig)
         process.currentDirectoryURL = directory
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
@@ -271,24 +276,37 @@ public final class ClaudeSession {
         let defaults = self.defaults
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let reader = FDReader(stdoutPipe.fileHandleForReading)
-            var finished = false
+            var finishedEvent: ChatEvent?
             while let line = reader.readLine() {
                 for event in ChatStream.events(fromLine: line) {
-                    if case .session(let id) = event, let currentKey { defaults.set(id, forKey: currentKey) }
-                    if case .finished = event { finished = true }
-                    onEvent(event)
+                    if case .session(let id) = event {
+                        if let currentKey {
+                            defaults.set(id, forKey: currentKey)
+                        } else {
+                            self?.lock.lock()
+                            self?.inMemorySessionID = id
+                            self?.lock.unlock()
+                        }
+                    }
+                    if case .finished = event {
+                        finishedEvent = event
+                    } else {
+                        onEvent(event)
+                    }
                 }
             }
             process.waitUntilExit()
             stderrDone.wait()
-            if !finished {
+            self?.lock.lock()
+            self?.process = nil
+            self?.lock.unlock()
+            if let finishedEvent {
+                onEvent(finishedEvent)
+            } else {
                 let reason = String(decoding: stderrData, as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 onEvent(.finished(error: reason.isEmpty ? "stopped" : reason))
             }
-            self?.lock.lock()
-            self?.process = nil
-            self?.lock.unlock()
         }
     }
 }

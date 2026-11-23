@@ -154,4 +154,58 @@ final class ClaudeSessionTests: XCTestCase {
         untitled.rekey(ClaudeSession.key(for: urlB))
         XCTAssertEqual(untitled.sessionID, "sess-b")
     }
+
+    func testUntitledSessionTracksSessionIDInMemoryUntilResetOrRekey() throws {
+        let suite = "openvcad.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let argsFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fake-claude-args-\(UUID().uuidString).txt")
+        let script = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fake-claude-mem-\(UUID().uuidString).sh")
+        try """
+        #!/bin/sh
+        printf '%s\\n' "$@" >> "\(argsFile.path)"
+        echo '{"type":"system","subtype":"init","session_id":"mem-sess-1"}'
+        echo '{"type":"result","subtype":"success","is_error":false,"session_id":"mem-sess-1"}'
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        defer {
+            try? FileManager.default.removeItem(at: script)
+            try? FileManager.default.removeItem(at: argsFile)
+        }
+
+        let session = ClaudeSession(binary: script, defaults: defaults, key: nil)
+        XCTAssertNil(session.sessionID)
+
+        let first = expectation(description: "first")
+        try session.send("hi", in: FileManager.default.temporaryDirectory, systemPrompt: "p", mcpConfig: nil) {
+            if case .finished = $0 { first.fulfill() }
+        }
+        wait(for: [first], timeout: 10)
+        XCTAssertEqual(session.sessionID, "mem-sess-1")
+
+        let second = expectation(description: "second")
+        try session.send("again", in: FileManager.default.temporaryDirectory, systemPrompt: "p", mcpConfig: nil) {
+            if case .finished = $0 { second.fulfill() }
+        }
+        wait(for: [second], timeout: 10)
+        let args = try String(contentsOf: argsFile, encoding: .utf8)
+        XCTAssertTrue(args.contains("mem-sess-1"))
+
+        session.reset()
+        XCTAssertNil(session.sessionID)
+
+        let third = expectation(description: "third")
+        try session.send("fresh", in: FileManager.default.temporaryDirectory, systemPrompt: "p", mcpConfig: nil) {
+            if case .finished = $0 { third.fulfill() }
+        }
+        wait(for: [third], timeout: 10)
+        XCTAssertEqual(session.sessionID, "mem-sess-1")
+
+        let savedURL = URL(fileURLWithPath: "/tmp/saved.ocad")
+        session.rekey(ClaudeSession.key(for: savedURL))
+        XCTAssertNil(session.sessionID)
+    }
 }

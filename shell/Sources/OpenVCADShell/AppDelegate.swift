@@ -93,14 +93,6 @@ cube ~size:(v 20. 20. 20.) ()
 -- cylinder ~radius:5. ~height:40. ()
 """
 
-let defaultScad = """
-// An OpenSCAD script. Edit it and the preview follows.
-difference() {
-    cube(20, center = true);
-    cylinder(h = 40, r = 5, center = true);
-}
-"""
-
 private enum SaveDecision { case save, discard, cancel }
 
 private enum IndicatorPresentationState {
@@ -262,7 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             guard let self else { return }
             self.openPending()
             if self.documents.isEmpty && !self.resumeMostRecent() {
-                self.newModel()
+                self.openSampleModel()
             }
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -832,8 +824,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     private func scheduleRender() {
         guard let pipeline, let doc = activeDocument else { return }
-        let stamp = doc.generation.next()
         let source = doc.source
+        if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            _ = doc.generation.next()
+            doc.mesh = nil
+            doc.held = nil
+            clearMesh()
+            status.stringValue = ""
+            status.textColor = .secondaryLabelColor
+            return
+        }
+        let stamp = doc.generation.next()
         let language = doc.language
         let token = beginIndicator()
         renderQueue.async { [weak self] in
@@ -889,6 +890,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         requestSceneDisplay()
     }
 
+    private func clearMesh() {
+        content.geometry = nil
+        lastMesh = nil
+        exportButton?.isEnabled = false
+        orcaSlicerButton?.isEnabled = false
+        rebuildAxes(for: nil)
+        requestSceneDisplay()
+    }
+
     private func present(
         error: Error, for doc: Document, action: String? = nil, stamp: Int? = nil,
         diagnostics: [DiagnosticItem] = []
@@ -918,9 +928,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         chat.document = { [weak doc] in
             doc.map { ChatDocument(name: $0.name, url: $0.url, isEdited: $0.isEdited, language: $0.language) }
         }
+        chat.prepareURL = { [weak self, weak doc] in
+            guard let self, let doc else { return nil }
+            if let url = doc.url { return url }
+            do {
+                let scratch = try doc.ensureScratchURL()
+                try ModelFile.write(doc.source, to: scratch)
+                self.autoReload.documentSaved(doc)
+                return scratch
+            } catch {
+                self.report(error, while: "prepare scratch file")
+                return nil
+            }
+        }
         chat.onSave = { [weak self, weak doc] in
             guard let self, let doc else { return }
             _ = self.save(doc)
+        }
+        chat.onTurnFinished = { [weak self] in
+            self?.autoReload.pollNow()
         }
         doc.textView.delegate = self
         doc.onTitleChange = { [weak self] document in
@@ -959,11 +985,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         updateBadge(for: doc)
         viewCommands.restoreActiveView()
         if let held = doc.held {
-            if let mesh = doc.mesh { show(mesh) }
+            if let mesh = doc.mesh { show(mesh) } else { clearMesh() }
             status.stringValue = held.status.text
             status.textColor = held.status.textColor
         } else {
-            if let mesh = doc.mesh { show(mesh) }
+            if let mesh = doc.mesh { show(mesh) } else { clearMesh() }
             scheduleRenderAfterDebounce(doc)
         }
         shellConsole.refresh(textView: doc.textView, documentName: doc.name)
@@ -1063,12 +1089,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
 
-    @objc private func newModel() {
+    private func openSampleModel() {
         addDocument(.openvcad, source: defaultModel, url: nil, edited: false)
     }
 
+    @objc private func newModel() {
+        addDocument(.openvcad, source: "", url: nil, edited: false)
+    }
+
     @objc private func newScadScript() {
-        addDocument(.openscad, source: defaultScad, url: nil, edited: false)
+        addDocument(.openscad, source: "", url: nil, edited: false)
     }
 
     @objc private func openModel() {
@@ -1176,6 +1206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private func remove(document doc: Document) {
         doc.chat.stop()
         doc.handle(event: .tabClose)
+        doc.cleanupScratch()
         withoutTabActivation {
             tabView.removeTabViewItem(doc.tabItem)
         }
@@ -1374,12 +1405,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         requestSceneDisplay()
     }
 
-    private func rebuildAxes(for mesh: Mesh) {
+    private func rebuildAxes(for mesh: Mesh?) {
         axesNode.isHidden = !axesVisible
         for child in axesNode.childNodes { child.removeFromParentNode() }
         guard axesVisible else { return }
 
-        let half = mesh.bounds.map { b in
+        let half = mesh?.bounds.map { b in
             max(
                 max(abs(b.min.x), abs(b.max.x)),
                 max(max(abs(b.min.y), abs(b.max.y)), max(abs(b.min.z), abs(b.max.z))))
