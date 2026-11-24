@@ -1,6 +1,7 @@
 pub mod geomdiff;
 pub mod leaktest;
 pub mod meshcheck;
+pub mod orca;
 pub mod render;
 pub mod section;
 pub mod silhouette;
@@ -48,9 +49,18 @@ pub fn dispatch(
         "silhouette" => silhouette::run(renderer, args),
         "xsection" | "cross_section" | "x_section" => xsection::run(renderer, args),
         "view" => view::run(renderer, args),
+        "orca_status" => orca::status(args).map(ToolResult::json),
+        "orca_send_model" => orca::send_model(renderer, args).map(ToolResult::json),
+        "orca_plate" => orca::plate(args).map(ToolResult::json),
+        "orca_presets" => orca::presets(args).map(ToolResult::json),
+        "orca_config" => orca::config(args).map(ToolResult::json),
+        "orca_slice" => orca::slice(args).map(ToolResult::json),
+        "orca_preview" => orca::preview(args),
+        "orca_printer" => orca::printer(args).map(ToolResult::json),
+        "orca_save_project" => orca::save_project(args).map(ToolResult::json),
         other => {
             return Err(format!(
-            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection or view"
+            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, or orca_*"
         ))
         }
     };
@@ -375,8 +385,125 @@ pub fn list(deg: f64) -> Value {
                 true,
                 deg
             )
+        ),
+        tool(
+            "orca_status",
+            "Check the running OrcaSlicer MCP build status, active project, presets, and capabilities.",
+            plain_schema(json!({}), vec![])
+        ),
+        tool(
+            "orca_send_model",
+            "Export the OpenVCAD or OpenSCAD model to a binary STL and load it onto the plate in OrcaSlicer.",
+            schema(
+                json!({
+                    "out": { "type": "string", "description": "Optional path to write the exported STL (defaults to a temporary file)." },
+                    "clear_plate": { "type": "boolean", "description": "Delete existing objects on the plate before loading (default false)." },
+                    "arrange": { "type": "boolean", "description": "Run auto-arrange after loading the model (default false)." }
+                }),
+                vec![],
+                true,
+                deg
+            )
+        ),
+        tool(
+            "orca_plate",
+            "Inspect or manipulate plates and objects in OrcaSlicer: list objects/plates, arrange, orient, select plate, delete or transform objects, or check background job status.",
+            plain_schema(
+                json!({
+                    "action": {
+                        "type": "string",
+                        "enum": ["objects", "plates", "arrange", "orient", "select_plate", "delete_object", "transform_object", "job_status"],
+                        "description": "Plate or object operation to perform."
+                    },
+                    "index": { "type": "integer", "description": "Plate index for select_plate." },
+                    "object_id": { "type": "integer", "description": "Object id for delete_object or transform_object." },
+                    "translate": { "type": "array", "items": { "type": "number" }, "description": "[x, y, z] translation in mm for transform_object." },
+                    "rotate": { "type": "array", "items": { "type": "number" }, "description": "[rx, ry, rz] rotation in degrees for transform_object." },
+                    "scale": { "type": "array", "items": { "type": "number" }, "description": "[sx, sy, sz] scale factors for transform_object." }
+                }),
+                vec!["action"]
+            )
+        ),
+        tool(
+            "orca_presets",
+            "List available OrcaSlicer presets or filaments, or select a printer/print/filament preset.",
+            plain_schema(
+                json!({
+                    "action": { "type": "string", "enum": ["list", "filaments", "select"], "description": "Preset action." },
+                    "type": { "type": "string", "enum": ["printer", "print", "filament"], "description": "Preset type for select." },
+                    "name": { "type": "string", "description": "Preset name for select." },
+                    "slot": { "type": "integer", "description": "Optional 0-based filament slot for select." }
+                }),
+                vec!["action"]
+            )
+        ),
+        tool(
+            "orca_config",
+            "Read or update OrcaSlicer print/filament settings. Omit `changes` to read (`keys` optional); pass `changes` to update.",
+            plain_schema(
+                json!({
+                    "keys": { "type": "array", "items": { "type": "string" }, "description": "Config keys to read (omit for all)." },
+                    "changes": { "type": "object", "description": "Map of OrcaSlicer config keys to new values." },
+                    "slot": { "type": "integer", "description": "Optional 0-based filament slot." }
+                }),
+                vec![]
+            )
+        ),
+        tool(
+            "orca_slice",
+            "Slice the current plate in OrcaSlicer and wait for time, filament, and warnings (or start, poll status, or cancel).",
+            plain_schema(
+                json!({
+                    "action": { "type": "string", "enum": ["slice_and_wait", "start", "status", "cancel"], "description": "Slice action (default slice_and_wait)." },
+                    "timeout": { "type": "integer", "description": "Maximum seconds to wait for slice_and_wait (default 300)." }
+                }),
+                vec![]
+            )
+        ),
+        tool(
+            "orca_preview",
+            "Render a PNG preview image of the current OrcaSlicer plate (editor or sliced preview).",
+            plain_schema(
+                json!({
+                    "view": { "type": "string", "enum": ["editor", "preview"], "description": "Plate view mode (default preview)." },
+                    "angle": { "type": "string", "enum": ["iso", "top", "front", "back", "left", "right"], "description": "Camera angle (default iso)." },
+                    "width": { "type": "integer", "description": "Image width in pixels (default 800)." },
+                    "height": { "type": "integer", "description": "Image height in pixels (default 600)." }
+                }),
+                vec![]
+            )
+        ),
+        tool(
+            "orca_printer",
+            "Inspect OrcaSlicer printer devices (such as a Bambuddy virtual printer or Bambu printer), select a device, or check live printer/AMS status and slot mapping.",
+            plain_schema(
+                json!({
+                    "action": { "type": "string", "enum": ["devices", "select_device", "status", "slots", "slot_mapping"], "description": "Printer action." },
+                    "device_id": { "type": "string", "description": "Device id for select_device." }
+                }),
+                vec!["action"]
+            )
+        ),
+        tool(
+            "orca_save_project",
+            "Save the current OrcaSlicer project as a .3mf file.",
+            plain_schema(
+                json!({
+                    "path": { "type": "string", "description": "Destination .3mf path (omit to save to the current project path)." },
+                    "overwrite": { "type": "boolean", "description": "Overwrite an existing file at `path` (default false)." }
+                }),
+                vec![]
+            )
         )
     ])
+}
+
+fn plain_schema(properties: Value, required: Vec<&str>) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required
+    })
 }
 
 fn tool(name: &str, description: &str, input_schema: Value) -> Value {
@@ -446,11 +573,13 @@ mod tests {
         let value = list(7.5);
         let tools = value.as_array().expect("a tool list");
         assert!(!tools.is_empty());
+        let mut with_deg = 0;
         for tool in tools {
-            let description = tool["inputSchema"]["properties"]["deg"]["description"]
-                .as_str()
-                .expect("a deg description");
-            assert!(description.contains("7.5"), "{description}");
+            if let Some(description) = tool["inputSchema"]["properties"]["deg"]["description"].as_str() {
+                assert!(description.contains("7.5"), "{description}");
+                with_deg += 1;
+            }
         }
+        assert!(with_deg >= 10);
     }
 }

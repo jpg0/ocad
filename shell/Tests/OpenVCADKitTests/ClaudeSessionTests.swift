@@ -50,6 +50,12 @@ final class ClaudeSessionTests: XCTestCase {
         XCTAssertEqual(ChatStream.events(fromLine: line), [.finished(error: "error_max_turns")])
     }
 
+    func testToolTitlePreservesUnderscoresInMcpToolName() {
+        XCTAssertEqual(ChatStream.toolTitle("mcp__openvcad__orca_send_model"), "orca_send_model")
+        XCTAssertEqual(ChatStream.toolTitle("mcp__openvcad__meshcheck"), "meshcheck")
+        XCTAssertEqual(ChatStream.toolTitle("Edit"), "Edit")
+    }
+
     func testArgumentsAllowOnlyFileToolsAndOpenVCADAndResume() {
         let args = ClaudeTurn.arguments(resume: "s-1", systemPrompt: "p", mcpConfig: "{}")
         XCTAssertEqual(args[args.firstIndex(of: "--permission-mode")! + 1], "dontAsk")

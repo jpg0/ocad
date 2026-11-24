@@ -78,7 +78,7 @@ public enum ChatStream {
     }
 
     public static func toolTitle(_ name: String) -> String {
-        name.hasPrefix("mcp__") ? String(name.split(separator: "_").last ?? Substring(name)) : name
+        name.hasPrefix("mcp__") ? (name.components(separatedBy: "__").last ?? name) : name
     }
 }
 

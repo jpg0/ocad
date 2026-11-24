@@ -166,7 +166,11 @@ final class ChatPane: NSView {
             \(url.path), \(kind). Make the changes they ask for by editing that file directly; \
             the app reloads it and re-renders the preview as soon as you save. Check your work \
             with the openvcad tools (meshcheck first, then section, view or verify as fits) \
-            before saying a change is done. Keep replies short: the chat pane is narrow.
+            before saying a change is done. When the user wants to slice or prepare a print, \
+            use the orca_* tools (orca_send_model, orca_plate, orca_presets, orca_config, \
+            orca_slice, orca_preview, orca_printer) to hand off to the running OrcaSlicer MCP \
+            build, leaving the final Print click to the user in OrcaSlicer. Keep replies short: \
+            the chat pane is narrow.
             """
     }
 }
