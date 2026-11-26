@@ -66,6 +66,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" \
     "$app/Contents/Resources/Engine/lib/stdlib" "$app/Contents/Resources/Kernel"
 cp "$bin/OpenVCAD" "$app/Contents/MacOS/OpenVCAD"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
+build_ts="$(date +%Y%m%d.%H%M%S)"
+build_num="$(date +%Y%m%d%H%M%S)"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $build_ts" "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_num" "$app/Contents/Info.plist"
 cp "$here/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 
 cp "$engine/bin/serve.exe" "$engine/bin/worker.exe" "$app/Contents/Resources/Engine/"
@@ -86,5 +90,11 @@ done
 sign "$app"
 require_occt "$app/Contents/Resources/Kernel/kernel-host"
 
+install_dir="${OPENVCAD_INSTALL_DIR:-/Applications}"
+installed="$install_dir/OpenVCAD.app"
+rm -rf "$installed"
+cp -R "$app" "$installed"
+
 echo "built $app"
-echo "run it with: open '$app'"
+echo "installed $installed"
+echo "run it with: open '$installed'"
