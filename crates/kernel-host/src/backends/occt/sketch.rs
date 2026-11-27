@@ -20,7 +20,7 @@ pub(crate) fn circle(radius: f64, segments: u32) -> Result<Shape> {
     if !radius.is_finite() || radius <= 0.0 {
         bail!("circle() needs a positive radius");
     }
-    if segments >= 3 {
+    if (3..=8).contains(&segments) {
         let points: Vec<[f64; 2]> = (0..segments)
             .map(|i| {
                 let t = std::f64::consts::TAU * (i as f64) / (segments as f64);

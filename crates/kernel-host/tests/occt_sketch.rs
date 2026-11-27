@@ -203,6 +203,64 @@ fn circle_extrudes_to_a_cylinder_volume() {
 }
 
 #[test]
+fn circle_with_at_most_eight_segments_is_a_polygon() {
+    let nodes = BTreeMap::from([
+        (
+            1,
+            Op::Circle {
+                radius: 5.0,
+                segments: 8,
+            },
+        ),
+        (
+            2,
+            Op::LinearExtrude {
+                child: 1,
+                height: 20.0,
+                center: false,
+                twist: 0.0,
+                scale: [1.0, 1.0],
+                slices: 0,
+            },
+        ),
+    ]);
+    let evaluation = realize(&Tree { nodes, root: 2 });
+    let mesh = &evaluation.mesh;
+    assert!(is_closed(mesh));
+    let expected = 2.0 * 2.0_f64.sqrt() * 25.0 * 20.0;
+    assert!((signed_volume(mesh) - expected).abs() < 1e-6);
+}
+
+#[test]
+fn circle_above_eight_segments_stays_analytic() {
+    let nodes = BTreeMap::from([
+        (
+            1,
+            Op::Circle {
+                radius: 5.0,
+                segments: 9,
+            },
+        ),
+        (
+            2,
+            Op::LinearExtrude {
+                child: 1,
+                height: 20.0,
+                center: false,
+                twist: 0.0,
+                scale: [1.0, 1.0],
+                slices: 0,
+            },
+        ),
+    ]);
+    let evaluation = realize(&Tree { nodes, root: 2 });
+    let mesh = &evaluation.mesh;
+    assert!(is_closed(mesh));
+    let expected = PI * 25.0 * 20.0;
+    assert!((signed_volume(mesh) - expected).abs() / expected < 0.01);
+}
+
+#[test]
 fn sketch_can_be_differenced_by_a_solid() {
     let nodes = BTreeMap::from([
         (
