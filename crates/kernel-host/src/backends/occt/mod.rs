@@ -2,7 +2,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use opencascade_sys as ffi;
 use std::collections::HashMap;
 
-use crate::geometry::{Mesh, NodeId, Op, Tessellation, Tree};
+use crate::geometry::{Mesh, NodeId, Op, Profile2D, Tessellation, Tree};
 use crate::kernel::{Degradation, Evaluation, Fidelity, Kernel};
 
 mod affine;
@@ -191,13 +191,37 @@ fn eval(tree: &Tree, id: NodeId, state: &mut Eval) -> Result<Shape> {
             spine,
             closed,
             caps,
-        } => sweep::sweep(profile, spine, *closed, *caps)?,
+        } => {
+            let profile_shape = match profile {
+                Profile2D::Points(_) => None,
+                Profile2D::Node(child) => Some(eval(tree, *child, state)?),
+            };
+            sweep::sweep(profile, profile_shape.as_deref(), spine, *closed, *caps)?
+        }
         Op::Loft {
             profile,
             layers,
             join,
             caps,
-        } => loft::loft(profile, layers, *join, *caps)?,
+            smooth,
+            bottom,
+            top,
+        } => {
+            let profile_shape = match profile {
+                Profile2D::Points(_) => None,
+                Profile2D::Node(child) => Some(eval(tree, *child, state)?),
+            };
+            loft::loft(
+                profile,
+                profile_shape.as_deref(),
+                layers,
+                *join,
+                *caps,
+                *smooth,
+                *bottom,
+                *top,
+            )?
+        }
         Op::Polyhedron { points, faces } => polyhedron::polyhedron(points, faces)?,
     };
     state.memo.insert(id, clone_shape(&shape));
@@ -852,27 +876,39 @@ fn mesh_shape(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> Result<Mesh> {
 
         let mut location = ffi::top_loc::Location_new();
         let handle = ffi::b_rep::BRep_Tool_Triangulation(face, location.pin_mut());
-        let triangulation = ffi::poly::Handle_Poly_Triangulation_Get(&handle).map_err(|_| {
-            anyhow!("OCCT left a face untriangulated (face {face_index} of the shape)")
-        })?;
-
-        let offset = vertices.len() as u32;
-        for i in 1..=triangulation.NbNodes() {
-            let mut point = ffi::poly::Poly_Triangulation_Node(triangulation, i);
-            point
-                .pin_mut()
-                .Transform(&ffi::top_loc::TopLoc_Location_Transformation(&location));
-            vertices.push([point.X(), point.Y(), point.Z()]);
-        }
-        for i in 1..=triangulation.NbTriangles() {
-            let triangle = triangulation.Triangle(i);
-            let a = offset + triangle.Value(1) as u32 - 1;
-            let b = offset + triangle.Value(2) as u32 - 1;
-            let c = offset + triangle.Value(3) as u32 - 1;
-            if forward {
-                triangles.push([a, b, c]);
-            } else {
-                triangles.push([c, b, a]);
+        if let Ok(triangulation) = ffi::poly::Handle_Poly_Triangulation_Get(&handle) {
+            append_triangulation(triangulation, &location, forward, &mut vertices, &mut triangles);
+        } else {
+            let fixed = fallback_triangulate_face(face, deg).ok_or_else(|| {
+                anyhow!("OCCT left a face untriangulated (face {face_index} of the shape)")
+            })?;
+            let mut sub_exp = ffi::top_exp::TopExp_Explorer_new(
+                &fixed,
+                ffi::top_abs::TopAbs_ShapeEnum::TopAbs_FACE,
+            );
+            let mut appended = false;
+            while sub_exp.More() {
+                let sub_face = ffi::topo_ds::TopoDS::Face(sub_exp.Current());
+                let sub_forward = matches!(
+                    ffi::topo_ds::cast_face_to_shape(sub_face).Orientation(),
+                    ffi::top_abs::TopAbs_Orientation::TopAbs_FORWARD
+                );
+                let mut sub_loc = ffi::top_loc::Location_new();
+                let sub_handle = ffi::b_rep::BRep_Tool_Triangulation(sub_face, sub_loc.pin_mut());
+                if let Ok(triangulation) = ffi::poly::Handle_Poly_Triangulation_Get(&sub_handle) {
+                    append_triangulation(
+                        triangulation,
+                        &sub_loc,
+                        sub_forward,
+                        &mut vertices,
+                        &mut triangles,
+                    );
+                    appended = true;
+                }
+                sub_exp.pin_mut().Next();
+            }
+            if !appended {
+                bail!("OCCT left a face untriangulated (face {face_index} of the shape)");
             }
         }
         explorer.pin_mut().Next();
@@ -883,6 +919,56 @@ fn mesh_shape(shape: &ffi::topo_ds::TopoDS_Shape, deg: f64) -> Result<Mesh> {
         vertices,
         triangles,
     }))
+}
+
+fn append_triangulation(
+    triangulation: &ffi::poly::Poly_Triangulation,
+    location: &ffi::top_loc::TopLoc_Location,
+    forward: bool,
+    vertices: &mut Vec<[f64; 3]>,
+    triangles: &mut Vec<[u32; 3]>,
+) {
+    let offset = vertices.len() as u32;
+    for i in 1..=triangulation.NbNodes() {
+        let mut point = ffi::poly::Poly_Triangulation_Node(triangulation, i);
+        point
+            .pin_mut()
+            .Transform(&ffi::top_loc::TopLoc_Location_Transformation(location));
+        vertices.push([point.X(), point.Y(), point.Z()]);
+    }
+    for i in 1..=triangulation.NbTriangles() {
+        let triangle = triangulation.Triangle(i);
+        let a = offset + triangle.Value(1) as u32 - 1;
+        let b = offset + triangle.Value(2) as u32 - 1;
+        let c = offset + triangle.Value(3) as u32 - 1;
+        if forward {
+            triangles.push([a, b, c]);
+        } else {
+            triangles.push([c, b, a]);
+        }
+    }
+}
+
+fn fallback_triangulate_face(face: &ffi::topo_ds::TopoDS_Face, deg: f64) -> Option<Shape> {
+    let raw = clone_shape(ffi::topo_ds::cast_face_to_shape(face));
+    ffi::shape_upgrade::BRepTools_clean(&raw);
+    let fixed = ffi::shape_upgrade::ShapeFix_Shape_fix(&raw);
+    ffi::shape_upgrade::BRepTools_clean(&fixed);
+    let linear = (deflection(&fixed, deg) * 0.1).clamp(1e-5, 1e-3);
+    let angular = angular_deflection(deg).min(0.05);
+    let mesher = ffi::b_rep_mesh::IncrementalMesh_new_params(
+        &fixed,
+        linear,
+        angular,
+        false,
+        1e-7,
+        true,
+        false,
+    );
+    if !mesher.IsDone() {
+        return None;
+    }
+    Some(clone_shape(mesher.Shape()))
 }
 
 const WELD_TOLERANCE: f64 = 1e-6;
@@ -1071,5 +1157,79 @@ mod coincident_face_tests {
              to refine onto the B-rep's own volume - an error that survives refinement is geometry, \
              not tessellation."
         );
+    }
+
+    #[test]
+    fn a_nearly_coincident_tilted_cylinder_and_hole_triangulates_all_faces() {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            1,
+            Op::Cube {
+                size: [30.0, 20.0, 20.0],
+            },
+        );
+        nodes.insert(
+            2,
+            Op::Translate {
+                child: 1,
+                offset: [-15.0, -10.0, -5.0],
+            },
+        );
+        nodes.insert(
+            3,
+            Op::Circle {
+                radius: 5.0,
+                segments: 0,
+            },
+        );
+        nodes.insert(
+            4,
+            Op::LinearExtrude {
+                child: 3,
+                height: 10.0,
+                center: true,
+                twist: 0.0,
+                scale: [1.0, 1.0],
+                slices: 0,
+            },
+        );
+        nodes.insert(
+            5,
+            Op::Rotate {
+                child: 4,
+                angles: [90.0, 0.0, 0.0],
+            },
+        );
+        nodes.insert(6, Op::Difference { left: 2, right: 5 });
+        nodes.insert(
+            7,
+            Op::Cylinder {
+                radius: 7.0,
+                height: 15.0,
+                segments: 0,
+            },
+        );
+        nodes.insert(
+            8,
+            Op::Cylinder {
+                radius: 5.0,
+                height: 16.0,
+                segments: 0,
+            },
+        );
+        nodes.insert(9, Op::Difference { left: 7, right: 8 });
+        nodes.insert(
+            10,
+            Op::Rotate {
+                child: 9,
+                angles: [95.0, 0.0, 0.0],
+            },
+        );
+        nodes.insert(11, Op::Union { left: 6, right: 10 });
+        let tree = Tree { nodes, root: 11 };
+        let eval_result = Occt
+            .realize(&tree, Tessellation::default())
+            .expect("tilted cylinder union should tessellate cleanly");
+        assert!(!eval_result.mesh.triangles.is_empty());
     }
 }

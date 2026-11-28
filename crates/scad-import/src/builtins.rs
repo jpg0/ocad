@@ -287,7 +287,7 @@ pub(crate) fn call_function(
         "is_string" => Value::Bool(matches!(args.pos(0), Some(Value::Str(_)))),
         "is_list" => Value::Bool(matches!(
             args.pos(0),
-            Some(Value::List(_)) | Some(Value::Vnf(_))
+            Some(Value::List(_)) | Some(Value::Vnf(_)) | Some(Value::Path(_))
         )),
         "is_function" => Value::Bool(matches!(args.pos(0), Some(Value::Function(_)))),
         "version" => Value::list(vec![Value::Num(2019.0), Value::Num(5.0), Value::Num(0.0)]),

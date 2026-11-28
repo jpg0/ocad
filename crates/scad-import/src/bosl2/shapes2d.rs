@@ -1,5 +1,7 @@
 use std::f64::consts::PI;
 
+use kernel_host::geometry::SpineCurve;
+
 use crate::ast::{Pos, Stmt};
 use crate::diag::Diag;
 use crate::eval::{EArgs, Evaluator};
@@ -167,7 +169,31 @@ does not resolve",
     let anchor = anchor2(pick(args, "anchor", 4), pos, "circle()")?;
     let spin = spin(args, pos, "circle()", 5)?;
     let shifted = translate_path(&points, [-anchor[0] * radius, -anchor[1] * radius]);
-    Ok(path_value(rotate_path(&shifted, spin)))
+    let rotated = rotate_path(&shifted, spin);
+    let mut shape = Shape::Circle {
+        radius,
+        segments: sides as u32,
+    };
+    let mut center = [-anchor[0] * radius, -anchor[1] * radius, 0.0];
+    if anchor != [0.0, 0.0] {
+        shape = shape.translate(center);
+    }
+    if spin != 0.0 {
+        shape = shape.rotate([0.0, 0.0, spin]);
+        let rad = spin.to_radians();
+        let (s, c) = (rad.sin(), rad.cos());
+        center = [
+            center[0] * c - center[1] * s,
+            center[0] * s + center[1] * c,
+            0.0,
+        ];
+    }
+    let curve = SpineCurve::Circle {
+        center,
+        normal: [0.0, 0.0, 1.0],
+        radius,
+    };
+    Ok(Value::path(path_value(rotated), Some(shape), Some(curve)))
 }
 
 fn ellipse_path(args: &EArgs, pos: Pos, env: &Env) -> Result<Value, Diag> {
@@ -662,7 +688,27 @@ importer does not resolve)",
     let cp = cp2(pick(args, "cp", 4), pos, "arc()")?;
     let wedge = flag(args, "wedge", 10);
     let points = arc_angle_points(n, radius, start, sweep, cp, &segs_of(args, env), wedge);
-    Ok(path_value(points))
+    if wedge {
+        return Ok(path_value(points));
+    }
+    let curve = if (sweep.abs() - 360.0).abs() < EPSILON {
+        SpineCurve::Circle {
+            center: [cp[0], cp[1], 0.0],
+            normal: [0.0, 0.0, 1.0],
+            radius,
+        }
+    } else {
+        let pt_at = |deg: f64| {
+            let rad = deg.to_radians();
+            [cp[0] + radius * rad.cos(), cp[1] + radius * rad.sin(), 0.0]
+        };
+        SpineCurve::Arc {
+            start: pt_at(start),
+            mid: pt_at(start + sweep * 0.5),
+            end: pt_at(start + sweep),
+        }
+    };
+    Ok(Value::path(path_value(points), None, Some(curve)))
 }
 
 pub(super) fn arc_angle_points(

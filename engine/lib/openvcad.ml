@@ -144,11 +144,26 @@ type join = Round | Sharp | Chamfer
 
 type caps = No_caps | Flat_caps | Rounded_caps of float
 
+type spine =
+  | Spine_points of vec list
+  | Spine_polyline of vec list
+  | Spine_bspline of vec list
+  | Spine_arc of { start : vec; mid : vec; end_ : vec }
+  | Spine_circle of { center : vec; normal : vec; radius : float }
+
+type loft_rim =
+  | Loft_fillet of float
+  | Loft_chamfer of { width : float; height : float }
+
 type edges = bool array
 
 type treatment = { kind : string; size : float; set : edges }
 
-type node =
+type profile =
+  | Profile_points of (float * float) list
+  | Profile_shape of shape
+
+and node =
   | Prim of prim
   | Text2D of { text : string; font : string; size : float }
   | Union of shape * shape
@@ -175,16 +190,19 @@ type node =
   | Edge_blend of { child : shape; treatments : treatment list; trimcorners : bool }
   | Polyhedron of vec list * int list list
   | Sweep of {
-      profile : (float * float) list;
-      spine : vec list;
+      profile : profile;
+      spine : spine;
       closed : bool;
       caps : caps;
     }
   | Loft of {
-      profile : (float * float) list;
+      profile : profile;
       layers : (float * float) list;
       join : join;
       caps : bool;
+      smooth : bool;
+      bottom : loft_rim option;
+      top : loft_rim option;
     }
 
 and shape = { node : node; bounds : box }
@@ -497,25 +515,58 @@ let polyhedron ?anchor ?orient ~points ~faces () =
   place ?anchor ?orient (mk (Polyhedron (points, faces)) (box_of_points points))
 
 let sweep ?anchor ?orient ?(closed = false) ?(caps = Flat_caps) ~profile ~spine () =
-  if List.length profile < 3 then invalid_arg "Openvcad.sweep: profile needs at least 3 points";
-  if List.length spine < 2 then invalid_arg "Openvcad.sweep: spine needs at least 2 points";
-  let reach = List.fold_left (fun m (x, y) -> max m (sqrt ((x *. x) +. (y *. y)))) 0. profile in
+  (match profile with
+  | Profile_points pts ->
+      if List.length pts < 3 then invalid_arg "Openvcad.sweep: profile needs at least 3 points"
+  | Profile_shape _ -> ());
+  (match spine with
+  | Spine_points pts | Spine_polyline pts | Spine_bspline pts ->
+      if List.length pts < 2 then invalid_arg "Openvcad.sweep: spine needs at least 2 points"
+  | Spine_circle { radius; _ } ->
+      if radius <= 0. then invalid_arg "Openvcad.sweep: circle radius must be positive"
+  | Spine_arc _ -> ());
+  let reach =
+    match profile with
+    | Profile_points pts ->
+        List.fold_left (fun m (x, y) -> max m (sqrt ((x *. x) +. (y *. y)))) 0. pts
+    | Profile_shape s ->
+        let xs = [ s.bounds.lo.x; s.bounds.hi.x ] and ys = [ s.bounds.lo.y; s.bounds.hi.y ] in
+        List.fold_left
+          (fun m x ->
+            List.fold_left (fun m y -> max m (sqrt ((x *. x) +. (y *. y)))) m ys)
+          0. xs
+  in
   let reach = match caps with Rounded_caps r -> max reach r | _ -> reach in
-  let sb = box_of_points spine in
+  let sb =
+    match spine with
+    | Spine_points pts | Spine_polyline pts | Spine_bspline pts -> box_of_points pts
+    | Spine_arc { start; mid; end_ } -> box_of_points [ start; mid; end_ ]
+    | Spine_circle { center; radius; _ } ->
+        let rv = v radius radius radius in
+        box (vsub center rv) (vadd center rv)
+  in
   let g = v reach reach reach in
   place ?anchor ?orient
     (mk (Sweep { profile; spine; closed; caps }) (box (vsub sb.lo g) (vadd sb.hi g)))
 
-let loft ?anchor ?orient ?(join = Sharp) ?(caps = true) ~profile ~layers () =
-  if List.length profile < 3 then invalid_arg "Openvcad.loft: profile needs at least 3 points";
+let loft ?anchor ?orient ?(join = Sharp) ?(caps = true) ?(smooth = false) ?bottom ?top ~profile
+    ~layers () =
+  (match profile with
+  | Profile_points pts ->
+      if List.length pts < 3 then invalid_arg "Openvcad.loft: profile needs at least 3 points"
+  | Profile_shape _ -> ());
   if List.length layers < 2 then invalid_arg "Openvcad.loft: needs at least 2 layers";
-  let lx, ly, hx, hy = pt_box profile in
+  let lx, ly, hx, hy =
+    match profile with
+    | Profile_points pts -> pt_box pts
+    | Profile_shape s -> (s.bounds.lo.x, s.bounds.lo.y, s.bounds.hi.x, s.bounds.hi.y)
+  in
   let g = List.fold_left (fun m (d, _) -> max m d) 0. layers in
   let zs = List.map snd layers in
   let z0 = List.fold_left min infinity zs and z1 = List.fold_left max neg_infinity zs in
   place ?anchor ?orient
     (mk
-       (Loft { profile; layers; join; caps })
+       (Loft { profile; layers; join; caps; smooth; bottom; top })
        (box (v (lx -. g) (ly -. g) z0) (v (hx +. g) (hy +. g) z1)))
 
 
@@ -750,16 +801,50 @@ let to_request ?(deg = 15.) (shape : shape) : string =
                   (fun f -> "[" ^ String.concat "," (List.map string_of_int f) ^ "]")
                   faces))
       | Sweep { profile; spine; closed; caps } ->
+          let vec3 p = Printf.sprintf "[%s,%s,%s]" (num p.x) (num p.y) (num p.z) in
+          let prof_json =
+            match profile with
+            | Profile_points pts -> pts2 pts
+            | Profile_shape s -> string_of_int (go s)
+          in
+          let spine_json =
+            match spine with
+            | Spine_points pts -> pts3 pts
+            | Spine_polyline pts ->
+                Printf.sprintf {|{"kind":"polyline","points":%s}|} (pts3 pts)
+            | Spine_bspline pts ->
+                Printf.sprintf {|{"kind":"b_spline","points":%s}|} (pts3 pts)
+            | Spine_arc { start; mid; end_ } ->
+                Printf.sprintf {|{"kind":"arc","start":%s,"mid":%s,"end":%s}|}
+                  (vec3 start) (vec3 mid) (vec3 end_)
+            | Spine_circle { center; normal; radius } ->
+                Printf.sprintf {|{"kind":"circle","center":%s,"normal":%s,"radius":%s}|}
+                  (vec3 center) (vec3 normal) (num radius)
+          in
           Printf.sprintf {|{"type":"Sweep","profile":%s,"spine":%s,"closed":%b,"caps":%s}|}
-            (pts2 profile) (pts3 spine) closed (caps_json caps)
-      | Loft { profile; layers; join; caps } ->
-          Printf.sprintf {|{"type":"Loft","profile":%s,"layers":[%s],"join":"%s","caps":%b}|}
-            (pts2 profile)
+            prof_json spine_json closed (caps_json caps)
+      | Loft { profile; layers; join; caps; smooth; bottom; top } ->
+          let prof_json =
+            match profile with
+            | Profile_points pts -> pts2 pts
+            | Profile_shape s -> string_of_int (go s)
+          in
+          let rim_json key = function
+            | None -> ""
+            | Some (Loft_fillet r) ->
+                Printf.sprintf {|,"%s":{"kind":"fillet","radius":%s}|} key (num r)
+            | Some (Loft_chamfer { width; height }) ->
+                Printf.sprintf {|,"%s":{"kind":"chamfer","width":%s,"height":%s}|}
+                  key (num width) (num height)
+          in
+          Printf.sprintf
+            {|{"type":"Loft","profile":%s,"layers":[%s],"join":"%s","caps":%b,"smooth":%b%s%s}|}
+            prof_json
             (String.concat ","
                (List.map
                   (fun (d, z) -> Printf.sprintf {|{"delta":%s,"z":%s}|} (num d) (num z))
                   layers))
-            (join_name join) caps
+            (join_name join) caps smooth (rim_json "bottom" bottom) (rim_json "top" top)
     in
     intern json
   in

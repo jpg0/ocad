@@ -37,8 +37,64 @@ pub(crate) fn offset_2d(
         );
     }
     let region = region(shape)?;
+    if let Some(circle_face) = offset_single_circle(&region, delta)? {
+        return Ok(circle_face);
+    }
     let outline = offset_outline(&region, delta, join)?;
     assemble(wires(&outline))
+}
+
+fn offset_single_circle(shape: &ffi::topo_ds::TopoDS_Shape, delta: f64) -> Result<Option<Shape>> {
+    let found_wires = wires(shape);
+    if found_wires.len() != 1 {
+        return Ok(None);
+    }
+    let wire = &found_wires[0];
+    let mut explorer = ffi::top_exp::TopExp_Explorer_new(
+        ffi::topo_ds::cast_wire_to_shape(wire),
+        ffi::top_abs::TopAbs_ShapeEnum::TopAbs_EDGE,
+    );
+    if !explorer.More() {
+        return Ok(None);
+    }
+    let edge = ffi::topo_ds::TopoDS_Edge_to_owned(ffi::topo_ds::TopoDS::Edge(explorer.Current()));
+    explorer.pin_mut().Next();
+    if explorer.More() {
+        return Ok(None);
+    }
+    let curve = ffi::b_rep_adaptor::BRepAdaptor_Curve_new(&edge);
+    if curve.GetType() != ffi::geom_abs::GeomAbs_CurveType::GeomAbs_Circle
+        || curve.LastParameter() - curve.FirstParameter() < std::f64::consts::TAU - 1e-9
+    {
+        return Ok(None);
+    }
+    let Some((center, radius, normal)) = circle_geometry(&curve, edge_is_forward(&edge)) else {
+        return Ok(None);
+    };
+    let new_radius = radius + delta;
+    if !new_radius.is_finite() || new_radius <= 1e-9 {
+        bail!("OCCT could not offset the 2D shape by {delta}");
+    }
+    let axis = ffi::gp::gp_Ax2_new(
+        &ffi::gp::new_point(center[0], center[1], center[2]),
+        &ffi::gp::gp_Dir_new(normal[0], normal[1], normal[2]),
+    );
+    let circle = ffi::gp::gp_Circ_new(&axis, new_radius);
+    let mut made_edge = ffi::b_rep_builder_api::BRepBuilderAPI_MakeEdge_circle(&circle);
+    if !made_edge.IsDone() {
+        bail!("OCCT could not build an offset circle edge");
+    }
+    let mut made_wire = ffi::b_rep_builder_api::BRepBuilderAPI_MakeWire_new();
+    made_wire.pin_mut().add_edge(made_edge.pin_mut().Edge());
+    if !made_wire.IsDone() {
+        bail!("OCCT could not build an offset circle wire");
+    }
+    let mut made_face =
+        ffi::b_rep_builder_api::BRepBuilderAPI_MakeFace_wire(made_wire.pin_mut().Wire(), true);
+    if !made_face.IsDone() {
+        bail!("OCCT could not build an offset circle face");
+    }
+    Ok(Some(clone_shape(made_face.pin_mut().Shape())))
 }
 
 fn with_fresh_vertices(
@@ -73,10 +129,10 @@ fn line_edge(
     Some(ffi::topo_ds::TopoDS_Edge_to_owned(made.pin_mut().Edge()))
 }
 
-fn circle_edge(
+fn circle_geometry(
     curve: &ffi::b_rep_adaptor::BRepAdaptor_Curve,
     forward: bool,
-) -> Option<cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>> {
+) -> Option<([f64; 3], f64, [f64; 3])> {
     let first = curve.FirstParameter();
     let span = curve.LastParameter() - first;
     let at = |fraction: f64| {
@@ -118,7 +174,18 @@ fn circle_edge(
     if radius <= 0.0 || length <= 0.0 || !radius.is_finite() || !length.is_finite() {
         return None;
     }
-    let normal = [normal[0] / length, normal[1] / length, normal[2] / length];
+    Some((
+        center,
+        radius,
+        [normal[0] / length, normal[1] / length, normal[2] / length],
+    ))
+}
+
+fn circle_edge(
+    curve: &ffi::b_rep_adaptor::BRepAdaptor_Curve,
+    forward: bool,
+) -> Option<cxx::UniquePtr<ffi::topo_ds::TopoDS_Edge>> {
+    let (center, radius, normal) = circle_geometry(curve, forward)?;
     let axis = ffi::gp::gp_Ax2_new(
         &ffi::gp::new_point(center[0], center[1], center[2]),
         &ffi::gp::gp_Dir_new(normal[0], normal[1], normal[2]),

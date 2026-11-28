@@ -131,13 +131,38 @@ let test_solids () =
   in
   if not raised then (Printf.printf "FAIL polyhedron index\n"; exit 1);
   let profile = [ (-1., -1.); (1., -1.); (1., 1.); (-1., 1.) ] in
-  let sw = sweep ~profile ~spine:[ v 0. 0. 0.; v 0. 0. 10. ] () in
+  let sw =
+    sweep ~profile:(Profile_points profile) ~spine:(Spine_points [ v 0. 0. 0.; v 0. 0. 10. ]) ()
+  in
   let r = sqrt 2. in
   check_lo_hi "sweep" sw ~lo:[| -.r; -.r; -.r |] ~hi:[| r; r; 10. +. r |];
-  must_contain "sweep json" (to_request (sweep ~caps:(Rounded_caps 0.5) ~profile ~spine:[ center; top ] ()))
+  must_contain "sweep json"
+    (to_request
+       (sweep ~caps:(Rounded_caps 0.5) ~profile:(Profile_points profile)
+          ~spine:(Spine_points [ center; top ]) ()))
     {|"caps":{"Rounded":0.5}|};
-  let lf = loft ~profile ~layers:[ (0., 0.); (1., 5.) ] () in
-  check_lo_hi "loft" lf ~lo:[| -2.; -2.; 0. |] ~hi:[| 2.; 2.; 5. |]
+  let sw_shape =
+    sweep
+      ~profile:(Profile_shape (circle ~radius:2. ()))
+      ~spine:(Spine_arc { start = v 10. 0. 0.; mid = v 0. 10. 0.; end_ = v (-10.) 0. 0. })
+      ()
+  in
+  let sw_shape_json = to_request sw_shape in
+  must_contain "sweep shape profile" sw_shape_json {|"type":"Circle","radius":2|};
+  must_contain "sweep arc spine" sw_shape_json {|"kind":"arc"|};
+  let lf = loft ~profile:(Profile_points profile) ~layers:[ (0., 0.); (1., 5.) ] () in
+  check_lo_hi "loft" lf ~lo:[| -2.; -2.; 0. |] ~hi:[| 2.; 2.; 5. |];
+  let lf_shape =
+    loft ~smooth:true ~bottom:(Loft_fillet 0.5)
+      ~top:(Loft_chamfer { width = 0.5; height = 1. })
+      ~profile:(Profile_shape (circle ~radius:3. ()))
+      ~layers:[ (0., 0.); (0., 5.) ] ()
+  in
+  let lf_shape_json = to_request lf_shape in
+  must_contain "loft shape profile" lf_shape_json {|"type":"Circle","radius":3|};
+  must_contain "loft smooth" lf_shape_json {|"smooth":true|};
+  must_contain "loft bottom fillet" lf_shape_json {|"bottom":{"kind":"fillet","radius":0.5}|};
+  must_contain "loft top chamfer" lf_shape_json {|"top":{"kind":"chamfer","width":0.5,"height":1}|}
 
 let test_edge_blend () =
   let b = cube ~size:(v 10. 10. 10.) () in

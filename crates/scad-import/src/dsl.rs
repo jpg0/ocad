@@ -1,8 +1,9 @@
 use kernel_host::geometry::{
-    EdgeKind, EdgeSet, OffsetJoin, SweepCap, TextAlignment, VerticalAlignment,
+    EdgeKind, EdgeSet, LoftRim, OffsetJoin, SpineCurve, SweepCap, SweepSpine, TextAlignment,
+    VerticalAlignment,
 };
 
-use crate::shape::Shape;
+use crate::shape::{Profile, Shape};
 
 pub fn to_dsl(shape: &Shape) -> String {
     let mut out = String::new();
@@ -323,15 +324,63 @@ fn emit(s: &Shape, out: &mut String) {
             caps,
         } => {
             out.push_str("(sweep ~profile:");
-            list2(profile, out);
-            out.push_str(" ~spine:[");
-            for (i, point) in spine.iter().enumerate() {
-                if i > 0 {
-                    out.push_str("; ");
+            emit_profile(profile, out);
+            out.push_str(" ~spine:");
+            match spine {
+                SweepSpine::Points(points) => {
+                    out.push_str("(Spine_points [");
+                    for (i, point) in points.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str("; ");
+                        }
+                        tuple3(point, out);
+                    }
+                    out.push_str("])");
                 }
-                tuple3(point, out);
+                SweepSpine::Curve(SpineCurve::Polyline { points }) => {
+                    out.push_str("(Spine_polyline [");
+                    for (i, point) in points.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str("; ");
+                        }
+                        tuple3(point, out);
+                    }
+                    out.push_str("])");
+                }
+                SweepSpine::Curve(SpineCurve::BSpline { points }) => {
+                    out.push_str("(Spine_bspline [");
+                    for (i, point) in points.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str("; ");
+                        }
+                        tuple3(point, out);
+                    }
+                    out.push_str("])");
+                }
+                SweepSpine::Curve(SpineCurve::Arc { start, mid, end }) => {
+                    out.push_str("(Spine_arc { start = ");
+                    tuple3(start, out);
+                    out.push_str("; mid = ");
+                    tuple3(mid, out);
+                    out.push_str("; end_ = ");
+                    tuple3(end, out);
+                    out.push_str(" })");
+                }
+                SweepSpine::Curve(SpineCurve::Circle {
+                    center,
+                    normal,
+                    radius,
+                }) => {
+                    out.push_str("(Spine_circle { center = ");
+                    tuple3(center, out);
+                    out.push_str("; normal = ");
+                    tuple3(normal, out);
+                    out.push_str("; radius = ");
+                    num(*radius, out);
+                    out.push_str(" })");
+                }
             }
-            out.push_str(&format!("] ~closed:{closed} ~caps:"));
+            out.push_str(&format!(" ~closed:{closed} ~caps:"));
             match caps {
                 SweepCap::None => out.push_str("No_caps"),
                 SweepCap::Flat => out.push_str("Flat_caps"),
@@ -348,9 +397,26 @@ fn emit(s: &Shape, out: &mut String) {
             layers,
             join,
             caps,
+            smooth,
+            bottom,
+            top,
         } => {
-            out.push_str("(loft ~profile:");
-            list2(profile, out);
+            out.push_str("(loft ");
+            if *smooth {
+                out.push_str("~smooth:true ");
+            }
+            if let Some(rim) = bottom {
+                out.push_str("~bottom:");
+                emit_rim(*rim, out);
+                out.push(' ');
+            }
+            if let Some(rim) = top {
+                out.push_str("~top:");
+                emit_rim(*rim, out);
+                out.push(' ');
+            }
+            out.push_str("~profile:");
+            emit_profile(profile, out);
             out.push_str(" ~layers:[");
             for (i, layer) in layers.iter().enumerate() {
                 if i > 0 {
@@ -366,6 +432,38 @@ fn emit(s: &Shape, out: &mut String) {
                     OffsetJoin::Chamfer => "Chamfer",
                 }
             ));
+        }
+    }
+}
+
+fn emit_profile(profile: &Profile, out: &mut String) {
+    match profile {
+        Profile::Points(points) => {
+            out.push_str("(Profile_points ");
+            list2(points, out);
+            out.push(')');
+        }
+        Profile::Shape(shape) => {
+            out.push_str("(Profile_shape ");
+            emit(shape, out);
+            out.push(')');
+        }
+    }
+}
+
+fn emit_rim(rim: LoftRim, out: &mut String) {
+    match rim {
+        LoftRim::Fillet { radius } => {
+            out.push_str("(Loft_fillet ");
+            num(radius, out);
+            out.push(')');
+        }
+        LoftRim::Chamfer { width, height } => {
+            out.push_str("(Loft_chamfer { width = ");
+            num(width, out);
+            out.push_str("; height = ");
+            num(height, out);
+            out.push_str(" })");
         }
     }
 }

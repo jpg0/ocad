@@ -345,7 +345,13 @@ fn loft(src: &str) -> (Vec<[f64; 2]>, Vec<LoftLayer>, OffsetJoin, bool) {
                 layers,
                 join,
                 caps,
-            }) => return (profile.clone(), layers.clone(), *join, *caps),
+                ..
+            }) => match profile {
+                kernel_host::geometry::Profile2D::Points(pts) => {
+                    return (pts.clone(), layers.clone(), *join, *caps)
+                }
+                other => panic!("expected Profile2D::Points, got {other:?}"),
+            },
             Some(Op::Translate { child, .. }) | Some(Op::Rotate { child, .. }) => id = *child,
             other => panic!("expected a Loft, got {other:?}"),
         }
@@ -740,6 +746,38 @@ fn offset_sweep_unions_its_children_into_the_sweep() {
     )) {
         Op::Union { .. } => {}
         other => panic!("expected a Union, got {other:?}"),
+    }
+}
+
+#[test]
+fn offset_sweep_preserves_circle_and_offset_profile_shapes() {
+    let t = tree::to_tree(&shape("offset_sweep(circle(r=5), height=4, bottom=os_circle(r=1));"));
+    match t.nodes.get(&t.root) {
+        Some(Op::Loft {
+            profile: kernel_host::geometry::Profile2D::Node(id),
+            ..
+        }) => {
+            assert!(matches!(
+                t.nodes.get(id),
+                Some(Op::Circle { radius, .. }) if *radius == 5.0
+            ));
+        }
+        other => panic!("expected Loft with Profile2D::Node(Circle), got {other:?}"),
+    }
+    let t2 = tree::to_tree(&shape(
+        "offset_sweep(offset(circle(r=5), r=1), height=4, bottom=os_circle(r=0.5));",
+    ));
+    match t2.nodes.get(&t2.root) {
+        Some(Op::Loft {
+            profile: kernel_host::geometry::Profile2D::Node(id),
+            ..
+        }) => {
+            assert!(matches!(
+                t2.nodes.get(id),
+                Some(Op::Offset { delta, .. }) if *delta == 1.0
+            ));
+        }
+        other => panic!("expected Loft with Profile2D::Node(Offset), got {other:?}"),
     }
 }
 

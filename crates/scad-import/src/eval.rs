@@ -655,6 +655,7 @@ impl Evaluator {
         match base {
             Value::List(items) => items.get(i as usize).cloned().unwrap_or(Value::Undef),
             Value::Vnf(v) => self.index_one(&v.list, index),
+            Value::Path(p) => self.index_one(&p.list, index),
             Value::Str(s) => s
                 .chars()
                 .nth(i as usize)
@@ -1194,7 +1195,8 @@ fn value_eq(a: &Value, b: &Value) -> bool {
         (Value::List(x), Value::List(y)) => {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| value_eq(a, b))
         }
-        (Value::Range { .. } | Value::Vnf(_), _) | (_, Value::Range { .. } | Value::Vnf(_)) => {
+        (Value::Range { .. } | Value::Vnf(_) | Value::Path(_), _)
+        | (_, Value::Range { .. } | Value::Vnf(_) | Value::Path(_)) => {
             match (a.as_list(), b.as_list()) {
                 (Some(x), Some(y)) => {
                     x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| value_eq(a, b))

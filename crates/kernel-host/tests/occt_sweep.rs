@@ -1,7 +1,9 @@
 #![cfg(feature = "occt")]
 
 use kernel_host::backends::Backend;
-use kernel_host::geometry::{Mesh, Op, SweepCap, Tessellation, Tree};
+use kernel_host::geometry::{
+    Mesh, Op, Profile2D, SpineCurve, SweepCap, SweepSpine, Tessellation, Tree,
+};
 use std::collections::BTreeMap;
 
 fn realize(tree: &Tree) -> kernel_host::kernel::Evaluation {
@@ -12,8 +14,8 @@ fn sweep_tree(profile: Vec<[f64; 2]>, spine: Vec<[f64; 3]>, closed: bool, caps: 
     let nodes = BTreeMap::from([(
         1,
         Op::Sweep {
-            profile,
-            spine,
+            profile: Profile2D::Points(profile),
+            spine: SweepSpine::Points(spine),
             closed,
             caps,
         },
@@ -403,4 +405,175 @@ fn a_rounded_cap_of_zero_height_is_refused_by_name() {
     let message = failure(&tree);
     assert!(message.contains("cap"), "{message}");
     assert!(message.contains("height"), "{message}");
+}
+
+#[test]
+fn a_node_circle_profile_swept_along_an_arc_spine_is_closed_and_matches_torus_volume() {
+    let nodes = BTreeMap::from([
+        (
+            1,
+            Op::Circle {
+                radius: 2.0,
+                segments: 0,
+            },
+        ),
+        (
+            2,
+            Op::Sweep {
+                profile: Profile2D::Node(1),
+                spine: SweepSpine::Curve(SpineCurve::Arc {
+                    start: [10.0, 0.0, 0.0],
+                    mid: [0.0, 10.0, 0.0],
+                    end: [-10.0, 0.0, 0.0],
+                }),
+                closed: false,
+                caps: SweepCap::Flat,
+            },
+        ),
+    ]);
+    let tree = Tree { nodes, root: 2 };
+    let mesh = &realize(&tree).mesh;
+    assert!(!mesh.triangles.is_empty());
+    assert!(is_closed(mesh));
+    let expected = std::f64::consts::PI * 2.0 * 2.0 * std::f64::consts::PI * 10.0;
+    let got = signed_volume(mesh);
+    assert!(
+        (got - expected).abs() / expected < 0.02,
+        "volume {got} vs expected {expected}"
+    );
+}
+
+#[test]
+fn a_node_circle_profile_swept_along_a_circle_spine_is_a_closed_torus() {
+    let nodes = BTreeMap::from([
+        (
+            1,
+            Op::Circle {
+                radius: 1.5,
+                segments: 0,
+            },
+        ),
+        (
+            2,
+            Op::Sweep {
+                profile: Profile2D::Node(1),
+                spine: SweepSpine::Curve(SpineCurve::Circle {
+                    center: [0.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    radius: 8.0,
+                }),
+                closed: true,
+                caps: SweepCap::None,
+            },
+        ),
+    ]);
+    let tree = Tree { nodes, root: 2 };
+    let mesh = &realize(&tree).mesh;
+    assert!(!mesh.triangles.is_empty());
+    assert!(is_closed(mesh));
+    let expected = 2.0 * std::f64::consts::PI * std::f64::consts::PI * 8.0 * 1.5 * 1.5;
+    let got = signed_volume(mesh);
+    assert!(
+        (got - expected).abs() / expected < 0.02,
+        "volume {got} vs expected {expected}"
+    );
+}
+
+#[test]
+fn a_node_square_profile_with_rounded_caps_uses_fillet_caps() {
+    let nodes = BTreeMap::from([
+        (
+            1,
+            Op::Square {
+                size: [10.0, 10.0],
+                center: true,
+            },
+        ),
+        (
+            2,
+            Op::Sweep {
+                profile: Profile2D::Node(1),
+                spine: SweepSpine::Points(vec![[0.0, 0.0, 0.0], [0.0, 0.0, 20.0]]),
+                closed: false,
+                caps: SweepCap::Rounded(1.0),
+            },
+        ),
+    ]);
+    let tree = Tree { nodes, root: 2 };
+    let mesh = &realize(&tree).mesh;
+    assert!(is_closed(mesh));
+    let (lo, hi) = bounds(mesh);
+    assert!((lo[2] + 1.0).abs() < 1e-4, "min z {}", lo[2]);
+    assert!((hi[2] - 21.0).abs() < 1e-4, "max z {}", hi[2]);
+    let got = signed_volume(mesh);
+    assert!(got > 2150.0 && got < 2200.0, "volume {got}");
+}
+
+#[test]
+fn a_bspline_spine_sweep_is_closed_and_smooth() {
+    let nodes = BTreeMap::from([
+        (
+            1,
+            Op::Circle {
+                radius: 1.5,
+                segments: 0,
+            },
+        ),
+        (
+            2,
+            Op::Sweep {
+                profile: Profile2D::Node(1),
+                spine: SweepSpine::Curve(SpineCurve::BSpline {
+                    points: vec![
+                        [0.0, 0.0, 0.0],
+                        [5.0, 4.0, 3.0],
+                        [10.0, 0.0, 8.0],
+                        [15.0, -4.0, 12.0],
+                    ],
+                }),
+                closed: false,
+                caps: SweepCap::Flat,
+            },
+        ),
+    ]);
+    let tree = Tree { nodes, root: 2 };
+    let mesh = &realize(&tree).mesh;
+    assert!(!mesh.triangles.is_empty());
+    assert!(is_closed(mesh));
+    assert!(signed_volume(mesh) > 100.0);
+}
+
+#[test]
+fn a_node_circle_profile_swept_along_an_arc_with_rounded_caps_matches_openscad() {
+    let nodes = BTreeMap::from([
+        (
+            1,
+            Op::Circle {
+                radius: 2.75,
+                segments: 60,
+            },
+        ),
+        (
+            2,
+            Op::Sweep {
+                profile: Profile2D::Node(1),
+                spine: SweepSpine::Curve(SpineCurve::Arc {
+                    start: [13.5, 0.0, 0.0],
+                    mid: [0.0, 13.5, 0.0],
+                    end: [-13.5, 0.0, 0.0],
+                }),
+                closed: false,
+                caps: SweepCap::Rounded(1.0),
+            },
+        ),
+    ]);
+    let tree = Tree { nodes, root: 2 };
+    let mesh = &realize(&tree).mesh;
+    assert!(is_closed(mesh), "a rounded-cap arc sweep is not closed");
+    let openscad = 1044.3903;
+    let got = signed_volume(mesh);
+    assert!(
+        (got - openscad).abs() / openscad < 0.01,
+        "volume {got} vs OpenSCAD's {openscad}"
+    );
 }

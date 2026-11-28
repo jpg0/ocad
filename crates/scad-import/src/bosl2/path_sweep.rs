@@ -1,9 +1,9 @@
-use kernel_host::geometry::SweepCap;
+use kernel_host::geometry::{SweepCap, SweepSpine};
 
 use crate::ast::{Pos, Stmt};
 use crate::diag::Diag;
 use crate::eval::{EArgs, Evaluator};
-use crate::shape::{self, Shape};
+use crate::shape::{self, Profile, Shape};
 use crate::value::{Env, Value};
 
 const ARGS: &[&str] = &[
@@ -283,8 +283,14 @@ solid, which the Geometry tree cannot carry"
             format!("{ctx} needs `path`, the spine to sweep `shape` along"),
         )
     })?;
-    let profile = profile_path(shape_arg, &ctx, pos)?;
-    let spine = spine_path(path_arg, &ctx, pos)?;
+    let profile = match shape_arg.as_path().and_then(|p| p.shape.as_ref()) {
+        Some(shape) => Profile::Shape(Box::new(shape.clone())),
+        None => Profile::Points(profile_path(shape_arg, &ctx, pos)?),
+    };
+    let spine = match path_arg.as_path().and_then(|p| p.curve.as_ref()) {
+        Some(curve) => SweepSpine::Curve(curve.clone()),
+        None => SweepSpine::Points(spine_path(path_arg, &ctx, pos)?),
+    };
     let closed = pick(args, "closed", 4).map(Value::truthy).unwrap_or(false);
     let caps = caps_arg(pick(args, "caps", 14), closed, &ctx, pos)?;
 

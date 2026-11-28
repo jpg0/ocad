@@ -1,7 +1,7 @@
 #![cfg(feature = "occt")]
 
 use kernel_host::backends::Backend;
-use kernel_host::geometry::{LoftLayer, Mesh, OffsetJoin, Op, Tessellation, Tree};
+use kernel_host::geometry::{LoftLayer, LoftRim, Mesh, OffsetJoin, Op, Profile2D, Tessellation, Tree};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
@@ -50,13 +50,16 @@ fn loft(profile: Vec<[f64; 2]>, layers: Vec<(f64, f64)>, join: OffsetJoin, caps:
     let nodes = BTreeMap::from([(
         1,
         Op::Loft {
-            profile,
+            profile: profile.into(),
             layers: layers
                 .into_iter()
                 .map(|(delta, z)| LoftLayer { delta, z })
                 .collect(),
             join,
             caps,
+            smooth: false,
+            bottom: None,
+            top: None,
         },
     )]);
     Tree { nodes, root: 1 }
@@ -408,4 +411,250 @@ fn a_loft_whose_layers_offset_into_different_edge_counts_is_refused() {
         (got - openscad).abs() / openscad < 0.03,
         "volume {got} against OpenSCAD's offset_sweep of the same profile at {openscad}"
     );
+}
+
+fn loft_with_options(
+    profile: Profile2D,
+    extra_nodes: Vec<(u64, Op)>,
+    layers: Vec<(f64, f64)>,
+    join: OffsetJoin,
+    smooth: bool,
+    bottom: Option<LoftRim>,
+    top: Option<LoftRim>,
+) -> Tree {
+    let mut nodes: BTreeMap<u64, Op> = extra_nodes.into_iter().collect();
+    nodes.insert(
+        1,
+        Op::Loft {
+            profile,
+            layers: layers
+                .into_iter()
+                .map(|(delta, z)| LoftLayer { delta, z })
+                .collect(),
+            join,
+            caps: true,
+            smooth,
+            bottom,
+            top,
+        },
+    );
+    Tree { nodes, root: 1 }
+}
+
+#[test]
+fn a_circle_node_profile_lofts_as_analytic_cylinder() {
+    let tree = loft_with_options(
+        Profile2D::Node(2),
+        vec![(
+            2,
+            Op::Circle {
+                radius: 5.0,
+                segments: 64,
+            },
+        )],
+        vec![(0.0, 0.0), (0.0, 4.0)],
+        OffsetJoin::Round,
+        false,
+        None,
+        None,
+    );
+    let mesh = realize(&tree).mesh;
+    assert!(is_closed(&mesh), "a circle-node loft is not closed");
+    let expected = PI * 25.0 * 4.0;
+    let got = signed_volume(&mesh);
+    assert!(
+        (got - expected).abs() / expected < 1e-2,
+        "volume {got} against cylinder {expected}"
+    );
+    let (min, max) = bounds(&mesh);
+    assert!((min[0] + 5.0).abs() < 1e-3 && (max[0] - 5.0).abs() < 1e-3);
+    assert!((min[2]).abs() < 1e-6 && (max[2] - 4.0).abs() < 1e-6);
+}
+
+#[test]
+fn an_offset_node_profile_lofts_smoothly() {
+    let tree = loft_with_options(
+        Profile2D::Node(3),
+        vec![
+            (
+                2,
+                Op::Square {
+                    size: [10.0, 10.0],
+                    center: true,
+                },
+            ),
+            (
+                3,
+                Op::Offset {
+                    child: 2,
+                    delta: 1.0,
+                    segments: 16,
+                    join: OffsetJoin::Round,
+                },
+            ),
+        ],
+        vec![(0.0, 0.0), (1.0, 2.0), (0.0, 4.0)],
+        OffsetJoin::Round,
+        true,
+        None,
+        None,
+    );
+    let mesh = realize(&tree).mesh;
+    assert!(is_closed(&mesh), "a smooth offset-node loft is not closed");
+    let (min, max) = bounds(&mesh);
+    assert!(min[0] < -6.0 && max[0] > 6.0);
+    assert!((min[2]).abs() < 1e-6 && (max[2] - 4.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_smooth_circle_loft_skins_without_layer_seams() {
+    let tree = loft_with_options(
+        Profile2D::Node(2),
+        vec![(
+            2,
+            Op::Circle {
+                radius: 5.0,
+                segments: 64,
+            },
+        )],
+        vec![(-1.0, 0.0), (0.0, 2.0), (-1.0, 4.0)],
+        OffsetJoin::Round,
+        true,
+        None,
+        None,
+    );
+    let mesh = realize(&tree).mesh;
+    assert!(is_closed(&mesh), "a smooth circle loft is not closed");
+    let got = signed_volume(&mesh);
+    assert!(got > 200.0 && got < 350.0, "unexpected volume {got}");
+}
+
+#[test]
+fn a_fillet_rim_matches_openscad_analytically() {
+    let bottom_only = loft_with_options(
+        square_profile().into(),
+        vec![],
+        vec![(0.0, 0.0), (0.0, 4.0)],
+        OffsetJoin::Round,
+        false,
+        Some(LoftRim::Fillet { radius: 1.0 }),
+        None,
+    );
+    let mesh = realize(&bottom_only).mesh;
+    assert!(is_closed(&mesh), "a filleted bottom rim loft is not closed");
+    let openscad = 391.752170;
+    let got = signed_volume(&mesh);
+    assert!(
+        (got - openscad).abs() / openscad < 1e-3,
+        "volume {got} against OpenSCAD {openscad}"
+    );
+
+    let both_rims = loft_with_options(
+        square_profile().into(),
+        vec![],
+        vec![(0.0, 0.0), (0.0, 4.0)],
+        OffsetJoin::Round,
+        false,
+        Some(LoftRim::Fillet { radius: 1.0 }),
+        Some(LoftRim::Fillet { radius: 1.0 }),
+    );
+    let mesh_both = realize(&both_rims).mesh;
+    assert!(is_closed(&mesh_both), "a two-fillet-rim loft is not closed");
+    let openscad_both = 383.504354;
+    let got_both = signed_volume(&mesh_both);
+    assert!(
+        (got_both - openscad_both).abs() / openscad_both < 1e-3,
+        "volume {got_both} against OpenSCAD {openscad_both}"
+    );
+}
+
+#[test]
+fn a_chamfer_rim_respects_width_and_height() {
+    let tree = loft_with_options(
+        square_profile().into(),
+        vec![],
+        vec![(0.0, 0.0), (0.0, 4.0)],
+        OffsetJoin::Sharp,
+        false,
+        Some(LoftRim::Chamfer {
+            width: 1.0,
+            height: 2.0,
+        }),
+        None,
+    );
+    let mesh = realize(&tree).mesh;
+    assert!(is_closed(&mesh), "a chamfered rim loft is not closed");
+    let expected = 200.0 + (2.0 / 3.0) * (64.0 + 100.0 + 80.0);
+    let got = signed_volume(&mesh);
+    assert!(
+        (got - expected).abs() < 1e-6,
+        "volume {got} against exact chamfered box {expected}"
+    );
+}
+
+#[test]
+fn invalid_loft_rim_is_refused() {
+    let bad_fillet = loft_with_options(
+        square_profile().into(),
+        vec![],
+        vec![(0.0, 0.0), (0.0, 4.0)],
+        OffsetJoin::Round,
+        false,
+        Some(LoftRim::Fillet { radius: 0.0 }),
+        None,
+    );
+    assert!(refusal(&bad_fillet).contains("radius"));
+
+    let bad_chamfer = loft_with_options(
+        square_profile().into(),
+        vec![],
+        vec![(0.0, 0.0), (0.0, 4.0)],
+        OffsetJoin::Round,
+        false,
+        None,
+        Some(LoftRim::Chamfer {
+            width: -1.0,
+            height: 1.0,
+        }),
+    );
+    assert!(refusal(&bad_chamfer).contains("width and height"));
+}
+
+#[test]
+fn a_multi_layer_ruled_expansion_handles_edge_count_changes() {
+    let tree = loft(
+        square_profile(),
+        vec![(0.0, 0.0), (0.5, 1.0), (1.0, 2.0)],
+        OffsetJoin::Round,
+        true,
+    );
+    let mesh = realize(&tree).mesh;
+    assert!(
+        is_closed(&mesh),
+        "a multi-layer ruled expansion loft is not closed"
+    );
+    let (min, max) = bounds(&mesh);
+    assert!((min[0] + 1.0).abs() < 1e-6 && (max[0] - 11.0).abs() < 1e-6);
+    assert!((min[2]).abs() < 1e-6 && (max[2] - 2.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_circle_node_profile_lofts_with_ruled_offsets() {
+    let tree = loft_with_options(
+        Profile2D::Node(2),
+        vec![(
+            2,
+            Op::Circle {
+                radius: 5.0,
+                segments: 64,
+            },
+        )],
+        vec![(-1.0, 0.0), (0.0, 2.0), (-1.0, 4.0)],
+        OffsetJoin::Round,
+        false,
+        None,
+        None,
+    );
+    let mesh = realize(&tree).mesh;
+    assert!(is_closed(&mesh), "a ruled circle-node offset loft is not closed");
 }

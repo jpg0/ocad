@@ -3,7 +3,7 @@ use kernel_host::geometry::{LoftLayer, OffsetJoin};
 use crate::ast::{Pos, Stmt};
 use crate::diag::Diag;
 use crate::eval::{EArgs, Evaluator};
-use crate::shape::{self, Shape};
+use crate::shape::{self, Profile as ShapeProfile, Shape};
 use crate::value::{Env, Value};
 
 const SQRT2_MINUS_1: f64 = std::f64::consts::SQRT_2 - 1.0;
@@ -465,12 +465,19 @@ which together are taller than the height {height}; BOSL2 refuses this and so do
 
     let anchor = anchor_of(args, pos, ctx, &points)?;
     let spin = number_arg(args, pos, ctx, "spin", 24, 0.0)?;
+    let profile = match path.as_path().and_then(|p| p.shape.as_ref()) {
+        Some(shape) => ShapeProfile::Shape(Box::new(shape.clone())),
+        None => ShapeProfile::Points(points.clone()),
+    };
     let mut s = place(
         Shape::Loft {
-            profile: points.clone(),
+            profile,
             layers,
             join: OffsetJoin::Round,
             caps: true,
+            smooth: false,
+            bottom: None,
+            top: None,
         },
         &points,
         height,
@@ -1272,9 +1279,32 @@ give that segment a normal to shift along",
     } else {
         -1.0
     };
+    let child_shape = path.as_path().and_then(|p| p.shape.clone());
+    let join = if delta_mode {
+        OffsetJoin::Sharp
+    } else {
+        OffsetJoin::Round
+    };
+    let segments = circle_segments(args, env);
+    let wrap_offset = |list: Value| match &child_shape {
+        Some(shape) => {
+            let out_shape = if magnitude == 0.0 {
+                shape.clone()
+            } else {
+                Shape::Offset {
+                    child: Box::new(shape.clone()),
+                    delta: magnitude,
+                    segments,
+                    join,
+                }
+            };
+            Value::path(list, Some(out_shape), None)
+        }
+        None => list,
+    };
     let d = flip_dir * magnitude;
     if d == 0.0 {
-        return Ok(path_value(points));
+        return Ok(wrap_offset(path_value(points)));
     }
 
     let last = points.len() - 1;
@@ -1420,7 +1450,7 @@ valid segment; BOSL2 asserts here and suggests increasing `quality`",
             )?);
         }
     }
-    Ok(path_value(edges))
+    Ok(wrap_offset(path_value(edges)))
 }
 
 fn offset_points(v: &Value, pos: Pos) -> Result<Vec<[f64; 2]>, Diag> {

@@ -118,13 +118,28 @@ val multmatrix : ?anchor:vec -> ?orient:vec -> float list -> shape -> shape
 
 type caps = No_caps | Flat_caps | Rounded_caps of float
 
+type profile =
+  | Profile_points of (float * float) list
+  | Profile_shape of shape
+
+type spine =
+  | Spine_points of vec list
+  | Spine_polyline of vec list
+  | Spine_bspline of vec list
+  | Spine_arc of { start : vec; mid : vec; end_ : vec }
+  | Spine_circle of { center : vec; normal : vec; radius : float }
+
+type loft_rim =
+  | Loft_fillet of float
+  | Loft_chamfer of { width : float; height : float }
+
 val sweep :
   ?anchor:vec ->
   ?orient:vec ->
   ?closed:bool ->
   ?caps:caps ->
-  profile:(float * float) list ->
-  spine:vec list ->
+  profile:profile ->
+  spine:spine ->
   unit ->
   shape
 
@@ -133,7 +148,10 @@ val loft :
   ?orient:vec ->
   ?join:join ->
   ?caps:bool ->
-  profile:(float * float) list ->
+  ?smooth:bool ->
+  ?bottom:loft_rim ->
+  ?top:loft_rim ->
+  profile:profile ->
   layers:(float * float) list ->
   unit ->
   shape

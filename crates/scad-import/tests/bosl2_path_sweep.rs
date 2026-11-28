@@ -1,4 +1,4 @@
-use kernel_host::geometry::{Op, SweepCap};
+use kernel_host::geometry::{Op, Profile2D, SpineCurve, SweepCap, SweepSpine, Tree};
 use scad_import::{import, tree, Diag, Phase};
 
 fn shape(src: &str) -> scad_import::Shape {
@@ -7,24 +7,38 @@ fn shape(src: &str) -> scad_import::Shape {
         .shape
 }
 
-fn root_op(src: &str) -> Op {
+fn sweep_tree(src: &str) -> (Tree, Profile2D, SweepSpine, bool, SweepCap) {
     let t = tree::to_tree(&shape(src));
-    t.nodes
-        .get(&t.root)
-        .cloned()
-        .unwrap_or_else(|| panic!("{src:?} produced no root op"))
-}
-
-fn sweep(src: &str) -> (Vec<[f64; 2]>, Vec<[f64; 3]>, bool, SweepCap) {
-    match root_op(src) {
-        Op::Sweep {
+    match t.nodes.get(&t.root).cloned() {
+        Some(Op::Sweep {
             profile,
             spine,
             closed,
             caps,
-        } => (profile, spine, closed, caps),
+        }) => (t, profile, spine, closed, caps),
         other => panic!("expected a Sweep, got {other:?}"),
     }
+}
+
+fn sweep(src: &str) -> (Vec<[f64; 2]>, Vec<[f64; 3]>, bool, SweepCap) {
+    let (t, profile, spine, closed, caps) = sweep_tree(src);
+    let pts = match profile {
+        Profile2D::Points(pts) => pts,
+        Profile2D::Node(id) => match t.nodes.get(&id) {
+            Some(Op::Circle { radius, segments }) => (0..*segments as usize)
+                .map(|i| {
+                    let a = (360.0 - i as f64 * 360.0 / *segments as f64).to_radians();
+                    [radius * a.cos(), radius * a.sin()]
+                })
+                .collect(),
+            other => panic!("expected Points or Circle node, got {other:?}"),
+        },
+    };
+    let sp = match spine {
+        SweepSpine::Points(pts) => pts,
+        other => panic!("expected SweepSpine::Points, got {other:?}"),
+    };
+    (pts, sp, closed, caps)
 }
 
 fn diag(src: &str) -> Diag {
@@ -48,35 +62,73 @@ const CORPUS: &str = "$fn=60; path_sweep(circle(r=5.5/2), arc(r=13.5, angle=[0,1
 
 #[test]
 fn the_corpus_call_lowers_to_a_sweep_op() {
-    let (profile, spine, closed, caps) = sweep(CORPUS);
-    assert_eq!(profile.len(), 60, "the profile is circle(r=2.75) at $fn=60");
-    assert_eq!(
-        spine.len(),
-        30,
-        "the spine is arc(r=13.5, angle=[0,180]) at $fn=60"
-    );
+    let (t, profile, spine, closed, caps) = sweep_tree(CORPUS);
+    match profile {
+        Profile2D::Node(id) => assert_eq!(
+            t.nodes.get(&id),
+            Some(&Op::Circle {
+                radius: 2.75,
+                segments: 60
+            })
+        ),
+        other => panic!("expected Profile2D::Node(Circle), got {other:?}"),
+    }
+    match spine {
+        SweepSpine::Curve(SpineCurve::Arc { start, mid, end }) => {
+            assert!((start[0] - 13.5).abs() < 1e-12 && start[1].abs() < 1e-12);
+            assert!(mid[0].abs() < 1e-12 && (mid[1] - 13.5).abs() < 1e-12);
+            assert!((end[0] + 13.5).abs() < 1e-12 && end[1].abs() < 1e-12);
+        }
+        other => panic!("expected SweepSpine::Curve(Arc), got {other:?}"),
+    }
     assert!(!closed);
     assert_eq!(caps, SweepCap::Rounded(1.0));
 }
 
 #[test]
-fn the_corpus_profile_is_the_circle_path() {
-    let (profile, _, _, _) = sweep(CORPUS);
-    let step = std::f64::consts::TAU / 60.0;
-    assert!((profile[0][0] - 2.75).abs() < 1e-12 && profile[0][1].abs() < 1e-12);
-    assert!((profile[1][0] - 2.75 * step.cos()).abs() < 1e-12);
-    assert!((profile[1][1] + 2.75 * step.sin()).abs() < 1e-12);
+fn the_corpus_profile_is_the_circle_node() {
+    let (t, profile, _, _, _) = sweep_tree(CORPUS);
+    let Profile2D::Node(id) = profile else {
+        panic!("expected Profile2D::Node");
+    };
+    assert_eq!(
+        t.nodes.get(&id),
+        Some(&Op::Circle {
+            radius: 2.75,
+            segments: 60
+        })
+    );
 }
 
 #[test]
-fn the_corpus_spine_is_the_arc_path() {
-    let (_, spine, _, _) = sweep(CORPUS);
-    assert!((spine[0][0] - 13.5).abs() < 1e-12 && spine[0][1].abs() < 1e-12);
-    assert!((spine[29][0] + 13.5).abs() < 1e-12 && spine[29][1].abs() < 1e-12);
-    assert!(
-        spine[15][1] > 13.4,
-        "the arc passes over the top: {:?}",
-        spine[15]
+fn the_corpus_spine_is_the_arc_curve() {
+    let (_, _, spine, _, _) = sweep_tree(CORPUS);
+    let SweepSpine::Curve(SpineCurve::Arc { start, mid, end }) = spine else {
+        panic!("expected SweepSpine::Curve(Arc)");
+    };
+    assert!((start[0] - 13.5).abs() < 1e-12 && start[1].abs() < 1e-12);
+    assert!(mid[0].abs() < 1e-12 && (mid[1] - 13.5).abs() < 1e-12);
+    assert!((end[0] + 13.5).abs() < 1e-12 && end[1].abs() < 1e-12);
+}
+
+#[test]
+fn circle_spine_and_offset_profile_are_preserved() {
+    let (t, profile, spine, closed, caps) = sweep_tree(
+        "path_sweep(offset(circle(r=5), r=1), up(5, circle(r=20)), closed=true, caps=false);",
+    );
+    assert!(closed);
+    assert_eq!(caps, SweepCap::None);
+    let Profile2D::Node(id) = profile else {
+        panic!("expected Profile2D::Node");
+    };
+    assert!(matches!(t.nodes.get(&id), Some(Op::Offset { delta, .. }) if *delta == 1.0));
+    assert_eq!(
+        spine,
+        SweepSpine::Curve(SpineCurve::Circle {
+            center: [0.0, 0.0, 5.0],
+            normal: [0.0, 0.0, 1.0],
+            radius: 20.0,
+        })
     );
 }
 

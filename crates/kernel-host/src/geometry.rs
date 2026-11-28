@@ -137,8 +137,8 @@ pub enum Op {
         matrix: [f64; 12],
     },
     Sweep {
-        profile: Vec<[f64; 2]>,
-        spine: Vec<[f64; 3]>,
+        profile: Profile2D,
+        spine: SweepSpine,
         closed: bool,
         caps: SweepCap,
     },
@@ -147,12 +147,84 @@ pub enum Op {
         faces: Vec<Vec<u32>>,
     },
     Loft {
-        profile: Vec<[f64; 2]>,
+        profile: Profile2D,
         layers: Vec<LoftLayer>,
         #[serde(default)]
         join: OffsetJoin,
         caps: bool,
+        #[serde(default)]
+        smooth: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bottom: Option<LoftRim>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top: Option<LoftRim>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Profile2D {
+    Points(Vec<[f64; 2]>),
+    Node(NodeId),
+}
+
+impl From<Vec<[f64; 2]>> for Profile2D {
+    fn from(points: Vec<[f64; 2]>) -> Self {
+        Self::Points(points)
+    }
+}
+
+impl From<NodeId> for Profile2D {
+    fn from(node: NodeId) -> Self {
+        Self::Node(node)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SweepSpine {
+    Points(Vec<[f64; 3]>),
+    Curve(SpineCurve),
+}
+
+impl From<Vec<[f64; 3]>> for SweepSpine {
+    fn from(points: Vec<[f64; 3]>) -> Self {
+        Self::Points(points)
+    }
+}
+
+impl From<SpineCurve> for SweepSpine {
+    fn from(curve: SpineCurve) -> Self {
+        Self::Curve(curve)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SpineCurve {
+    Polyline {
+        points: Vec<[f64; 3]>,
+    },
+    BSpline {
+        points: Vec<[f64; 3]>,
+    },
+    Arc {
+        start: [f64; 3],
+        mid: [f64; 3],
+        end: [f64; 3],
+    },
+    Circle {
+        center: [f64; 3],
+        normal: [f64; 3],
+        radius: f64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LoftRim {
+    Fillet { radius: f64 },
+    Chamfer { width: f64, height: f64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

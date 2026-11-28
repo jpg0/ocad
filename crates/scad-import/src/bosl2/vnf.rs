@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use kernel_host::geometry::SpineCurve;
+
 use crate::ast::Pos;
 use crate::builtins::{cos_degrees, sin_degrees};
 use crate::diag::Diag;
@@ -456,6 +458,61 @@ pub(crate) fn transform(
         }
         vnf.shape = vnf.shape.and_then(shape_apply);
         return Ok(vnf.to_value());
+    }
+    if let Some(path) = target.as_path() {
+        if let Some(items) = path.list.as_list() {
+            let mut out = Vec::with_capacity(items.len());
+            for item in &items {
+                let point = item
+                    .as_vec3(false)
+                    .or_else(|_| item.as_vec2(false).map(|q| [q[0], q[1], 0.0]))
+                    .map_err(|_| {
+                        Diag::eval(
+                            pos,
+                            format!("{ctx}: `p` must be a VNF, a 3D point or a list of 3D points"),
+                        )
+                    })?;
+                out.push(to_value(apply(point)));
+            }
+            let curve = path.curve.as_ref().and_then(|c| {
+                let origin = apply([0.0, 0.0, 0.0]);
+                match c {
+                    SpineCurve::Polyline { points } => Some(SpineCurve::Polyline {
+                        points: points.iter().map(|p| apply(*p)).collect(),
+                    }),
+                    SpineCurve::BSpline { points } => Some(SpineCurve::BSpline {
+                        points: points.iter().map(|p| apply(*p)).collect(),
+                    }),
+                    SpineCurve::Arc { start, mid, end } => Some(SpineCurve::Arc {
+                        start: apply(*start),
+                        mid: apply(*mid),
+                        end: apply(*end),
+                    }),
+                    SpineCurve::Circle {
+                        center,
+                        normal,
+                        radius,
+                    } => {
+                        let c2 = apply(*center);
+                        let n_tip = apply(*normal);
+                        let nx = n_tip[0] - origin[0];
+                        let ny = n_tip[1] - origin[1];
+                        let nz = n_tip[2] - origin[2];
+                        let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                        if len < 1e-12 || !radius.is_finite() {
+                            None
+                        } else {
+                            Some(SpineCurve::Circle {
+                                center: c2,
+                                normal: [nx / len, ny / len, nz / len],
+                                radius: *radius,
+                            })
+                        }
+                    }
+                }
+            });
+            return Ok(Value::path(Value::list(out), None, curve));
+        }
     }
     if let Ok(point) = target.as_vec3(false) {
         return Ok(to_value(apply(point)));

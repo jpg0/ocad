@@ -1,6 +1,13 @@
 use kernel_host::geometry::{
-    EdgeTreatment, LoftLayer, OffsetJoin, SweepCap, TextAlignment, VerticalAlignment,
+    EdgeTreatment, LoftLayer, LoftRim, OffsetJoin, SweepCap, SweepSpine, TextAlignment,
+    VerticalAlignment,
 };
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Profile {
+    Points(Vec<[f64; 2]>),
+    Shape(Box<Shape>),
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -89,16 +96,19 @@ pub enum Shape {
         faces: Vec<Vec<u32>>,
     },
     Sweep {
-        profile: Vec<[f64; 2]>,
-        spine: Vec<[f64; 3]>,
+        profile: Profile,
+        spine: SweepSpine,
         closed: bool,
         caps: SweepCap,
     },
     Loft {
-        profile: Vec<[f64; 2]>,
+        profile: Profile,
         layers: Vec<LoftLayer>,
         join: OffsetJoin,
         caps: bool,
+        smooth: bool,
+        bottom: Option<LoftRim>,
+        top: Option<LoftRim>,
     },
 }
 

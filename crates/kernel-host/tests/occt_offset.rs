@@ -496,3 +496,35 @@ fn a_round_inward_offset_of_a_region_with_a_hole_is_still_worked_out() {
          it must keep working"
     );
 }
+
+#[test]
+fn an_analytic_circle_offsets_inward_without_crashing() {
+    let tree = Tree {
+        nodes: BTreeMap::from([
+            (
+                1,
+                Op::Circle {
+                    radius: 1.0,
+                    segments: 30,
+                },
+            ),
+            (
+                2,
+                Op::Offset {
+                    child: 1,
+                    delta: -0.5,
+                    segments: 10,
+                    join: OffsetJoin::Round,
+                },
+            ),
+        ]),
+        root: 2,
+    };
+    let mesh = realize(&tree).mesh;
+    let got = xy_area(&mesh);
+    let expected = std::f64::consts::PI * 0.25;
+    assert!(
+        (got - expected).abs() / expected < 1e-2,
+        "area {got} against circle of radius 0.5 ({expected})"
+    );
+}

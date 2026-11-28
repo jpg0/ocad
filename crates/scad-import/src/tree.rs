@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
-use kernel_host::geometry::{LoftLayer, Op, Request, Tessellation, Tree};
+use kernel_host::geometry::{
+    LoftLayer, LoftRim, Op, Profile2D, Request, SpineCurve, SweepSpine, Tessellation, Tree,
+};
 
-use crate::shape::Shape;
+use crate::shape::{Profile, Shape};
 
 fn clean(x: f64) -> f64 {
     if x == 0.0 {
@@ -250,31 +252,96 @@ fn go(b: &mut Builder, s: &Shape) -> u64 {
             spine,
             closed,
             caps,
-        } => Op::Sweep {
-            profile: profile.iter().map(|point| clean2(*point)).collect(),
-            spine: spine.iter().map(|point| clean3(*point)).collect(),
-            closed: *closed,
-            caps: *caps,
-        },
+        } => {
+            let profile = match profile {
+                Profile::Points(points) => {
+                    Profile2D::Points(points.iter().map(|point| clean2(*point)).collect())
+                }
+                Profile::Shape(shape) => Profile2D::Node(go(b, shape)),
+            };
+            let spine = match spine {
+                SweepSpine::Points(points) => {
+                    SweepSpine::Points(points.iter().map(|point| clean3(*point)).collect())
+                }
+                SweepSpine::Curve(curve) => SweepSpine::Curve(clean_curve(curve)),
+            };
+            Op::Sweep {
+                profile,
+                spine,
+                closed: *closed,
+                caps: *caps,
+            }
+        }
         Shape::Loft {
             profile,
             layers,
             join,
             caps,
-        } => Op::Loft {
-            profile: profile.iter().map(|point| clean2(*point)).collect(),
-            layers: layers
-                .iter()
-                .map(|layer| LoftLayer {
-                    delta: clean(layer.delta),
-                    z: clean(layer.z),
-                })
-                .collect(),
-            join: *join,
-            caps: *caps,
-        },
+            smooth,
+            bottom,
+            top,
+        } => {
+            let profile = match profile {
+                Profile::Points(points) => {
+                    Profile2D::Points(points.iter().map(|point| clean2(*point)).collect())
+                }
+                Profile::Shape(shape) => Profile2D::Node(go(b, shape)),
+            };
+            Op::Loft {
+                profile,
+                layers: layers
+                    .iter()
+                    .map(|layer| LoftLayer {
+                        delta: clean(layer.delta),
+                        z: clean(layer.z),
+                    })
+                    .collect(),
+                join: *join,
+                caps: *caps,
+                smooth: *smooth,
+                bottom: bottom.map(clean_rim),
+                top: top.map(clean_rim),
+            }
+        }
     };
     b.intern(op)
+}
+
+fn clean_curve(curve: &SpineCurve) -> SpineCurve {
+    match curve {
+        SpineCurve::Polyline { points } => SpineCurve::Polyline {
+            points: points.iter().map(|p| clean3(*p)).collect(),
+        },
+        SpineCurve::BSpline { points } => SpineCurve::BSpline {
+            points: points.iter().map(|p| clean3(*p)).collect(),
+        },
+        SpineCurve::Arc { start, mid, end } => SpineCurve::Arc {
+            start: clean3(*start),
+            mid: clean3(*mid),
+            end: clean3(*end),
+        },
+        SpineCurve::Circle {
+            center,
+            normal,
+            radius,
+        } => SpineCurve::Circle {
+            center: clean3(*center),
+            normal: clean3(*normal),
+            radius: clean(*radius),
+        },
+    }
+}
+
+fn clean_rim(rim: LoftRim) -> LoftRim {
+    match rim {
+        LoftRim::Fillet { radius } => LoftRim::Fillet {
+            radius: clean(radius),
+        },
+        LoftRim::Chamfer { width, height } => LoftRim::Chamfer {
+            width: clean(width),
+            height: clean(height),
+        },
+    }
 }
 
 pub fn to_request(shape: &Shape, deg: f64) -> Request {

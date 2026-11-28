@@ -2,6 +2,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use kernel_host::geometry::SpineCurve;
+
 use crate::ast::{Expr, Param};
 use crate::shape::Shape;
 
@@ -17,11 +19,18 @@ pub enum Value {
     Range { start: f64, step: f64, end: f64 },
     Function(Rc<Closure>),
     Vnf(Rc<VnfValue>),
+    Path(Rc<PathValue>),
 }
 
 pub struct VnfValue {
     pub list: Value,
     pub shape: Option<Shape>,
+}
+
+pub struct PathValue {
+    pub list: Value,
+    pub shape: Option<Shape>,
+    pub curve: Option<SpineCurve>,
 }
 
 pub struct Closure {
@@ -52,6 +61,17 @@ impl Value {
     pub fn as_vnf(&self) -> Option<&VnfValue> {
         match self {
             Value::Vnf(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn path(list: Value, shape: Option<Shape>, curve: Option<SpineCurve>) -> Value {
+        Value::Path(Rc::new(PathValue { list, shape, curve }))
+    }
+
+    pub fn as_path(&self) -> Option<&PathValue> {
+        match self {
+            Value::Path(p) => Some(p),
             _ => None,
         }
     }
@@ -97,6 +117,7 @@ impl Value {
             Value::Str(s) => Some(s.chars().count()),
             Value::Range { .. } => self.as_list().map(|l| l.len()),
             Value::Vnf(_) => Some(2),
+            Value::Path(p) => p.list.len(),
             _ => None,
         }
     }
@@ -110,6 +131,7 @@ impl Value {
             Value::List(items) => Some((**items).clone()),
             Value::Range { start, step, end } => Some(range_values(*start, *step, *end)),
             Value::Vnf(v) => v.list.as_list(),
+            Value::Path(p) => p.list.as_list(),
             Value::Num(_) | Value::Bool(_) | Value::Str(_) | Value::Undef | Value::Function(_) => {
                 None
             }
@@ -168,6 +190,7 @@ impl Value {
             Value::Range { .. } => "range",
             Value::Function(_) => "function",
             Value::Vnf(_) => "list",
+            Value::Path(_) => "list",
         }
     }
 
@@ -188,6 +211,7 @@ impl Value {
                 format!("[{}]", inner.join(", "))
             }
             Value::Vnf(v) => v.list.display(),
+            Value::Path(p) => p.list.display(),
         }
     }
 
