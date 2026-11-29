@@ -11,9 +11,13 @@ public enum ChatEvent: Equatable {
 public enum ChatStream {
     public static func events(fromLine line: String) -> [ChatEvent] {
         guard let data = line.data(using: .utf8),
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let type = object["type"] as? String
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [] }
+        return events(fromObject: object)
+    }
+
+    static func events(fromObject object: [String: Any]) -> [ChatEvent] {
+        guard let type = object["type"] as? String else { return [] }
         let content = (object["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
         switch type {
         case "system":
@@ -47,7 +51,7 @@ public enum ChatStream {
         }
     }
 
-    private static func result(fromBlock block: [String: Any]) -> ChatEvent? {
+    static func result(fromBlock block: [String: Any]) -> ChatEvent? {
         guard block["type"] as? String == "tool_result", let id = block["tool_use_id"] as? String
         else { return nil }
         let output: String
@@ -91,9 +95,21 @@ public struct ToolCall: Equatable {
     public var isError = false
 }
 
+public struct ChatImage: Equatable, Identifiable {
+    public let id: UUID
+    public let data: Data
+    public let mediaType: String
+
+    public init(id: UUID = UUID(), data: Data, mediaType: String) {
+        self.id = id
+        self.data = data
+        self.mediaType = mediaType
+    }
+}
+
 public struct ChatItem: Identifiable, Equatable {
     public enum Kind: Equatable {
-        case user(String)
+        case user(String, images: [ChatImage] = [])
         case assistant(String)
         case tool(ToolCall)
         case note(String)
@@ -141,20 +157,140 @@ public struct ChatTranscript: Equatable {
     public mutating func clear() {
         items = []
     }
+
+    public static func fromJSONL(_ content: String) -> ChatTranscript {
+        var ordered: [[String: Any]] = []
+        var byUUID: [String: [String: Any]] = [:]
+        for rawLine in content.split(whereSeparator: \.isNewline) {
+            guard let data = String(rawLine).data(using: .utf8),
+                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                object["isSidechain"] as? Bool != true
+            else { continue }
+            ordered.append(object)
+            if let uuid = object["uuid"] as? String {
+                byUUID[uuid] = object
+            }
+        }
+
+        let chain = activeBranch(from: ordered, byUUID: byUUID)
+        var transcript = ChatTranscript()
+        for object in chain {
+            guard object["isMeta"] as? Bool != true, let type = object["type"] as? String else { continue }
+            switch type {
+            case "assistant":
+                for event in ChatStream.events(fromObject: object) {
+                    transcript.apply(event)
+                }
+            case "user":
+                applyUserRecord(object, to: &transcript)
+            default:
+                break
+            }
+        }
+        return transcript
+    }
+
+    private static func activeBranch(
+        from ordered: [[String: Any]], byUUID: [String: [String: Any]]
+    ) -> [[String: Any]] {
+        let leaf = ordered.last {
+            guard let type = $0["type"] as? String else { return false }
+            return (type == "user" || type == "assistant") && ($0["uuid"] as? String) != nil
+        }
+        guard let leaf, var currentUUID = leaf["uuid"] as? String else { return ordered }
+        var chain: [[String: Any]] = []
+        var visited: Set<String> = []
+        while !visited.contains(currentUUID), let node = byUUID[currentUUID] {
+            visited.insert(currentUUID)
+            chain.append(node)
+            guard let parentUUID = node["parentUuid"] as? String else { break }
+            currentUUID = parentUUID
+        }
+        return chain.reversed()
+    }
+
+    private static func applyUserRecord(_ object: [String: Any], to transcript: inout ChatTranscript) {
+        guard let message = object["message"] as? [String: Any], let content = message["content"] else { return }
+        if let text = content as? String {
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                transcript.add(.user(text))
+            }
+            return
+        }
+        guard let blocks = content as? [[String: Any]] else { return }
+        var texts: [String] = []
+        var images: [ChatImage] = []
+        for block in blocks {
+            switch block["type"] as? String {
+            case "tool_result":
+                if let event = ChatStream.result(fromBlock: block) {
+                    transcript.apply(event)
+                }
+            case "text":
+                if let text = block["text"] as? String, !text.isEmpty {
+                    texts.append(text)
+                }
+            case "image":
+                if let source = block["source"] as? [String: Any],
+                    source["type"] as? String == "base64",
+                    let mediaType = source["media_type"] as? String,
+                    let encoded = source["data"] as? String,
+                    let data = Data(base64Encoded: encoded)
+                {
+                    images.append(ChatImage(data: data, mediaType: mediaType))
+                }
+            default:
+                break
+            }
+        }
+        if !texts.isEmpty || !images.isEmpty {
+            transcript.add(.user(texts.joined(separator: "\n"), images: images))
+        }
+    }
 }
 
 public enum ClaudeTurn {
     public static let allowedTools = "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,mcp__openvcad__*"
 
-    public static func arguments(resume: String?, systemPrompt: String, mcpConfig: String?) -> [String] {
+    public static func arguments(
+        resume: String?, systemPrompt: String, mcpConfig: String?, streamInput: Bool = false
+    ) -> [String] {
         var args = [
             "-p", "--output-format", "stream-json", "--verbose",
             "--permission-mode", "dontAsk", "--allowedTools", allowedTools,
             "--strict-mcp-config", "--append-system-prompt", systemPrompt,
         ]
+        if streamInput { args += ["--input-format", "stream-json"] }
         if let mcpConfig { args += ["--mcp-config", mcpConfig] }
         if let resume { args += ["--resume", resume] }
         return args
+    }
+
+    public static func stdinData(prompt: String, images: [ChatImage]) -> Data? {
+        if images.isEmpty { return Data(prompt.utf8) }
+        var content: [[String: Any]] = images.map { image in
+            [
+                "type": "image",
+                "source": [
+                    "type": "base64",
+                    "media_type": image.mediaType,
+                    "data": image.data.base64EncodedString(),
+                ],
+            ]
+        }
+        if !prompt.isEmpty {
+            content.append(["type": "text", "text": prompt])
+        }
+        let payload: [String: Any] = [
+            "type": "user",
+            "message": [
+                "role": "user",
+                "content": content,
+            ],
+        ]
+        guard var data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        data.append(0x0A)
+        return data
     }
 
     public static func locate(
@@ -178,6 +314,44 @@ public final class ClaudeSession {
 
     public static func key(for url: URL) -> String {
         "\(defaultKey).\(url.standardizedFileURL.path)"
+    }
+
+    public static var defaultProjectsDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
+    }
+
+    public static func projectDirectoryName(for directory: URL) -> String {
+        directory.standardizedFileURL.path.replacingOccurrences(of: "/", with: "-")
+    }
+
+    public static func transcriptFileURL(
+        sessionID: String, directory: URL?,
+        projectsRoot: URL = ClaudeSession.defaultProjectsDirectory,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        guard !sessionID.isEmpty, !sessionID.contains("/"), !sessionID.contains("..") else { return nil }
+        let fileName = "\(sessionID).jsonl"
+        if let directory {
+            let candidates = [directory.standardizedFileURL, directory.resolvingSymlinksInPath()]
+            for candidate in candidates {
+                let encoded = projectDirectoryName(for: candidate)
+                let fileURL = projectsRoot.appendingPathComponent(encoded, isDirectory: true)
+                    .appendingPathComponent(fileName)
+                if fileManager.fileExists(atPath: fileURL.path) {
+                    return fileURL
+                }
+            }
+        }
+        guard let subdirs = try? fileManager.contentsOfDirectory(
+            at: projectsRoot, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ) else { return nil }
+        for subdir in subdirs {
+            let fileURL = subdir.appendingPathComponent(fileName)
+            if fileManager.fileExists(atPath: fileURL.path) {
+                return fileURL
+            }
+        }
+        return nil
     }
 
     private let binary: URL
@@ -230,8 +404,22 @@ public final class ClaudeSession {
         running?.interrupt()
     }
 
+    public func loadTranscript(
+        in directory: URL?,
+        projectsRoot: URL = ClaudeSession.defaultProjectsDirectory,
+        fileManager: FileManager = .default
+    ) -> ChatTranscript? {
+        guard let sessionID,
+            let fileURL = Self.transcriptFileURL(
+                sessionID: sessionID, directory: directory, projectsRoot: projectsRoot, fileManager: fileManager),
+            let content = try? String(contentsOf: fileURL, encoding: .utf8)
+        else { return nil }
+        let transcript = ChatTranscript.fromJSONL(content)
+        return transcript.items.isEmpty ? nil : transcript
+    }
+
     public func send(
-        _ prompt: String, in directory: URL, systemPrompt: String, mcpConfig: String?,
+        _ prompt: String, images: [ChatImage] = [], in directory: URL, systemPrompt: String, mcpConfig: String?,
         onEvent: @escaping (ChatEvent) -> Void
     ) throws {
         let process = Process()
@@ -248,7 +436,7 @@ public final class ClaudeSession {
         process.executableURL = binary
         process.arguments = ClaudeTurn.arguments(
             resume: resumeID,
-            systemPrompt: systemPrompt, mcpConfig: mcpConfig)
+            systemPrompt: systemPrompt, mcpConfig: mcpConfig, streamInput: !images.isEmpty)
         process.currentDirectoryURL = directory
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         process.standardInput = stdinPipe
@@ -263,7 +451,9 @@ public final class ClaudeSession {
             lock.unlock()
             throw error
         }
-        stdinPipe.fileHandleForWriting.write(Data(prompt.utf8))
+        if let inputData = ClaudeTurn.stdinData(prompt: prompt, images: images) {
+            stdinPipe.fileHandleForWriting.write(inputData)
+        }
         try? stdinPipe.fileHandleForWriting.close()
 
         var stderrData = Data()

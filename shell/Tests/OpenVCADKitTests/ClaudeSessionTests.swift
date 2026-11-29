@@ -214,4 +214,144 @@ final class ClaudeSessionTests: XCTestCase {
         session.rekey(ClaudeSession.key(for: savedURL))
         XCTAssertNil(session.sessionID)
     }
+
+    func testStreamInputArgumentsAndStdinPayloadForImages() throws {
+        XCTAssertFalse(
+            ClaudeTurn.arguments(resume: nil, systemPrompt: "p", mcpConfig: nil, streamInput: false)
+                .contains("--input-format"))
+        let streamArgs = ClaudeTurn.arguments(resume: nil, systemPrompt: "p", mcpConfig: nil, streamInput: true)
+        XCTAssertEqual(streamArgs[streamArgs.firstIndex(of: "--input-format")! + 1], "stream-json")
+
+        XCTAssertEqual(ClaudeTurn.stdinData(prompt: "hello", images: []), Data("hello".utf8))
+
+        let image = ChatImage(data: Data([0x89, 0x50, 0x4E, 0x47]), mediaType: "image/png")
+        let payloadData = try XCTUnwrap(ClaudeTurn.stdinData(prompt: "make this", images: [image]))
+        XCTAssertEqual(payloadData.last, 0x0A)
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: payloadData.dropLast()) as? [String: Any])
+        XCTAssertEqual(json["type"] as? String, "user")
+        let message = try XCTUnwrap(json["message"] as? [String: Any])
+        XCTAssertEqual(message["role"] as? String, "user")
+        let content = try XCTUnwrap(message["content"] as? [[String: Any]])
+        XCTAssertEqual(content.count, 2)
+        XCTAssertEqual(content[0]["type"] as? String, "image")
+        let source = try XCTUnwrap(content[0]["source"] as? [String: Any])
+        XCTAssertEqual(source["type"] as? String, "base64")
+        XCTAssertEqual(source["media_type"] as? String, "image/png")
+        XCTAssertEqual(source["data"] as? String, image.data.base64EncodedString())
+        XCTAssertEqual(content[1]["type"] as? String, "text")
+        XCTAssertEqual(content[1]["text"] as? String, "make this")
+
+        let imageOnlyData = try XCTUnwrap(ClaudeTurn.stdinData(prompt: "", images: [image]))
+        let imageOnlyJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: imageOnlyData.dropLast()) as? [String: Any])
+        let imageOnlyContent = try XCTUnwrap(
+            (imageOnlyJSON["message"] as? [String: Any])?["content"] as? [[String: Any]])
+        XCTAssertEqual(imageOnlyContent.count, 1)
+        XCTAssertEqual(imageOnlyContent[0]["type"] as? String, "image")
+    }
+
+    func testSendWithImagesUsesStreamInputAndWritesJSONToStdin() throws {
+        let suite = "openvcad.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stdinFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fake-claude-stdin-\(UUID().uuidString).json")
+        let argsFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fake-claude-img-args-\(UUID().uuidString).txt")
+        let script = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fake-claude-img-\(UUID().uuidString).sh")
+        try """
+        #!/bin/sh
+        printf '%s\\n' "$@" > "\(argsFile.path)"
+        cat > "\(stdinFile.path)"
+        echo '{"type":"system","subtype":"init","session_id":"img-1"}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        defer {
+            try? FileManager.default.removeItem(at: script)
+            try? FileManager.default.removeItem(at: argsFile)
+            try? FileManager.default.removeItem(at: stdinFile)
+        }
+
+        let session = ClaudeSession(binary: script, defaults: defaults)
+        let image = ChatImage(data: Data([1, 2, 3]), mediaType: "image/jpeg")
+        let done = expectation(description: "finished")
+        try session.send("look", images: [image], in: FileManager.default.temporaryDirectory, systemPrompt: "p", mcpConfig: nil) {
+            if case .finished = $0 { done.fulfill() }
+        }
+        wait(for: [done], timeout: 10)
+
+        let args = try String(contentsOf: argsFile, encoding: .utf8)
+        XCTAssertTrue(args.contains("--input-format\nstream-json"))
+        let stdinText = try String(contentsOf: stdinFile, encoding: .utf8)
+        XCTAssertTrue(stdinText.contains("\"type\":\"image\""))
+        XCTAssertTrue(stdinText.contains("\"text\":\"look\""))
+    }
+
+    func testFromJSONLRestoresActiveBranchAndSkipsMetaAndSidechain() {
+        let imageBase64 = Data([0x89, 0x50, 0x4E, 0x47]).base64EncodedString()
+        let jsonl = """
+        {"type":"summary","summary":"old summary","leafUuid":"u-1"}
+        {"type":"user","uuid":"u-meta","isMeta":true,"message":{"role":"user","content":"harness prompt"}}
+        {"type":"user","uuid":"u-1","parentUuid":null,"message":{"role":"user","content":"make a box"}}
+        {"type":"assistant","uuid":"a-dead","parentUuid":"u-1","message":{"role":"assistant","content":[{"type":"text","text":"abandoned reply"}]}}
+        {"type":"assistant","uuid":"a-1","parentUuid":"u-1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/m/box.ml"}}]}}
+        {"type":"user","uuid":"u-side","parentUuid":"a-1","isSidechain":true,"message":{"role":"user","content":"sidechain"}}
+        {"type":"user","uuid":"u-2","parentUuid":"a-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"updated"}]}}
+        {"type":"assistant","uuid":"a-2","parentUuid":"u-2","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}
+        {"type":"user","uuid":"u-3","parentUuid":"a-2","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"\(imageBase64)"}},{"type":"text","text":"check this"}]}}
+        not-json
+        """
+
+        let transcript = ChatTranscript.fromJSONL(jsonl)
+        XCTAssertEqual(transcript.items.count, 4)
+        XCTAssertEqual(transcript.items[0].kind, .user("make a box"))
+        XCTAssertEqual(
+            transcript.items[1].kind,
+            .tool(ToolCall(
+                id: "t1", name: "Edit", detail: "box.ml",
+                input: "{\n  \"file_path\" : \"/m/box.ml\"\n}", output: "updated", isError: false)))
+        XCTAssertEqual(transcript.items[2].kind, .assistant("Done."))
+        if case .user(let text, let images) = transcript.items[3].kind {
+            XCTAssertEqual(text, "check this")
+            XCTAssertEqual(images.count, 1)
+            XCTAssertEqual(images[0].mediaType, "image/png")
+            XCTAssertEqual(images[0].data, Data([0x89, 0x50, 0x4E, 0x47]))
+        } else {
+            XCTFail("Expected user item with image")
+        }
+    }
+
+    func testLoadTranscriptFindsEncodedProjectDirectoryAndFallsBackToScan() throws {
+        let suite = "openvcad.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("claude-projects-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let docDir = URL(fileURLWithPath: "/tmp/models/gearbox")
+        let key = ClaudeSession.key(for: docDir.appendingPathComponent("gear.ml"))
+        defaults.set("sess-123", forKey: key)
+
+        let session = ClaudeSession(binary: URL(fileURLWithPath: "/usr/bin/true"), defaults: defaults, key: key)
+        XCTAssertNil(session.loadTranscript(in: docDir, projectsRoot: root))
+
+        let encodedDir = root.appendingPathComponent(ClaudeSession.projectDirectoryName(for: docDir))
+        try FileManager.default.createDirectory(at: encodedDir, withIntermediateDirectories: true)
+        let jsonlFile = encodedDir.appendingPathComponent("sess-123.jsonl")
+        try #"{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}"#
+            .appending("\n")
+            .write(to: jsonlFile, atomically: true, encoding: .utf8)
+
+        let loaded = session.loadTranscript(in: docDir, projectsRoot: root)
+        XCTAssertEqual(loaded?.items.map(\.kind), [.user("hello")])
+
+        let movedLoaded = session.loadTranscript(in: URL(fileURLWithPath: "/tmp/somewhere-else"), projectsRoot: root)
+        XCTAssertEqual(movedLoaded?.items.map(\.kind), [.user("hello")])
+    }
 }

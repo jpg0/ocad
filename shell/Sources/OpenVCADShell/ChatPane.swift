@@ -1,6 +1,8 @@
 import AppKit
+import MarkdownUI
 import OpenVCADKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ChatDocument {
     let name: String
@@ -12,6 +14,7 @@ struct ChatDocument {
 final class ChatModel: ObservableObject {
     @Published var transcript = ChatTranscript()
     @Published var draft = ""
+    @Published var attachments: [ChatImage] = []
     @Published var running = false
     @Published var notice: String?
     @Published var focusRequest = 0
@@ -32,10 +35,35 @@ final class ChatModel: ObservableObject {
         self.session = session
         self.mcpConfig = mcpConfig
         self.boundURL = initialURL
-        if session?.sessionID != nil { transcript.add(.note("Continuing your previous chat.")) }
+        restoreTranscript(in: initialURL?.deletingLastPathComponent())
     }
 
-    var canSend: Bool { notice == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSend: Bool {
+        notice == nil && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+    }
+
+    func addAttachments(_ images: [ChatImage]) {
+        guard !images.isEmpty else { return }
+        attachments.append(contentsOf: images)
+    }
+
+    func removeAttachment(id: UUID) {
+        attachments.removeAll { $0.id == id }
+    }
+
+    func pickImages() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.begin { [weak self] response in
+            guard response == .OK else { return }
+            let images = panel.urls.compactMap(ChatImageEncoder.make(from:))
+            DispatchQueue.main.async {
+                self?.addAttachments(images)
+            }
+        }
+    }
 
     func stop() {
         session?.stop()
@@ -48,12 +76,21 @@ final class ChatModel: ObservableObject {
         if doc?.url != boundURL {
             boundURL = doc?.url
             session?.rekey(doc?.url.map(ClaudeSession.key(for:)))
-            if transcript.items.isEmpty && session?.sessionID != nil {
-                transcript.add(.note("Continuing your previous chat."))
+            if transcript.items.isEmpty {
+                restoreTranscript(in: doc?.url?.deletingLastPathComponent())
             }
         }
         notice = blockReason()
         needsSave = session != nil && doc != nil && doc?.url != nil && doc?.isEdited == true
+    }
+
+    private func restoreTranscript(in directory: URL?) {
+        guard let session, session.sessionID != nil else { return }
+        if let restored = session.loadTranscript(in: directory) {
+            transcript = restored
+        } else {
+            transcript.add(.note("Continuing your previous chat."))
+        }
     }
 
     private func blockReason() -> String? {
@@ -73,13 +110,14 @@ final class ChatModel: ObservableObject {
         }
         refresh()
         let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard notice == nil, !prompt.isEmpty, let document = document(),
+        let images = attachments
+        guard notice == nil, !prompt.isEmpty || !images.isEmpty, let document = document(),
             let url = prepareURL?() ?? document.url
         else { return }
-        transcript.add(.user(prompt))
+        transcript.add(.user(prompt, images: images))
         do {
             try session.send(
-                prompt, in: url.deletingLastPathComponent(),
+                prompt, images: images, in: url.deletingLastPathComponent(),
                 systemPrompt: ChatPane.systemPrompt(for: url, language: document.language),
                 mcpConfig: mcpConfig
             ) { [weak self] event in
@@ -90,6 +128,7 @@ final class ChatModel: ObservableObject {
             return
         }
         draft = ""
+        attachments = []
         running = true
     }
 
@@ -105,6 +144,7 @@ final class ChatModel: ObservableObject {
     func newChat() {
         session?.reset()
         transcript.clear()
+        attachments = []
         refresh()
     }
 }
@@ -185,11 +225,137 @@ private enum ChatStyle {
     static let raised = Color.white.opacity(0.05)
     static let stroke = Color.white.opacity(0.12)
     static let mono = Font.system(size: 12, design: .monospaced)
+
+    static let markdownTheme = Theme.gitHub
+        .text {
+            ForegroundColor(foreground)
+            BackgroundColor(nil)
+            FontSize(13)
+        }
+        .code {
+            FontFamilyVariant(.monospaced)
+            FontSize(.em(0.92))
+            ForegroundColor(code)
+            BackgroundColor(Color.black.opacity(0.2))
+        }
+        .link {
+            ForegroundColor(accent)
+        }
+        .heading1 { configuration in
+            VStack(alignment: .leading, spacing: 0) {
+                configuration.label
+                    .relativePadding(.bottom, length: .em(0.25))
+                    .relativeLineSpacing(.em(0.125))
+                    .markdownMargin(top: 10, bottom: 6)
+                    .markdownTextStyle {
+                        FontWeight(.semibold)
+                        FontSize(.em(1.45))
+                    }
+                Divider().overlay(stroke)
+            }
+        }
+        .heading2 { configuration in
+            VStack(alignment: .leading, spacing: 0) {
+                configuration.label
+                    .relativePadding(.bottom, length: .em(0.2))
+                    .relativeLineSpacing(.em(0.125))
+                    .markdownMargin(top: 10, bottom: 6)
+                    .markdownTextStyle {
+                        FontWeight(.semibold)
+                        FontSize(.em(1.25))
+                    }
+                Divider().overlay(stroke)
+            }
+        }
+        .heading3 { configuration in
+            configuration.label
+                .relativeLineSpacing(.em(0.125))
+                .markdownMargin(top: 8, bottom: 4)
+                .markdownTextStyle {
+                    FontWeight(.semibold)
+                    FontSize(.em(1.12))
+                }
+        }
+        .heading4 { configuration in
+            configuration.label
+                .relativeLineSpacing(.em(0.125))
+                .markdownMargin(top: 8, bottom: 4)
+                .markdownTextStyle {
+                    FontWeight(.semibold)
+                }
+        }
+        .heading5 { configuration in
+            configuration.label
+                .relativeLineSpacing(.em(0.125))
+                .markdownMargin(top: 6, bottom: 4)
+                .markdownTextStyle {
+                    FontWeight(.semibold)
+                    FontSize(.em(0.92))
+                }
+        }
+        .heading6 { configuration in
+            configuration.label
+                .relativeLineSpacing(.em(0.125))
+                .markdownMargin(top: 6, bottom: 4)
+                .markdownTextStyle {
+                    FontWeight(.semibold)
+                    FontSize(.em(0.88))
+                    ForegroundColor(muted)
+                }
+        }
+        .paragraph { configuration in
+            configuration.label
+                .fixedSize(horizontal: false, vertical: true)
+                .relativeLineSpacing(.em(0.2))
+                .markdownMargin(top: 0, bottom: 8)
+        }
+        .blockquote { configuration in
+            HStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(stroke)
+                    .frame(width: 3)
+                configuration.label
+                    .markdownTextStyle { ForegroundColor(muted) }
+                    .padding(.leading, 10)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .markdownMargin(top: 0, bottom: 8)
+        }
+        .codeBlock { configuration in
+            ScrollView(.horizontal, showsIndicators: false) {
+                configuration.label
+                    .fixedSize(horizontal: false, vertical: true)
+                    .relativeLineSpacing(.em(0.2))
+                    .markdownTextStyle {
+                        FontFamilyVariant(.monospaced)
+                        FontSize(.em(0.92))
+                        ForegroundColor(code)
+                    }
+                    .padding(8)
+            }
+            .textSelection(.enabled)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.25)))
+            .markdownMargin(top: 0, bottom: 8)
+        }
+        .table { configuration in
+            configuration.label
+                .fixedSize(horizontal: false, vertical: true)
+                .markdownTableBorderStyle(.init(color: stroke))
+                .markdownTableBackgroundStyle(.alternatingRows(Color.clear, raised))
+                .markdownMargin(top: 0, bottom: 8)
+        }
+        .thematicBreak {
+            Divider()
+                .overlay(stroke)
+                .markdownMargin(top: 10, bottom: 10)
+        }
 }
 
 struct ChatView: View {
     @ObservedObject var model: ChatModel
     @FocusState private var inputFocused: Bool
+    @State private var isDropTargeted = false
+    @State private var pasteMonitor: Any?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -215,7 +381,41 @@ struct ChatView: View {
             input
         }
         .background(ChatStyle.background)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(ChatStyle.accent, lineWidth: 2)
+                .padding(4)
+                .opacity(isDropTargeted ? 0.8 : 0)
+        )
+        .onDrop(of: [.image, .fileURL], isTargeted: $isDropTargeted) { providers in
+            ChatImageEncoder.fromDrop(providers) { images in
+                model.addAttachments(images)
+            }
+        }
         .onChange(of: model.focusRequest) { _ in inputFocused = true }
+        .onAppear { installPasteMonitor() }
+        .onDisappear { removePasteMonitor() }
+    }
+
+    private func installPasteMonitor() {
+        guard pasteMonitor == nil else { return }
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard inputFocused,
+                event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                event.charactersIgnoringModifiers?.lowercased() == "v"
+            else { return event }
+            let images = ChatImageEncoder.fromPasteboard()
+            guard !images.isEmpty else { return event }
+            model.addAttachments(images)
+            return nil
+        }
+    }
+
+    private func removePasteMonitor() {
+        if let monitor = pasteMonitor {
+            NSEvent.removeMonitor(monitor)
+            pasteMonitor = nil
+        }
     }
 
     private var header: some View {
@@ -268,23 +468,58 @@ struct ChatView: View {
     }
 
     private var input: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Ask Claude to change this model…", text: $model.draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .lineLimit(1...8)
-                .focused($inputFocused)
-                .onSubmit { model.sendOrStop() }
-                .accessibilityLabel("Message to Claude")
-            Button(action: model.sendOrStop) {
-                Image(systemName: model.running ? "stop.circle.fill" : "arrow.up.circle.fill")
-                    .font(.system(size: 20))
+        VStack(alignment: .leading, spacing: 8) {
+            if !model.attachments.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(model.attachments) { image in
+                            ZStack(alignment: .topTrailing) {
+                                ChatThumbnailView(image: image, size: 52)
+                                Button {
+                                    model.removeAttachment(id: image.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(ChatStyle.foreground)
+                                        .background(Circle().fill(ChatStyle.background))
+                                }
+                                .buttonStyle(.borderless)
+                                .offset(x: 4, y: -4)
+                                .accessibilityLabel("Remove image")
+                            }
+                            .padding(.top, 4)
+                            .padding(.trailing, 4)
+                        }
+                    }
+                }
             }
-            .buttonStyle(.borderless)
-            .foregroundColor(model.running ? ChatStyle.error : (model.canSend ? ChatStyle.accent : ChatStyle.muted))
-            .disabled(!model.running && !model.canSend)
-            .help(model.running ? "Stop Claude" : "Send (Return). Option-Return adds a line.")
-            .accessibilityLabel(model.running ? "Stop" : "Send")
+            HStack(alignment: .bottom, spacing: 8) {
+                Button(action: model.pickImages) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 20))
+                }
+                .buttonStyle(.borderless)
+                .foregroundColor(model.notice == nil ? ChatStyle.muted : ChatStyle.muted.opacity(0.4))
+                .disabled(model.notice != nil)
+                .help("Attach image")
+                .accessibilityLabel("Attach image")
+                TextField("Ask Claude to change this model…", text: $model.draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .lineLimit(1...8)
+                    .focused($inputFocused)
+                    .onSubmit { model.sendOrStop() }
+                    .accessibilityLabel("Message to Claude")
+                Button(action: model.sendOrStop) {
+                    Image(systemName: model.running ? "stop.circle.fill" : "arrow.up.circle.fill")
+                        .font(.system(size: 20))
+                }
+                .buttonStyle(.borderless)
+                .foregroundColor(model.running ? ChatStyle.error : (model.canSend ? ChatStyle.accent : ChatStyle.muted))
+                .disabled(!model.running && !model.canSend)
+                .help(model.running ? "Stop Claude" : "Send (Return). Option-Return adds a line.")
+                .accessibilityLabel(model.running ? "Stop" : "Send")
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -299,15 +534,26 @@ private struct ChatItemView: View {
 
     var body: some View {
         switch item.kind {
-        case .user(let text):
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundColor(ChatStyle.foreground)
-                .textSelection(.enabled)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 8).fill(ChatStyle.accent.opacity(0.14)))
-                .frame(maxWidth: .infinity, alignment: .trailing)
+        case .user(let text, let images):
+            VStack(alignment: .trailing, spacing: 6) {
+                if !images.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(images) { image in
+                            ChatThumbnailView(image: image, size: 88)
+                        }
+                    }
+                }
+                if !text.isEmpty {
+                    Text(text)
+                        .font(.system(size: 13))
+                        .foregroundColor(ChatStyle.foreground)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(ChatStyle.accent.opacity(0.14)))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant(let text):
             MarkdownView(text: text)
         case .tool(let call):
@@ -326,67 +572,10 @@ private struct ChatItemView: View {
 private struct MarkdownView: View {
     let text: String
 
-    private enum Block: Identifiable {
-        case prose(Int, AttributedString)
-        case code(Int, String)
-        var id: Int {
-            switch self {
-            case .prose(let id, _), .code(let id, _): return id
-            }
-        }
-    }
-
-    private var blocks: [Block] {
-        var blocks: [Block] = []
-        var prose = AttributedString()
-        func flush() {
-            while let last = prose.characters.last, last.isNewline {
-                prose.characters.removeLast()
-            }
-            if !String(prose.characters).trimmingCharacters(in: .whitespaces).isEmpty {
-                blocks.append(.prose(blocks.count, prose))
-            }
-            prose = AttributedString()
-        }
-        for span in ChatMarkdown.spans(text) {
-            if span.style.contains(.codeBlock) {
-                flush()
-                blocks.append(.code(blocks.count, span.text.trimmingCharacters(in: .newlines)))
-                continue
-            }
-            var run = AttributedString(span.text)
-            var font = span.style.contains(.code) ? ChatStyle.mono : Font.system(size: 13)
-            if span.style.contains(.bold) { font = font.bold() }
-            if span.style.contains(.italic) { font = font.italic() }
-            run.font = font
-            run.foregroundColor = span.style.contains(.code) ? ChatStyle.code : ChatStyle.foreground
-            if span.style.contains(.strikethrough) { run.strikethroughStyle = .single }
-            if let link = span.link {
-                run.link = link
-                run.foregroundColor = ChatStyle.accent
-                run.underlineStyle = .single
-            }
-            prose += run
-        }
-        flush()
-        return blocks
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(blocks) { block in
-                switch block {
-                case .prose(_, let text):
-                    Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                case .code(_, let code):
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(code).font(ChatStyle.mono).foregroundColor(ChatStyle.code).textSelection(.enabled)
-                            .padding(8)
-                    }
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.25)))
-                }
-            }
-        }
+        Markdown(text)
+            .markdownTheme(ChatStyle.markdownTheme)
+            .textSelection(.enabled)
     }
 }
 
@@ -447,5 +636,146 @@ private struct ToolCallView: View {
     private static func clipped(_ text: String) -> String {
         guard text.count > outputLimit else { return text }
         return String(text.prefix(outputLimit)) + "\n… \(text.count - outputLimit) more characters"
+    }
+}
+
+private struct ChatThumbnailView: View {
+    let image: ChatImage
+    let size: CGFloat
+
+    var body: some View {
+        Group {
+            if let nsImage = NSImage(data: image.data) {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "photo")
+                    .foregroundColor(ChatStyle.muted)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(ChatStyle.stroke))
+    }
+}
+
+private enum ChatImageEncoder {
+    static let maxBytes = 3_500_000
+    static let maxDimension: CGFloat = 2048
+
+    static func make(from url: URL) -> ChatImage? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        if let mediaType = supportedMediaType(for: UTType(filenameExtension: url.pathExtension)),
+            data.count <= maxBytes
+        {
+            return ChatImage(data: data, mediaType: mediaType)
+        }
+        guard let image = NSImage(data: data) else { return nil }
+        return make(from: image)
+    }
+
+    static func make(from image: NSImage) -> ChatImage? {
+        let scaled = downscaled(image)
+        guard let tiff = scaled.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff)
+        else { return nil }
+        if let png = rep.representation(using: .png, properties: [:]), png.count <= maxBytes {
+            return ChatImage(data: png, mediaType: "image/png")
+        }
+        for quality in [0.85, 0.7, 0.5] {
+            if let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: quality]),
+                jpeg.count <= maxBytes
+            {
+                return ChatImage(data: jpeg, mediaType: "image/jpeg")
+            }
+        }
+        return nil
+    }
+
+    static func fromPasteboard(_ pasteboard: NSPasteboard = .general) -> [ChatImage] {
+        if let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        {
+            let imageURLs = urls.filter {
+                UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true
+            }
+            if !imageURLs.isEmpty {
+                return imageURLs.compactMap(make(from:))
+            }
+        }
+        if let images = pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage] {
+            return images.compactMap(make(from:))
+        }
+        return []
+    }
+
+    static func fromDrop(_ providers: [NSItemProvider], completion: @escaping ([ChatImage]) -> Void) -> Bool {
+        let supported = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                || $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        guard !supported.isEmpty else { return false }
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var collected: [ChatImage] = []
+
+        func append(_ image: ChatImage?) {
+            guard let image else { return }
+            lock.lock()
+            collected.append(image)
+            lock.unlock()
+        }
+
+        for provider in supported {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                group.enter()
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) { item, _ in
+                    defer { group.leave() }
+                    let url: URL?
+                    if let data = item as? Data {
+                        url = URL(dataRepresentation: data, relativeTo: nil)
+                    } else {
+                        url = item as? URL
+                    }
+                    if let url { append(make(from: url)) }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                group.enter()
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    defer { group.leave() }
+                    if let data, let image = NSImage(data: data) {
+                        append(make(from: image))
+                    }
+                }
+            }
+        }
+
+        group.notify(queue: .main) {
+            completion(collected)
+        }
+        return true
+    }
+
+    private static func supportedMediaType(for type: UTType?) -> String? {
+        guard let type else { return nil }
+        if type.conforms(to: .png) { return "image/png" }
+        if type.conforms(to: .jpeg) { return "image/jpeg" }
+        if type.conforms(to: .gif) { return "image/gif" }
+        if type.conforms(to: .webP) { return "image/webp" }
+        return nil
+    }
+
+    private static func downscaled(_ image: NSImage) -> NSImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxDimension, longest > 0 else { return image }
+        let scale = maxDimension / longest
+        let targetSize = NSSize(width: floor(size.width * scale), height: floor(size.height * scale))
+        let result = NSImage(size: targetSize)
+        result.lockFocus()
+        image.draw(in: NSRect(origin: .zero, size: targetSize))
+        result.unlockFocus()
+        return result
     }
 }
