@@ -9,10 +9,19 @@ let package = Package(
         .library(name: "OpenVCADKit", targets: ["OpenVCADKit"]),
         .executable(name: "probe", targets: ["probe"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", from: "2.4.1"),
+    ],
     targets: [
         .target(name: "OpenVCADKit"),
         .executableTarget(name: "probe", dependencies: ["OpenVCADKit"]),
-        .executableTarget(name: "OpenVCADShell", dependencies: ["OpenVCADKit"]),
+        .executableTarget(
+            name: "OpenVCADShell",
+            dependencies: [
+                "OpenVCADKit",
+                .product(name: "MarkdownUI", package: "swift-markdown-ui"),
+            ]
+        ),
         .testTarget(name: "OpenVCADKitTests", dependencies: ["OpenVCADKit"]),
     ]
 )
