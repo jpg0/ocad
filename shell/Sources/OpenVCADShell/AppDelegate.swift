@@ -471,10 +471,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         modeControl = NSSegmentedControl(
-            labels: ["Code", "Chat"], trackingMode: .selectOne, target: self, action: #selector(switchMode(_:)))
+            labels: ["Chat", "Code"], trackingMode: .selectOne, target: self, action: #selector(switchMode(_:)))
         modeControl.selectedSegment = 0
-        modeControl.toolTip = "Switch the left pane between the code editor and the Claude chat"
-        modeControl.setAccessibilityLabel("Editor or chat")
+        modeControl.toolTip = "Switch the left pane between the Claude chat and the code editor"
+        modeControl.setAccessibilityLabel("Chat or editor")
         stack.addArrangedSubview(modeControl)
 
         axesButton = NSButton(title: "Axes", target: self, action: #selector(toggleAxes(_:)))
@@ -545,12 +545,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         editorPane.addSubview(tabView)
         editorPane.addSubview(badge)
         editorViews = [tabView, badge]
+        for view in editorViews { view.isHidden = true }
 
         claudeBinary = ClaudeTurn.locate()
         mcpConfig = Paths.resolve().mcpConfig
         chatPane = ChatPane()
         chatPane.translatesAutoresizingMaskIntoConstraints = false
-        chatPane.isHidden = true
+        chatPane.isHidden = false
         editorPane.addSubview(chatPane)
         NSLayoutConstraint.activate([
             chatPane.topAnchor.constraint(equalTo: editorPane.topAnchor),
@@ -1026,13 +1027,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     @objc private func switchMode(_ sender: NSSegmentedControl) {
-        showChat(sender.selectedSegment == 1)
+        showChat(sender.selectedSegment == 0)
     }
 
     private func showChat(_ chat: Bool) {
         chatPane.isHidden = !chat
         for view in editorViews { view.isHidden = chat }
-        modeControl.selectedSegment = chat ? 1 : 0
+        modeControl.selectedSegment = chat ? 0 : 1
         chatPane.refresh()
         if chat {
             chatPane.focusInput()
