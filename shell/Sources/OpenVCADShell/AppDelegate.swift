@@ -184,6 +184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var mcpConfig: String?
     private var exportButton: NSButton!
     private var orcaSlicerButton: NSButton!
+    private var tessellationControl: NSSegmentedControl!
+    private var previewTessellation: TessellationPreset = .medium
     private let shellConsole = ShellConsole()
     private var autoReload: AutoReloadCoordinator!
     private var viewCommands: ViewCommands!
@@ -496,6 +498,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         stack.addArrangedSubview(spacer)
+
+        tessellationControl = NSSegmentedControl(
+            labels: TessellationPreset.allCases.map(\.label),
+            trackingMode: .selectOne,
+            target: self,
+            action: #selector(selectTessellation(_:)))
+        tessellationControl.selectedSegment =
+            TessellationPreset.allCases.firstIndex(of: previewTessellation) ?? 1
+        tessellationControl.toolTip = "Preview tessellation angular deflection (20° fastest, 2° finest)"
+        tessellationControl.setAccessibilityLabel("Preview tessellation angle")
+        stack.addArrangedSubview(tessellationControl)
 
         exportButton = NSButton(title: "Export STL", target: self, action: #selector(exportSTL(_:)))
         exportButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Export STL")
@@ -837,11 +850,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         let stamp = doc.generation.next()
         let language = doc.language
+        let tessellation = previewTessellation
         let token = beginIndicator()
         renderQueue.async { [weak self] in
             let started = DispatchTime.now()
             do {
-                let render = try pipeline.render(source: source, language: language)
+                let render = try pipeline.render(
+                    source: source, language: language, tessellationDeg: tessellation.deg)
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e6
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -1032,6 +1047,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     @objc private func switchMode(_ sender: NSSegmentedControl) {
         showChat(sender.selectedSegment == 0)
+    }
+
+    @objc private func selectTessellation(_ sender: NSSegmentedControl) {
+        let presets = TessellationPreset.allCases
+        let index = sender.selectedSegment
+        guard presets.indices.contains(index) else { return }
+        let selected = presets[index]
+        guard selected != previewTessellation else { return }
+        previewTessellation = selected
+        scheduleRender()
     }
 
     private func showChat(_ chat: Bool) {

@@ -34,6 +34,12 @@ final class RenderStatusTests: XCTestCase {
         XCTAssertEqual(RenderQuality.allCases.map(\.rawValue), ["preview", "exact"])
     }
 
+    func testTessellationPresetsCoverCoarseMediumAndFine() {
+        XCTAssertEqual(TessellationPreset.allCases, [.coarse, .medium, .fine])
+        XCTAssertEqual(TessellationPreset.allCases.map(\.label), ["20°", "7°", "2°"])
+        XCTAssertEqual(TessellationPreset.allCases.map(\.deg), [20.0, 7.0, 2.0])
+    }
+
     func testTheLineNamesTheQualityThatProducedTheMesh() {
         let preview = RenderStatus(render(triangles: 3402), quality: .preview, milliseconds: 12)
         let exact = RenderStatus(render(triangles: 84118), quality: .exact, milliseconds: 61)
