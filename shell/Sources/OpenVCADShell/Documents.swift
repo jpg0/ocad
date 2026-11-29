@@ -79,6 +79,12 @@ final class Document {
         refreshLabel()
     }
 
+    func renameScratch(to url: URL) {
+        scratchURL = url
+        suggestedName = url.lastPathComponent
+        refreshLabel()
+    }
+
     func ensureScratchURL() throws -> URL {
         if let scratchURL { return scratchURL }
         let dir = FileManager.default.temporaryDirectory

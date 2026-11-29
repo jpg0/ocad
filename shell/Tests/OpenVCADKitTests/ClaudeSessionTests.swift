@@ -354,4 +354,33 @@ final class ClaudeSessionTests: XCTestCase {
         let movedLoaded = session.loadTranscript(in: URL(fileURLWithPath: "/tmp/somewhere-else"), projectsRoot: root)
         XCTAssertEqual(movedLoaded?.items.map(\.kind), [.user("hello")])
     }
+
+    func testRenamePathsAndToolCallLookupAndMigrateKey() {
+        let valid = #"{"ok":true,"old_path":"/a/Untitled.ml","new_path":"/a/bracket.ml","name":"bracket.ml"}"#
+        let parsed = ChatStream.renamePaths(from: valid)
+        XCTAssertEqual(parsed?.oldURL.path, "/a/Untitled.ml")
+        XCTAssertEqual(parsed?.newURL.path, "/a/bracket.ml")
+        XCTAssertNil(ChatStream.renamePaths(from: #"{"ok":false}"#))
+        XCTAssertNil(ChatStream.renamePaths(from: "not json"))
+
+        var transcript = ChatTranscript()
+        transcript.apply(.tool(id: "t-rename", name: "rename", detail: "Untitled.ml", input: "{}"))
+        XCTAssertEqual(transcript.toolCall(id: "t-rename")?.name, "rename")
+        XCTAssertNil(transcript.toolCall(id: "missing"))
+
+        let suite = "openvcad.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let oldKey = ClaudeSession.key(for: URL(fileURLWithPath: "/a/Untitled.ml"))
+        let newKey = ClaudeSession.key(for: URL(fileURLWithPath: "/a/bracket.ml"))
+        defaults.set("sess-rename", forKey: oldKey)
+
+        let session = ClaudeSession(binary: URL(fileURLWithPath: "/usr/bin/true"), defaults: defaults, key: oldKey)
+        session.migrateKey(to: newKey)
+
+        XCTAssertEqual(session.sessionID, "sess-rename")
+        XCTAssertEqual(defaults.string(forKey: newKey), "sess-rename")
+        XCTAssertNil(defaults.string(forKey: oldKey))
+    }
 }

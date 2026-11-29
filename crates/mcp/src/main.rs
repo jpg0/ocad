@@ -36,7 +36,7 @@ OPTIONS:
 Without --exec this speaks the Model Context Protocol on stdin/stdout.
 
 The tools are: render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view,
-orca_status, orca_send_model, orca_plate, orca_presets, orca_config, orca_slice, orca_preview,
+rename, orca_status, orca_send_model, orca_plate, orca_presets, orca_config, orca_slice, orca_preview,
 orca_printer, orca_save_project.
 ";
 

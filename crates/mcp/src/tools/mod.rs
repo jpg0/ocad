@@ -2,6 +2,7 @@ pub mod geomdiff;
 pub mod leaktest;
 pub mod meshcheck;
 pub mod orca;
+pub mod rename;
 pub mod render;
 pub mod section;
 pub mod silhouette;
@@ -49,6 +50,7 @@ pub fn dispatch(
         "silhouette" => silhouette::run(renderer, args),
         "xsection" | "cross_section" | "x_section" => xsection::run(renderer, args),
         "view" => view::run(renderer, args),
+        "rename" => rename::run(args).map(ToolResult::json),
         "orca_status" => orca::status(args).map(ToolResult::json),
         "orca_send_model" => orca::send_model(renderer, args).map(ToolResult::json),
         "orca_plate" => orca::plate(args).map(ToolResult::json),
@@ -60,7 +62,7 @@ pub fn dispatch(
         "orca_save_project" => orca::save_project(args).map(ToolResult::json),
         other => {
             return Err(format!(
-            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, or orca_*"
+            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, or orca_*"
         ))
         }
     };
@@ -384,6 +386,17 @@ pub fn list(deg: f64) -> Value {
                 vec![],
                 true,
                 deg
+            )
+        ),
+        tool(
+            "rename",
+            "Rename a model file in place (same directory). Preserves the current extension when `name` has none.",
+            plain_schema(
+                json!({
+                    "model": { "type": "string", "description": "Path to the existing .ml, .ocad or .scad file." },
+                    "name": { "type": "string", "description": "New filename (without directory separators)." }
+                }),
+                vec!["model", "name"]
             )
         ),
         tool(

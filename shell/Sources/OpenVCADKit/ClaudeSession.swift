@@ -84,6 +84,16 @@ public enum ChatStream {
     public static func toolTitle(_ name: String) -> String {
         name.hasPrefix("mcp__") ? (name.components(separatedBy: "__").last ?? name) : name
     }
+
+    public static func renamePaths(from output: String) -> (oldURL: URL, newURL: URL)? {
+        guard let data = output.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            object["ok"] as? Bool == true,
+            let oldPath = object["old_path"] as? String,
+            let newPath = object["new_path"] as? String
+        else { return nil }
+        return (URL(fileURLWithPath: oldPath), URL(fileURLWithPath: newPath))
+    }
 }
 
 public struct ToolCall: Equatable {
@@ -156,6 +166,15 @@ public struct ChatTranscript: Equatable {
 
     public mutating func clear() {
         items = []
+    }
+
+    public func toolCall(id: String) -> ToolCall? {
+        for item in items.reversed() {
+            if case .tool(let call) = item.kind, call.id == id {
+                return call
+            }
+        }
+        return nil
     }
 
     public static func fromJSONL(_ content: String) -> ChatTranscript {
@@ -385,6 +404,22 @@ public final class ClaudeSession {
         lock.lock()
         self.key = key
         if key != nil { self.inMemorySessionID = nil }
+        lock.unlock()
+    }
+
+    public func migrateKey(to newKey: String) {
+        lock.lock()
+        let oldKey = key
+        let memID = inMemorySessionID
+        let currentID = oldKey.flatMap { defaults.string(forKey: $0) } ?? memID
+        if let currentID {
+            defaults.set(currentID, forKey: newKey)
+        }
+        if let oldKey, oldKey != newKey {
+            defaults.removeObject(forKey: oldKey)
+        }
+        key = newKey
+        inMemorySessionID = nil
         lock.unlock()
     }
 

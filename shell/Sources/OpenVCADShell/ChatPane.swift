@@ -25,6 +25,7 @@ final class ChatModel: ObservableObject {
     var document: () -> ChatDocument? = { nil }
     var prepareURL: (() -> URL?)?
     var onSave: (() -> Void)?
+    var onRename: ((_ oldURL: URL, _ newURL: URL) -> Void)?
     var onTurnFinished: (() -> Void)?
 
     private let session: ClaudeSession?
@@ -134,11 +135,22 @@ final class ChatModel: ObservableObject {
 
     private func handle(_ event: ChatEvent) {
         transcript.apply(event)
+        if case .toolResult(let id, let output, let isError) = event, !isError,
+            let call = transcript.toolCall(id: id), call.name == "rename",
+            let (oldURL, newURL) = ChatStream.renamePaths(from: output)
+        {
+            onRename?(oldURL, newURL)
+        }
         if case .finished = event {
             running = false
             onTurnFinished?()
             refresh()
         }
+    }
+
+    func migrateSession(to url: URL) {
+        boundURL = url
+        session?.migrateKey(to: ClaudeSession.key(for: url))
     }
 
     func newChat() {
@@ -204,7 +216,11 @@ final class ChatPane: NSView {
         return """
             You are the assistant inside the OpenVCAD desktop CAD app. The user's open document is \
             \(url.path), \(kind). Make the changes they ask for by editing that file directly; \
-            the app reloads it and re-renders the preview as soon as you save. Check your work \
+            the app reloads it and re-renders the preview as soon as you save. If the open file is \
+            named Untitled (e.g. Untitled.ml or Untitled.scad) and you first design a model in it, \
+            proactively call the `rename` tool with a short, descriptive filename (keeping the \
+            extension) and use the returned path for subsequent edits and checks; also use `rename` \
+            whenever the user asks to rename the file. Check your work \
             with the openvcad tools (meshcheck first, then section, view or verify as fits) \
             before saying a change is done. When the user wants to slice or prepare a print, \
             use the orca_* tools (orca_send_model, orca_plate, orca_presets, orca_config, \

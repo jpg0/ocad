@@ -946,6 +946,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             guard let self, let doc else { return }
             _ = self.save(doc)
         }
+        chat.onRename = { [weak self, weak doc] oldURL, newURL in
+            guard let self, let doc else { return }
+            self.handleRename(doc, from: oldURL, to: newURL)
+        }
         chat.onTurnFinished = { [weak self] in
             self?.autoReload.pollNow()
         }
@@ -1186,6 +1190,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             report(error, while: "save")
             return false
         }
+    }
+
+    private func handleRename(_ doc: Document, from oldURL: URL, to newURL: URL) {
+        guard let current = doc.watchURL,
+            current.resolvingSymlinksInPath().path == oldURL.resolvingSymlinksInPath().path
+        else { return }
+        if let diskSource = try? ModelFile.read(newURL), diskSource != doc.source {
+            doc.textView.string = diskSource
+            if let storage = doc.textView.textStorage {
+                SyntaxHighlighting.apply(to: storage, language: doc.language)
+            }
+        }
+        if doc.url != nil {
+            doc.chat.migrateSession(to: newURL)
+            doc.setURL(newURL)
+            markEdited(doc, false)
+            remember(newURL)
+            if doc === activeDocument {
+                window.representedURL = newURL
+                window.title = doc.name
+            }
+        } else {
+            doc.renameScratch(to: newURL)
+            markEdited(doc, !doc.source.isEmpty)
+            if doc === activeDocument {
+                window.title = doc.name
+            }
+        }
+        autoReload.documentSaved(doc)
     }
 
     @objc private func closeTab() {
