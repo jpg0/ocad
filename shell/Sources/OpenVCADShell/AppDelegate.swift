@@ -9,6 +9,7 @@ struct Paths {
     let kernel: URL
     let scad: URL
     let mcp: URL
+    let indexURL: URL
 
     static func resolve() -> Paths {
         let env = ProcessInfo.processInfo.environment
@@ -24,13 +25,15 @@ struct Paths {
             lib: pick(env["OPENVCAD_LIB"], bundled?.lib, root.appendingPathComponent("engine/_build/default/lib")),
             kernel: pick(env["OPENVCAD_KERNEL"], bundled?.kernel, root.appendingPathComponent("target/debug/kernel-host")),
             scad: pick(env["OPENVCAD_SCAD"], bundled?.scad, root.appendingPathComponent("target/debug/scad-import")),
-            mcp: pick(env["OPENVCAD_MCP"], bundled?.mcp, root.appendingPathComponent("target/debug/openvcad-mcp")))
+            mcp: pick(env["OPENVCAD_MCP"], bundled?.mcp, root.appendingPathComponent("target/debug/openvcad-mcp")),
+            indexURL: ProjectIndex.defaultURL)
     }
 
     var mcpConfig: String? {
         guard FileManager.default.isExecutableFile(atPath: mcp.path) else { return nil }
         let server: [String: Any] = [
-            "command": mcp.path, "args": ["--engine", engine.path, "--lib", lib.path],
+            "command": mcp.path,
+            "args": ["--engine", engine.path, "--lib", lib.path, "--index", indexURL.path],
         ]
         let config = ["mcpServers": ["openvcad": server]]
         guard let data = try? JSONSerialization.data(withJSONObject: config) else { return nil }
@@ -45,7 +48,8 @@ struct Paths {
             lib: engine.appendingPathComponent("lib"),
             kernel: resources.appendingPathComponent("Kernel/kernel-host"),
             scad: resources.appendingPathComponent("scad-import"),
-            mcp: resources.appendingPathComponent("openvcad-mcp"))
+            mcp: resources.appendingPathComponent("openvcad-mcp"),
+            indexURL: ProjectIndex.defaultURL)
         let fm = FileManager.default
         guard fm.fileExists(atPath: paths.engine.path),
             fm.fileExists(atPath: paths.kernel.path)
@@ -968,6 +972,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         chat.onTurnFinished = { [weak self] in
             self?.autoReload.pollNow()
         }
+        chat.additionalDirectories = { [weak self] in
+            self?.chatAdditionalDirectories() ?? []
+        }
+        chat.onBeforeSend = { [weak self] in
+            self?.refreshProjectIndex()
+        }
         doc.textView.delegate = self
         doc.onTitleChange = { [weak self] document in
             self?.tabStrip.refresh(document)
@@ -1018,6 +1028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         chatPane.show(doc.chat)
         if !chatPane.isHidden { chatPane.focusInput() }
         if let url = doc.url { remember(url) }
+        refreshProjectIndex()
     }
 
     private func updateBadge(for doc: Document) {
@@ -1208,6 +1219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 window.title = doc.name
             }
             remember(url)
+            refreshProjectIndex()
             status.stringValue = "saved \(url.lastPathComponent)"
             status.textColor = .secondaryLabelColor
             return true
@@ -1244,6 +1256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             }
         }
         autoReload.documentSaved(doc)
+        refreshProjectIndex()
     }
 
     @objc private func closeTab() {
@@ -1273,10 +1286,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         autoReload.documentClosed(doc)
         if documents.isEmpty {
             chatPane.show(nil)
+            refreshProjectIndex()
             window.performClose(nil)
         } else if let active = activeDocument {
             activate(active)
         }
+    }
+
+    private func refreshProjectIndex() {
+        let active = activeDocument
+        let openDocs: [OpenDocumentSnapshot] = documents.compactMap { doc in
+            guard let url = doc.watchURL else { return nil }
+            let isScratch = doc.url == nil
+            return OpenDocumentSnapshot(
+                path: url.standardizedFileURL.path,
+                name: doc.name,
+                language: doc.language,
+                isActive: doc === active,
+                isEdited: doc.isEdited,
+                isScratch: isScratch,
+                buffer: (doc.isEdited || isScratch) ? doc.source : nil)
+        }
+        let snapshot = ProjectIndex.build(openDocuments: openDocs, recentURLs: recentFiles.existingURLs())
+        try? ProjectIndex.write(snapshot, to: ProjectIndex.defaultURL)
+    }
+
+    private func chatAdditionalDirectories() -> [URL] {
+        var dirs: [URL] = []
+        for doc in documents {
+            if let dir = doc.watchURL?.deletingLastPathComponent() {
+                dirs.append(dir)
+            }
+        }
+        for url in recentFiles.existingURLs() {
+            dirs.append(url.deletingLastPathComponent())
+        }
+        let projectsDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Documents/OpenVCAD/projects", isDirectory: true)
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: projectsDir.path, isDirectory: &isDirectory),
+            isDirectory.boolValue
+        {
+            dirs.append(projectsDir)
+        }
+        var seen: Set<String> = []
+        return dirs.filter { seen.insert($0.standardizedFileURL.path).inserted }
     }
 
     private func save(_ doc: Document) -> Bool {

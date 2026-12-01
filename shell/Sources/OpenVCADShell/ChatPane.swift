@@ -27,6 +27,8 @@ final class ChatModel: ObservableObject {
     var onSave: (() -> Void)?
     var onRename: ((_ oldURL: URL, _ newURL: URL) -> Void)?
     var onTurnFinished: (() -> Void)?
+    var additionalDirectories: () -> [URL] = { [] }
+    var onBeforeSend: (() -> Void)?
 
     private let session: ClaudeSession?
     private let mcpConfig: String?
@@ -116,11 +118,13 @@ final class ChatModel: ObservableObject {
             let url = prepareURL?() ?? document.url
         else { return }
         transcript.add(.user(prompt, images: images))
+        onBeforeSend?()
         do {
             try session.send(
                 prompt, images: images, in: url.deletingLastPathComponent(),
                 systemPrompt: ChatPane.systemPrompt(for: url, language: document.language),
-                mcpConfig: mcpConfig
+                mcpConfig: mcpConfig,
+                additionalDirectories: additionalDirectories()
             ) { [weak self] event in
                 DispatchQueue.main.async { self?.handle(event) }
             }
@@ -225,8 +229,11 @@ final class ChatPane: NSView {
             before saying a change is done. When the user wants to slice or prepare a print, \
             use the orca_* tools (orca_send_model, orca_plate, orca_presets, orca_config, \
             orca_slice, orca_preview, orca_printer) to hand off to the running OrcaSlicer MCP \
-            build, leaving the final Print click to the user in OrcaSlicer. Keep replies short: \
-            the chat pane is narrow.
+            build, leaving the final Print click to the user in OrcaSlicer. You can also inspect \
+            other OpenVCAD project files and their associated chats (read-only) using \
+            list_projects, read_project_file, read_chat, and search_chats when referencing prior \
+            models or techniques, while keeping edits focused on the active document. Keep replies \
+            short: the chat pane is narrow.
             """
     }
 }

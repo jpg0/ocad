@@ -272,7 +272,8 @@ public enum ClaudeTurn {
     public static let allowedTools = "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,mcp__openvcad__*"
 
     public static func arguments(
-        resume: String?, systemPrompt: String, mcpConfig: String?, streamInput: Bool = false
+        resume: String?, systemPrompt: String, mcpConfig: String?, streamInput: Bool = false,
+        additionalDirectories: [URL] = [], fileManager: FileManager = .default
     ) -> [String] {
         var args = [
             "-p", "--output-format", "stream-json", "--verbose",
@@ -282,6 +283,17 @@ public enum ClaudeTurn {
         if streamInput { args += ["--input-format", "stream-json"] }
         if let mcpConfig { args += ["--mcp-config", mcpConfig] }
         if let resume { args += ["--resume", resume] }
+        var seen: Set<String> = []
+        for dir in additionalDirectories {
+            let path = dir.standardizedFileURL.path
+            var isDirectory: ObjCBool = false
+            guard !seen.contains(path),
+                fileManager.fileExists(atPath: path, isDirectory: &isDirectory),
+                isDirectory.boolValue
+            else { continue }
+            seen.insert(path)
+            args += ["--add-dir", path]
+        }
         return args
     }
 
@@ -333,6 +345,19 @@ public final class ClaudeSession {
 
     public static func key(for url: URL) -> String {
         "\(defaultKey).\(url.standardizedFileURL.path)"
+    }
+
+    public static func allSessionIDs(defaults: UserDefaults = .standard) -> [String: String] {
+        let prefix = "\(defaultKey)."
+        var result: [String: String] = [:]
+        for (key, value) in defaults.dictionaryRepresentation() {
+            guard key.hasPrefix(prefix), let sessionID = value as? String, !sessionID.isEmpty else { continue }
+            let rawPath = String(key.dropFirst(prefix.count))
+            guard !rawPath.isEmpty else { continue }
+            let standardized = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+            result[standardized] = sessionID
+        }
+        return result
     }
 
     public static var defaultProjectsDirectory: URL {
@@ -455,6 +480,7 @@ public final class ClaudeSession {
 
     public func send(
         _ prompt: String, images: [ChatImage] = [], in directory: URL, systemPrompt: String, mcpConfig: String?,
+        additionalDirectories: [URL] = [],
         onEvent: @escaping (ChatEvent) -> Void
     ) throws {
         let process = Process()
@@ -471,7 +497,8 @@ public final class ClaudeSession {
         process.executableURL = binary
         process.arguments = ClaudeTurn.arguments(
             resume: resumeID,
-            systemPrompt: systemPrompt, mcpConfig: mcpConfig, streamInput: !images.isEmpty)
+            systemPrompt: systemPrompt, mcpConfig: mcpConfig, streamInput: !images.isEmpty,
+            additionalDirectories: additionalDirectories)
         process.currentDirectoryURL = directory
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         process.standardInput = stdinPipe

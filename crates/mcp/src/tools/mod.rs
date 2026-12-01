@@ -2,6 +2,7 @@ pub mod geomdiff;
 pub mod leaktest;
 pub mod meshcheck;
 pub mod orca;
+pub mod projects;
 pub mod rename;
 pub mod render;
 pub mod section;
@@ -51,6 +52,10 @@ pub fn dispatch(
         "xsection" | "cross_section" | "x_section" => xsection::run(renderer, args),
         "view" => view::run(renderer, args),
         "rename" => rename::run(args).map(ToolResult::json),
+        "list_projects" => projects::list_projects(renderer, args).map(ToolResult::json),
+        "read_project_file" => projects::read_project_file(renderer, args).map(ToolResult::json),
+        "read_chat" => projects::read_chat(renderer, args).map(ToolResult::json),
+        "search_chats" => projects::search_chats(renderer, args).map(ToolResult::json),
         "orca_status" => orca::status(args).map(ToolResult::json),
         "orca_send_model" => orca::send_model(renderer, args).map(ToolResult::json),
         "orca_plate" => orca::plate(args).map(ToolResult::json),
@@ -62,7 +67,7 @@ pub fn dispatch(
         "orca_save_project" => orca::save_project(args).map(ToolResult::json),
         other => {
             return Err(format!(
-            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, or orca_*"
+            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, list_projects, read_project_file, read_chat, search_chats, or orca_*"
         ))
         }
     };
@@ -506,6 +511,53 @@ pub fn list(deg: f64) -> Value {
                     "overwrite": { "type": "boolean", "description": "Overwrite an existing file at `path` (default false)." }
                 }),
                 vec![]
+            )
+        ),
+        tool(
+            "list_projects",
+            "List OpenVCAD and OpenSCAD projects from the live Shell index, working directory, and default projects directory.",
+            plain_schema(
+                json!({
+                    "include_cwd": { "type": "boolean", "description": "Include .ocad/.ml/.scad files in the current working directory (default true)." },
+                    "include_default_dir": { "type": "boolean", "description": "Include .ocad/.ml/.scad files in ~/Documents/OpenVCAD/projects (default true)." }
+                }),
+                vec![]
+            )
+        ),
+        tool(
+            "read_project_file",
+            "Read-only access to a project's model source from the live unsaved buffer or disk.",
+            plain_schema(
+                json!({
+                    "path": { "type": "string", "description": "Path to the project file." },
+                    "source": { "type": "string", "enum": ["auto", "disk", "buffer"], "description": "Read from live unsaved buffer, disk, or auto (buffer if present, else disk)." }
+                }),
+                vec!["path"]
+            )
+        ),
+        tool(
+            "read_chat",
+            "Read the active-branch conversation transcript for a project or Claude session.",
+            plain_schema(
+                json!({
+                    "path": { "type": "string", "description": "Project file path." },
+                    "session_id": { "type": "string", "description": "Claude session UUID." },
+                    "offset": { "type": "integer", "description": "Turn offset to start from (default 0)." },
+                    "limit": { "type": "integer", "description": "Maximum turns to return (default 50)." },
+                    "include_tools": { "type": "boolean", "description": "Include tool_use and tool_result summaries (default false)." }
+                }),
+                vec![]
+            )
+        ),
+        tool(
+            "search_chats",
+            "Case-insensitive substring search across active-branch chat transcripts of indexed projects.",
+            plain_schema(
+                json!({
+                    "query": { "type": "string", "description": "Non-empty search substring." },
+                    "limit": { "type": "integer", "description": "Maximum matches to return (default 20)." }
+                }),
+                vec!["query"]
             )
         )
     ])

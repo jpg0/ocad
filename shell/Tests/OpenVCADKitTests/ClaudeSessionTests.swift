@@ -64,6 +64,34 @@ final class ClaudeSessionTests: XCTestCase {
         XCTAssertFalse(ClaudeTurn.arguments(resume: nil, systemPrompt: "p", mcpConfig: nil).contains("--resume"))
     }
 
+    func testArgumentsAppendUniqueExistingAdditionalDirectories() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("add-dir-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let dirA = tempRoot.appendingPathComponent("a", isDirectory: true)
+        let dirB = tempRoot.appendingPathComponent("b", isDirectory: true)
+        let fileC = tempRoot.appendingPathComponent("c.ml")
+        let missing = tempRoot.appendingPathComponent("missing", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try Data().write(to: fileC)
+
+        let args = ClaudeTurn.arguments(
+            resume: nil,
+            systemPrompt: "p",
+            mcpConfig: nil,
+            additionalDirectories: [dirA, dirA.appendingPathComponent("."), dirB, fileC, missing]
+        )
+
+        var added: [String] = []
+        for (index, arg) in args.enumerated() where arg == "--add-dir" && index + 1 < args.count {
+            added.append(args[index + 1])
+        }
+        XCTAssertEqual(added, [dirA.standardizedFileURL.path, dirB.standardizedFileURL.path])
+    }
+
     func testLocatePrefersTheOverrideThenKnownPlacesThenPath() {
         let home = URL(fileURLWithPath: "/h")
         XCTAssertEqual(

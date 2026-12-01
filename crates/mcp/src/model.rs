@@ -263,6 +263,7 @@ pub struct Renderer {
     pub root: Option<PathBuf>,
     pub engine_path: Option<PathBuf>,
     pub lib_dir: Option<PathBuf>,
+    pub index_path: Option<PathBuf>,
     pub backend: Backend,
     pub deg: f64,
     pub engine: EngineStatus,
@@ -285,11 +286,17 @@ impl Renderer {
             root,
             engine_path,
             lib_dir,
+            index_path: None,
             backend,
             deg,
             engine: EngineStatus::Stopped,
             cache: Vec::new(),
         })
+    }
+
+    pub fn with_index_path(mut self, index_path: Option<PathBuf>) -> Self {
+        self.index_path = index_path;
+        self
     }
 
     pub fn backend(&self, requested: Option<&str>) -> Result<Backend> {

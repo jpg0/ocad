@@ -27,6 +27,7 @@ OPTIONS:
     --engine <PATH>    The Engine binary (default: $OPENVCAD_ENGINE, then
                        <root>/engine/_build/default/bin/serve.bc).
     --lib <DIR>        The Engine's library directory (default: $OPENVCAD_LIB).
+    --index <PATH>     Projects index JSON (default: $OPENVCAD_PROJECT_INDEX).
     --backend <NAME>   vcad or occt (default: whichever this build prefers).
     --deg <DEGREES>    Default tessellation tolerance (default: 15).
     --exec <TOOL> <J>  Run one tool with JSON arguments and print the result.
@@ -36,8 +37,8 @@ OPTIONS:
 Without --exec this speaks the Model Context Protocol on stdin/stdout.
 
 The tools are: render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view,
-rename, orca_status, orca_send_model, orca_plate, orca_presets, orca_config, orca_slice, orca_preview,
-orca_printer, orca_save_project.
+rename, list_projects, read_project_file, read_chat, search_chats, orca_status, orca_send_model,
+orca_plate, orca_presets, orca_config, orca_slice, orca_preview, orca_printer, orca_save_project.
 ";
 
 fn main() -> ExitCode {
@@ -54,6 +55,7 @@ fn run() -> Result<ExitCode> {
     let mut root: Option<PathBuf> = None;
     let mut engine: Option<PathBuf> = None;
     let mut lib: Option<PathBuf> = None;
+    let mut index: Option<PathBuf> = None;
     let mut backend: Option<Backend> = None;
     let mut deg: f64 = 15.0;
     let mut exec: Option<(String, String)> = None;
@@ -64,6 +66,7 @@ fn run() -> Result<ExitCode> {
             "--root" => root = Some(PathBuf::from(value(&mut args, "--root")?)),
             "--engine" => engine = Some(PathBuf::from(value(&mut args, "--engine")?)),
             "--lib" => lib = Some(PathBuf::from(value(&mut args, "--lib")?)),
+            "--index" => index = Some(PathBuf::from(value(&mut args, "--index")?)),
             "--backend" => {
                 let name = value(&mut args, "--backend")?;
                 backend = Some(
@@ -96,8 +99,13 @@ fn run() -> Result<ExitCode> {
         }
     }
 
+    let index = index.or_else(|| {
+        std::env::var_os("OPENVCAD_PROJECT_INDEX")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    });
     let backend = backend.unwrap_or_else(kernel_host::default_backend);
-    let mut renderer = model::Renderer::new(root, engine, lib, backend, deg)?;
+    let mut renderer = model::Renderer::new(root, engine, lib, backend, deg)?.with_index_path(index);
 
     if let Some((tool, payload)) = exec {
         let value: serde_json::Value =
