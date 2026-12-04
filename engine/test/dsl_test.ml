@@ -262,6 +262,17 @@ let test_text_validation () =
   raises "text control" "U+0009" (fun () -> text ~text:"A\tB" ~size:10. ());
   raises "text3d height" "height" (fun () -> text3d ~text:"A" ~size:10. ~height:0. ())
 
+let test_import_step () =
+  let s = import_step "/tmp/part.step" in
+  let json = to_request s in
+  if not (contains json {|"type":"StepImport"|}) then (
+    Printf.printf "FAIL import_step type: %s\n" json;
+    exit 1);
+  if not (contains json {|"path":"/tmp/part.step"|}) then (
+    Printf.printf "FAIL import_step path: %s\n" json;
+    exit 1);
+  raises "import_step empty" "must not be empty" (fun () -> import_step "   ")
+
 let () =
   test_centred ();
   test_anchor ();
@@ -280,4 +291,5 @@ let () =
   test_golden_text ();
   test_golden_text3d ();
   test_text_validation ();
+  test_import_step ();
   print_endline "dsl_test: all passed"

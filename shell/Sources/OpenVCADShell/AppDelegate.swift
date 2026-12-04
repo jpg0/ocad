@@ -408,6 +408,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let recentItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
         recentItem.submenu = recentMenu
         menu.addItem(recentItem)
+        menu.addItem(commandItem(
+            "Import STEP…", #selector(importStep), key: "i", modifiers: [.command, .shift]))
 
         menu.addItem(.separator())
         menu.addItem(commandItem("Save", #selector(saveModel), key: "s"))
@@ -1152,6 +1154,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             self?.open(url)
+        }
+    }
+
+    @objc private func importStep() {
+        let panel = NSOpenPanel()
+        panel.title = "Import STEP"
+        panel.allowedContentTypes = ["step", "stp"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowsOtherFileTypes = true
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            let source = StepImport.wrapperModel(for: url)
+            let name = StepImport.suggestedDocumentName(for: url)
+            self?.addDocument(
+                .openvcad, source: source, url: nil, edited: true, suggestedName: name)
         }
     }
 

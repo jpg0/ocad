@@ -189,6 +189,7 @@ and node =
   | Affine of float list * shape
   | Edge_blend of { child : shape; treatments : treatment list; trimcorners : bool }
   | Polyhedron of vec list * int list list
+  | Step_import of string
   | Sweep of {
       profile : profile;
       spine : spine;
@@ -514,6 +515,10 @@ let polyhedron ?anchor ?orient ~points ~faces () =
     faces;
   place ?anchor ?orient (mk (Polyhedron (points, faces)) (box_of_points points))
 
+let import_step ?anchor ?orient path =
+  if String.trim path = "" then invalid_arg "Openvcad.import_step: path must not be empty";
+  place ?anchor ?orient (mk (Step_import path) (box (v 0. 0. 0.) (v 0. 0. 0.)))
+
 let sweep ?anchor ?orient ?(closed = false) ?(caps = Flat_caps) ~profile ~spine () =
   (match profile with
   | Profile_points pts ->
@@ -800,6 +805,8 @@ let to_request ?(deg = 15.) (shape : shape) : string =
                (List.map
                   (fun f -> "[" ^ String.concat "," (List.map string_of_int f) ^ "]")
                   faces))
+      | Step_import path ->
+          Printf.sprintf {|{"type":"StepImport","path":%s}|} (json_string path)
       | Sweep { profile; spine; closed; caps } ->
           let vec3 p = Printf.sprintf "[%s,%s,%s]" (num p.x) (num p.y) (num p.z) in
           let prof_json =

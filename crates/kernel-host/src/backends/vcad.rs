@@ -108,9 +108,10 @@ fn eval(tree: &Tree, id: NodeId, memo: &mut HashMap<NodeId, Solid>) -> Result<So
         | Op::Affine { .. }
         | Op::Sweep { .. }
         | Op::Loft { .. }
-        | Op::Polyhedron { .. } => {
+        | Op::Polyhedron { .. }
+        | Op::StepImport { .. } => {
             return Err(anyhow!(
-                "the vcad backend has no implementation for 2D geometry, text, extrusion, offset, resize, projection, hull, sweep, loft or polyhedron; this op needs the OpenCascade backend: run kernel-host with --backend occt, and see --backends for whether this build has it"
+                "the vcad backend has no implementation for 2D geometry, text, extrusion, offset, resize, projection, hull, sweep, loft, polyhedron or step import; this op needs the OpenCascade backend: run kernel-host with --backend occt, and see --backends for whether this build has it"
             ));
         }
     };

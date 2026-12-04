@@ -58,6 +58,8 @@ val text : ?font:string -> ?anchor:vec -> ?orient:vec -> text:string -> size:flo
 val polyhedron :
   ?anchor:vec -> ?orient:vec -> points:vec list -> faces:int list list -> unit -> shape
 
+val import_step : ?anchor:vec -> ?orient:vec -> string -> shape
+
 val union : shape list -> shape
 val intersection : shape list -> shape
 

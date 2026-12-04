@@ -159,6 +159,9 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         top: Option<LoftRim>,
     },
+    StepImport {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -418,7 +421,8 @@ impl Op {
             | Op::Affine { .. }
             | Op::Sweep { .. }
             | Op::Loft { .. }
-            | Op::Polyhedron { .. } => return None,
+            | Op::Polyhedron { .. }
+            | Op::StepImport { .. } => return None,
         };
         Some(op)
     }

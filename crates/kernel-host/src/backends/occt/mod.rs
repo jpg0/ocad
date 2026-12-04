@@ -16,6 +16,7 @@ mod projection;
 mod resize;
 mod revolve;
 mod sketch;
+mod step;
 mod sweep;
 pub(crate) mod text;
 #[cfg(test)]
@@ -223,6 +224,7 @@ fn eval(tree: &Tree, id: NodeId, state: &mut Eval) -> Result<Shape> {
             )?
         }
         Op::Polyhedron { points, faces } => polyhedron::polyhedron(points, faces)?,
+        Op::StepImport { path } => step::read_step(path)?,
     };
     state.memo.insert(id, clone_shape(&shape));
     Ok(shape)
