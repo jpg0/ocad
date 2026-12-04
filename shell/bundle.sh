@@ -5,7 +5,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$here"
 
 configuration="${CONFIGURATION:-release}"
-app="$here/OpenVCAD.app"
+app="$here/OCAD.app"
 root="$here/.."
 
 cargo_flags=()
@@ -16,7 +16,7 @@ fi
 engine="$root/engine/_build/default"
 kernel="$root/target/$configuration/kernel-host"
 scad="$root/target/$configuration/scad-import"
-mcp="$root/target/$configuration/openvcad-mcp"
+mcp="$root/target/$configuration/ocad-mcp"
 
 for binary in "$engine/bin/serve.exe" "$engine/bin/worker.exe"; do
     if [ ! -f "$binary" ]; then
@@ -57,14 +57,14 @@ bin="$(swift build -c "$configuration" --show-bin-path)"
     CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
         cargo build ${cargo_flags[@]+"${cargo_flags[@]}"} -p kernel-host --features occt-builtin
     CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
-        cargo build ${cargo_flags[@]+"${cargo_flags[@]}"} -p scad-import -p openvcad-mcp
+        cargo build ${cargo_flags[@]+"${cargo_flags[@]}"} -p scad-import -p ocad-mcp
 )
 require_occt "$kernel"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" \
     "$app/Contents/Resources/Engine/lib/stdlib" "$app/Contents/Resources/Kernel"
-cp "$bin/OpenVCAD" "$app/Contents/MacOS/OpenVCAD"
+cp "$bin/OCAD" "$app/Contents/MacOS/OCAD"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 build_ts="$(date +%Y%m%d.%H%M%S)"
 build_num="$(date +%Y%m%d%H%M%S)"
@@ -77,21 +77,21 @@ cp -R "$engine/lib/." "$app/Contents/Resources/Engine/lib/"
 cp "$stdlib"/*.cmi "$app/Contents/Resources/Engine/lib/stdlib/"
 cp "$kernel" "$app/Contents/Resources/Kernel/kernel-host"
 cp "$scad" "$app/Contents/Resources/scad-import"
-cp "$mcp" "$app/Contents/Resources/openvcad-mcp"
+cp "$mcp" "$app/Contents/Resources/ocad-mcp"
 
 sign() {
     codesign --force --sign - "$1" >/dev/null 2>&1 \
         || echo "note: could not sign $1" >&2
 }
 
-for nested in "Engine/serve.exe" "Engine/worker.exe" "Kernel/kernel-host" "scad-import" "openvcad-mcp"; do
+for nested in "Engine/serve.exe" "Engine/worker.exe" "Kernel/kernel-host" "scad-import" "ocad-mcp"; do
     sign "$app/Contents/Resources/$nested"
 done
 sign "$app"
 require_occt "$app/Contents/Resources/Kernel/kernel-host"
 
-install_dir="${OPENVCAD_INSTALL_DIR:-/Applications}"
-installed="$install_dir/OpenVCAD.app"
+install_dir="${OCAD_INSTALL_DIR:-/Applications}"
+installed="$install_dir/OCAD.app"
 rm -rf "$installed"
 cp -R "$app" "$installed"
 

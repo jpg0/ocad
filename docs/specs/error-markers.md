@@ -18,10 +18,10 @@ declared subset is refused *by name with a source position*.
 None of that reaches the Shell as data. The CLI flattens the `Diag` to a string
 (`crates/scad-import/src/main.rs:98`, `:140-142`) and prefixes it
 (`:73`); `ScadImporter.run` throws the whole string
-(`shell/Sources/OpenVCADKit/ScadImport.swift:67-71`); `Pipeline` wraps it as
-`OpenVCADError.openSCAD(message:)` (`shell/Sources/OpenVCADKit/Pipeline.swift:20-21`);
+(`shell/Sources/OCADKit/ScadImport.swift:67-71`); `Pipeline` wraps it as
+`OCADError.openSCAD(message:)` (`shell/Sources/OCADKit/Pipeline.swift:20-21`);
 `present(error:for:)` puts it in the status line
-(`shell/Sources/OpenVCADShell/AppDelegate.swift:580-584`).
+(`shell/Sources/OCADShell/AppDelegate.swift:580-584`).
 
 So today the position **is** visible — as text, in one red line at the bottom of
 the window, replaced by the next keystroke — and never as a value the editor can
@@ -113,7 +113,7 @@ are the only source of a marker.
 ### Rendering in a plain text view with no gutter
 
 The editor is a plain `NSTextView` in an `NSScrollView` with no ruler and no
-line numbers (`shell/Sources/OpenVCADShell/Documents.swift:21-41`), so there is
+line numbers (`shell/Sources/OCADShell/Documents.swift:21-41`), so there is
 no margin to put a mark in and nothing to hang one off. The marker is drawn in
 the text:
 
@@ -223,7 +223,7 @@ What exists today, and what is missing:
 - **Evaluation and flattening errors carry no position at all.** The diagnostic
   JSON has only `phase` and `message` (`host.ml:38-40`), and the Shell's
   `Diagnostic` decodes only those two
-  (`shell/Sources/OpenVCADKit/Engine.swift:48-51`). A runtime `invalid_arg`
+  (`shell/Sources/OCADKit/Engine.swift:48-51`). A runtime `invalid_arg`
   raised inside the DSL has no location to report, and the phase names — `parse`,
   `eval`, `flatten`, `typecheck`, `error`, `timeout`, `crash` — say only which
   stage failed.
@@ -235,7 +235,7 @@ To mark a `.ocad` you would need all three of:
    in `Pipeline.swift:51-58`.
 2. Parse and typecheck to project `loc_start` into them, remembering that the
    evaluated source is the user's buffer wrapped in a one-line prefix
-   (`host.ml:64`, `"let __model = let open Openvcad in (%s)"`) and suffixed with
+   (`host.ml:64`, `"let __model = let open Ocad in (%s)"`) and suffixed with
    `"\n;;\n"` (`host.ml:13`). Line numbers therefore coincide with the buffer's,
    but **columns on the first line are shifted by the length of that prefix** —
    a marker for an error on line 1 would sit to the right of where the user is
@@ -251,9 +251,9 @@ implementation.
 
 ## Where it lives
 
-Per ADR-0011, the logic is in `OpenVCADKit` and the drawing is AppKit.
+Per ADR-0011, the logic is in `OCADKit` and the drawing is AppKit.
 
-`OpenVCADKit`:
+`OCADKit`:
 
 - `SourcePosition` (`line`, `col`) and the decode of the `--diagnostics json`
   fields, shared with the console (`console.md`).
@@ -263,7 +263,7 @@ Per ADR-0011, the logic is in `OpenVCADKit` and the drawing is AppKit.
   `NSRange`, including the two past-the-end cases and the absent-position case.
   This is pure Foundation over a `String`, so it is covered by `swift test`.
 
-`OpenVCADShell`:
+`OCADShell`:
 
 - Applying the two temporary attributes and the tooltip, and re-applying them
   when the buffer or the marker changes.
@@ -293,7 +293,7 @@ Per ADR-0011, the logic is in `OpenVCADKit` and the drawing is AppKit.
 
 ## Validation
 
-Headless, in `shell/Tests/OpenVCADKitTests/` against the real binaries, plus the
+Headless, in `shell/Tests/OCADKitTests/` against the real binaries, plus the
 front-end's own tests:
 
 - `crates/scad-import/tests/diagnostics_json.rs`: a parse error emits

@@ -8,7 +8,7 @@ use crate::orca::http::{self, url_encode, HttpResponse};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const LONG_READ_TIMEOUT: Duration = Duration::from_secs(130);
-const CLIENT_NAME: &str = "OpenVCAD";
+const CLIENT_NAME: &str = "OCAD";
 
 pub struct OrcaClient {
     conn: Connection,
@@ -484,7 +484,7 @@ mod tests {
 
         let reqs = handle.join().unwrap();
         assert!(reqs[0].contains("X-Api-Token: secret\r\n"));
-        assert!(reqs[0].contains("X-OrcaSlicer-MCP-Client: OpenVCAD\r\n"));
+        assert!(reqs[0].contains("X-OrcaSlicer-MCP-Client: OCAD\r\n"));
         assert!(reqs[2].starts_with("PUT /api/v1/config?slot=1 HTTP/1.1\r\n"));
     }
 

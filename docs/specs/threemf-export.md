@@ -16,7 +16,7 @@ which writes 3MF: an inspected export from the OpenSCAD 2026.03.01 installed at
 metadata, and production UUIDs. It has no thumbnails, no PrintTicket and no
 components tree. That is the bar: a file a slicer accepts, from a Shell that
 today can only offer `exportSTL`
-(`shell/Sources/OpenVCADShell/AppDelegate.swift:845`).
+(`shell/Sources/OCADShell/AppDelegate.swift:845`).
 
 **ADR-0004 defers 3MF export, so shipping this requires an amendment.** ADR-0004
 reads: "Operations vcad lacks (e.g. 2D offset, hull, minkowski, 3MF export) are
@@ -46,7 +46,7 @@ reader looks before adding a Kernel-side export.
 
 The second half of the problem is fidelity. Our `Mesh` is **not welded**:
 `Mesh(binarySTL:)` appends three fresh vertices per triangle
-(`shell/Sources/OpenVCADKit/Mesh.swift:33-49`), so no edge is shared and no
+(`shell/Sources/OCADKit/Mesh.swift:33-49`), so no edge is shared and no
 manifold test is possible. 3MF Core §4.1 requires a `type="model"` mesh to have
 manifold edges, consistent triangle orientation and outward-facing normals, so
 the export must weld before it can even ask the question. And when the answer is
@@ -100,7 +100,7 @@ This is the whole model part, with the mesh elided:
 <?xml version="1.0" encoding="UTF-8"?>
 <model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="millimeter">
   <metadata name="Title" preserve="1">cube.scad</metadata>
-  <metadata name="Application" preserve="1">OpenVCAD</metadata>
+  <metadata name="Application" preserve="1">OCAD</metadata>
   <metadata name="CreationDate" preserve="1">2026-10-15T03:07:30Z</metadata>
   <resources>
     <basematerials id="1">
@@ -136,7 +136,7 @@ each:
   is exactly the silent assumption this project rejects. Our Mesh is in
   millimetres: the corpus comparisons are mm³ (`docs/openscad-corpus.md:268`) and
   a `cube ~size:(v 20. 20. 20.)` renders to bounds ±10
-  (`shell/Tests/OpenVCADKitTests/PipelineTests.swift:63-65`).
+  (`shell/Tests/OCADKitTests/PipelineTests.swift:63-65`).
 - No `xml:lang`. §2.3.5 makes it optional and the only free-text values are a
   file name and two fixed strings.
 - `<metadata>` for `Title`, `Application` and `CreationDate`, in that order,
@@ -144,13 +144,13 @@ each:
   and §3.4.1 forbids two elements with the same name, so these are the only
   three.
   - `Title` is the document's name (`Document.name`,
-    `shell/Sources/OpenVCADShell/Documents.swift:50`): the file's last path
+    `shell/Sources/OCADShell/Documents.swift:50`): the file's last path
     component, or the suggested name, or `Untitled.ocad`/`Untitled.scad`
-    (`shell/Sources/OpenVCADKit/DocumentLanguage.swift:21`).
-  - `Application` is exactly `OpenVCAD` — never a string that names or
+    (`shell/Sources/OCADKit/DocumentLanguage.swift:21`).
+  - `Application` is exactly `OCAD` — never a string that names or
     impersonates OpenSCAD, which is what §3.4.1's `Application` is for. It
     carries no version suffix: the value must be identical whether the Shell
-    runs from `OpenVCAD.app` or as the bare binary `swift run` starts
+    runs from `OCAD.app` or as the bare binary `swift run` starts
     (`shell/README.md:45-49`), and only the bundle has
     `CFBundleShortVersionString` (`shell/Info.plist`).
   - `CreationDate` is the moment of the export, UTC, ISO-8601, second precision,
@@ -161,8 +161,8 @@ each:
   outputting an object no `<item>` references).
 - One `<basematerials id="1">` with one `<base name="Default" displaycolor="#217399FF"/>`.
   §5.1 requires both attributes on `<base>` and §5.1.1 the `#RRGGBBAA` form. The
-  colour is the OpenVCAD badge blue — `Badge.openvcad`, sRGB
-  (0.13, 0.45, 0.60) at `shell/Sources/OpenVCADShell/Documents.swift:126`,
+  colour is the OCAD badge blue — `Badge.ocad`, sRGB
+  (0.13, 0.45, 0.60) at `shell/Sources/OCADShell/Documents.swift:126`,
   rounded per channel to 8-bit hex — so the exported default material is the
   same blue the editor badge uses for a Model, not OpenSCAD's yellow.
 - One `<object id="2" type="model" pid="1" pindex="0">` with a direct `<mesh>`
@@ -194,7 +194,7 @@ The XML is UTF-8 with an encoding declaration, no DTD (§2.3.2 rules 1 and 2).
 ### Welding
 
 Welding is pure mesh logic and lives in the Kit, next to the other Mesh
-properties, in `shell/Sources/OpenVCADKit/Mesh.swift` — not in the 3MF file —
+properties, in `shell/Sources/OCADKit/Mesh.swift` — not in the 3MF file —
 because it is a property of a Mesh, not of a container.
 
 Two vertices are the same vertex when their three `Float` coordinates have
@@ -273,7 +273,7 @@ Keeping step 5 to edges used by exactly two triangles is what makes the three
 counts say three different things: a missing triangle produces open edges and no
 orientation complaint, a flipped triangle produces orientation complaints and no
 open edges, and a duplicated triangle produces overused edges. Measured on the
-welded unit cube of `shell/Tests/OpenVCADKitTests/STLTests.swift:5-23`:
+welded unit cube of `shell/Tests/OCADKitTests/STLTests.swift:5-23`:
 
 | cube | open | overused | inconsistent |
 |---|---|---|---|
@@ -286,7 +286,7 @@ welded unit cube of `shell/Tests/OpenVCADKitTests/STLTests.swift:5-23`:
 not a certificate: §4.1 also wants outward-facing normals, and an unfused union
 of two overlapping closed solids passes all three counts while being wrong
 geometry. Outward-facing normals are covered separately and cheaply by the sign
-of `Mesh.volume` (`shell/Sources/OpenVCADKit/Mesh.swift:63-75`), because §4.1
+of `Mesh.volume` (`shell/Sources/OCADKit/Mesh.swift:63-75`), because §4.1
 says meshes with negative volume "will not be printed (or will become voids)".
 Self-intersection is a §4.1 SHOULD and is not tested.
 
@@ -304,7 +304,7 @@ is expected to be faster, which is unverified here.
 
 The writer returns the file, the triangle count and a list of plain-string
 degradations, the same shape as `Render.degradations`
-(`shell/Sources/OpenVCADKit/Pipeline.swift:6`). The strings are exact:
+(`shell/Sources/OCADKit/Pipeline.swift:6`). The strings are exact:
 
 | condition | string |
 |---|---|
@@ -432,15 +432,15 @@ which language it shows, exactly as the STL export does not
 
 ## Where it lives
 
-Per ADR-0011, all of the logic is `OpenVCADKit`, and the AppKit side is wiring.
+Per ADR-0011, all of the logic is `OCADKit`, and the AppKit side is wiring.
 
 | piece | home | what |
 |---|---|---|
-| welding, the manifold counts, `MeshTopology` | `shell/Sources/OpenVCADKit/Mesh.swift` | pure mesh logic beside `bounds` and `volume`; testable without a file, a Kernel or a container |
-| the stored ZIP | `shell/Sources/OpenVCADKit/Zip.swift` | CRC-32 and the local/central/end headers; knows nothing about 3MF |
-| the parts, the XML, the verdict | `shell/Sources/OpenVCADKit/ThreeMF.swift` | `ThreeMF.write(_ mesh:title:created:) throws -> ThreeMFExport`, carrying `data`, `triangles` and `degradations` |
-| the re-render | `shell/Sources/OpenVCADKit/Pipeline.swift` | `export3MF(source:language:to:)`, beside `exportSTL` |
-| the command, the panel, the line | `shell/Sources/OpenVCADShell/AppDelegate.swift` | a menu item, an `NSSavePanel`, one `status.stringValue` and one console entry |
+| welding, the manifold counts, `MeshTopology` | `shell/Sources/OCADKit/Mesh.swift` | pure mesh logic beside `bounds` and `volume`; testable without a file, a Kernel or a container |
+| the stored ZIP | `shell/Sources/OCADKit/Zip.swift` | CRC-32 and the local/central/end headers; knows nothing about 3MF |
+| the parts, the XML, the verdict | `shell/Sources/OCADKit/ThreeMF.swift` | `ThreeMF.write(_ mesh:title:created:) throws -> ThreeMFExport`, carrying `data`, `triangles` and `degradations` |
+| the re-render | `shell/Sources/OCADKit/Pipeline.swift` | `export3MF(source:language:to:)`, beside `exportSTL` |
+| the command, the panel, the line | `shell/Sources/OCADShell/AppDelegate.swift` | a menu item, an `NSSavePanel`, one `status.stringValue` and one console entry |
 
 `Zip.swift` is written fresh rather than lifted from the submodule precedent: it
 takes a list of entries instead of one, and it has no 64-byte alignment padding,
@@ -448,7 +448,7 @@ because that padding is USDZ's requirement and not 3MF's. `VcadApp` is not
 linked and not modified.
 
 The Shell's part is small enough to be verified by reading it, which matters
-because `OpenVCADShell` has no tests (`shell/README.md:122-123`).
+because `OCADShell` has no tests (`shell/README.md:122-123`).
 
 ## Not in this feature
 
@@ -484,7 +484,7 @@ because `OpenVCADShell` has no tests (`shell/README.md:122-123`).
 ## Validation
 
 Headless, in `swift test`, in a new
-`shell/Tests/OpenVCADKitTests/ThreeMFTests.swift` (the existing `STLTests.swift`
+`shell/Tests/OCADKitTests/ThreeMFTests.swift` (the existing `STLTests.swift`
 keeps its cases). The Engine and Kernel must be built, skipped with a message
 otherwise, as `PipelineTests` does (`PipelineTests.swift:19-22`).
 
@@ -545,7 +545,7 @@ otherwise, as `PipelineTests` does (`PipelineTests.swift:19-22`).
    check that keeps us honest about interoperability: the real
    OpenSCAD is ground truth this project already trusts over its own output.
 
-Needing a human at the screen, because `OpenVCADShell` has no tests:
+Needing a human at the screen, because `OCADShell` has no tests:
 
 - File ▸ Export 3MF… opens a save sheet titled **Export 3MF** with `model.3mf`
   in the name field and a `.3mf` extension enforced.

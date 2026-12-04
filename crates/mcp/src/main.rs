@@ -15,19 +15,19 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const HELP: &str = "\
-openvcad-mcp -- render and verify OpenVCAD and OpenSCAD models over MCP.
+ocad-mcp -- render and verify OCAD and OpenSCAD models over MCP.
 
 USAGE:
-    openvcad-mcp [OPTIONS]
-    openvcad-mcp [OPTIONS] --exec <tool> '<json-args>'
+    ocad-mcp [OPTIONS]
+    ocad-mcp [OPTIONS] --exec <tool> '<json-args>'
 
 OPTIONS:
-    --root <DIR>       The OpenVCAD checkout (default: $OPENVCAD_ROOT, then an
+    --root <DIR>       The OCAD checkout (default: $OCAD_ROOT, then an
                        ancestor of the working directory).
-    --engine <PATH>    The Engine binary (default: $OPENVCAD_ENGINE, then
+    --engine <PATH>    The Engine binary (default: $OCAD_ENGINE, then
                        <root>/engine/_build/default/bin/serve.bc).
-    --lib <DIR>        The Engine's library directory (default: $OPENVCAD_LIB).
-    --index <PATH>     Projects index JSON (default: $OPENVCAD_PROJECT_INDEX).
+    --lib <DIR>        The Engine's library directory (default: $OCAD_LIB).
+    --index <PATH>     Projects index JSON (default: $OCAD_PROJECT_INDEX).
     --backend <NAME>   vcad or occt (default: whichever this build prefers).
     --deg <DEGREES>    Default tessellation tolerance (default: 15).
     --exec <TOOL> <J>  Run one tool with JSON arguments and print the result.
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("openvcad-mcp: {error:#}");
+            eprintln!("ocad-mcp: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -92,7 +92,7 @@ fn run() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             "-V" | "--version" => {
-                println!("openvcad-mcp {}", env!("CARGO_PKG_VERSION"));
+                println!("ocad-mcp {}", env!("CARGO_PKG_VERSION"));
                 return Ok(ExitCode::SUCCESS);
             }
             other => bail!("unknown argument {other:?} (try --help)"),
@@ -100,7 +100,7 @@ fn run() -> Result<ExitCode> {
     }
 
     let index = index.or_else(|| {
-        std::env::var_os("OPENVCAD_PROJECT_INDEX")
+        std::env::var_os("OCAD_PROJECT_INDEX")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     });

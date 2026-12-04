@@ -64,7 +64,7 @@ pub fn compare(
         gained_tree = treeops::mask_band(&gained_tree, lo, hi);
     }
 
-    if let Some(directory) = std::env::var_os("OPENVCAD_MCP_DUMP") {
+    if let Some(directory) = std::env::var_os("OCAD_MCP_DUMP") {
         let directory = std::path::PathBuf::from(directory);
         let _ = std::fs::write(
             directory.join("a.tree.json"),

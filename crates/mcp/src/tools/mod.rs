@@ -146,7 +146,7 @@ pub fn list(deg: f64) -> Value {
     json!([
         tool(
             "render",
-            "Render an OpenVCAD (.ml/.ocad) or OpenSCAD (.scad) model to a mesh and report \
+            "Render an OCAD (.ml/.ocad) or OpenSCAD (.scad) model to a mesh and report \
              its triangle count, bounds, volume and Kernel fidelity. Use this first to confirm \
              the model evaluates; every other tool renders through the same path.",
             schema(
@@ -411,7 +411,7 @@ pub fn list(deg: f64) -> Value {
         ),
         tool(
             "orca_send_model",
-            "Export the OpenVCAD or OpenSCAD model to a binary STL and load it onto the plate in OrcaSlicer.",
+            "Export the OCAD or OpenSCAD model to a binary STL and load it onto the plate in OrcaSlicer.",
             schema(
                 json!({
                     "out": { "type": "string", "description": "Optional path to write the exported STL (defaults to a temporary file)." },
@@ -515,11 +515,11 @@ pub fn list(deg: f64) -> Value {
         ),
         tool(
             "list_projects",
-            "List OpenVCAD and OpenSCAD projects from the live Shell index, working directory, and default projects directory.",
+            "List OCAD and OpenSCAD projects from the live Shell index, working directory, and default projects directory.",
             plain_schema(
                 json!({
                     "include_cwd": { "type": "boolean", "description": "Include .ocad/.ml/.scad files in the current working directory (default true)." },
-                    "include_default_dir": { "type": "boolean", "description": "Include .ocad/.ml/.scad files in ~/Documents/OpenVCAD/projects (default true)." }
+                    "include_default_dir": { "type": "boolean", "description": "Include .ocad/.ml/.scad files in ~/Documents/OCAD/projects (default true)." }
                 }),
                 vec![]
             )
@@ -608,7 +608,7 @@ fn base_properties(deg: f64) -> Map<String, Value> {
     );
     properties.insert(
         "language".into(),
-        json!({ "type": "string", "enum": ["openvcad", "openscad"], "description": "Needed for inline source; inferred from the extension for a path." }),
+        json!({ "type": "string", "enum": ["ocad", "openscad"], "description": "Needed for inline source; inferred from the extension for a path." }),
     );
     properties.insert(
         "defines".into(),

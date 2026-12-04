@@ -1,6 +1,6 @@
 # AGENTS.md
 
-OpenVCAD is a code-first desktop CAD app: OCaml **Models** evaluate to a
+OCAD is a code-first desktop CAD app: OCaml **Models** evaluate to a
 **Geometry tree**, the Rust **Kernel** (vcad or OpenCascade) tessellates it to a
 **Mesh**, and a macOS AppKit **Shell** shows a live preview.
 
@@ -40,7 +40,7 @@ The Shell needs the Engine and Kernel built first:
 (cd engine && dune build)               # Engine (OCaml)
 cargo build -p scad-import
 cargo build -p kernel-host
-(cd shell && swift run OpenVCAD)
+(cd shell && swift run OCAD)
 ```
 
 `kernel-host` builds with `occt-builtin` by default (ADR-0018), so plain builds
@@ -57,7 +57,7 @@ vcad-only.
 | `crates/kernel-host` | Rust: Geometry tree → Mesh via the selected Kernel backend (vcad or OpenCascade; ADR-0015, ADR-0018) |
 | `crates/scad-import` | Rust: `.scad` → Geometry tree front-end |
 | `engine/` | OCaml: the Modelling DSL + the warm evaluator pool |
-| `shell/` | Swift/AppKit app; `OpenVCADKit` is AppKit-free and headless-testable |
+| `shell/` | Swift/AppKit app; `OCADKit` is AppKit-free and headless-testable |
 | `third_party/vcad` | pinned submodule (the kernel); its own workspace |
 | `third_party/freetype` | pinned submodule: the FreeType OCCT's text is built against |
 | `docs/adr/` | architecture decisions — read before changing a design |

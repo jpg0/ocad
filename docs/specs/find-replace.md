@@ -14,7 +14,7 @@ hand is slow and error-prone.
 
 Both languages are edited in the same text view — a `Document` builds one
 `EditorTextView` and one `NSScrollView` whatever its language
-(`shell/Sources/OpenVCADShell/Documents.swift:21-44`) — so one wiring serves both
+(`shell/Sources/OCADShell/Documents.swift:21-44`) — so one wiring serves both
 and nothing about searching depends on the language.
 
 ## Behaviour
@@ -33,7 +33,7 @@ and nothing about searching depends on the language.
   is small: the editor is already the shape `NSTextFinder` wants — an
   `NSScrollView` wrapping the text view, no custom `NSTextStorage`, and
   highlighting that applies attributes only
-  (`shell/Sources/OpenVCADShell/SyntaxHighlighting.swift:47-61`).
+  (`shell/Sources/OCADShell/SyntaxHighlighting.swift:47-61`).
 - `incrementalSearchingEnabled` is set to `true` explicitly, so the bar
   highlights matches as the query is typed. It is set rather than relied on,
   because AppKit's default is not documented (unverified).
@@ -54,7 +54,7 @@ and nothing about searching depends on the language.
 ### The Edit menu
 
 Add a **Find** submenu to the Edit menu, after Select All and behind its own
-separator (`shell/Sources/OpenVCADShell/AppDelegate.swift:305-317`). It follows
+separator (`shell/Sources/OCADShell/AppDelegate.swift:305-317`). It follows
 the submenu pattern already used for Open Recent (`AppDelegate.swift:288-293`)
 and Kernel (`AppDelegate.swift:325-330`).
 
@@ -174,11 +174,11 @@ Replace is **undoable**, and per document.
 
 ## Where it lives
 
-Entirely in `OpenVCADShell`: `Documents.swift` sets `usesFindBar` and
+Entirely in `OCADShell`: `Documents.swift` sets `usesFindBar` and
 `incrementalSearchingEnabled` where the text view is built, and `AppDelegate`
 adds the Find submenu.
 
-**There is no `OpenVCADKit` logic, and that is deliberate.** ADR-0011's default is
+**There is no `OCADKit` logic, and that is deliberate.** ADR-0011's default is
 Kit logic with thin AppKit wiring, but here the behaviour *is* AppKit's text
 system operating on the live `NSTextView`. Re-implementing search over a
 Foundation copy of the string in the Kit would be a second, divergent search over
@@ -208,10 +208,10 @@ feature.
 ## Validation
 
 There is no headless test, and this spec says so rather than inventing one. The
-behaviour is `NSTextView` + `NSTextFinder` inside AppKit, and `OpenVCADKit` — the
+behaviour is `NSTextView` + `NSTextFinder` inside AppKit, and `OCADKit` — the
 half `swift test` can run — has no part in it (ADR-0011;
 `shell/README.md:81-83`). No Kit file should change for this feature; a diff
-appearing under `OpenVCADKit` is the signal that it was built in the wrong place.
+appearing under `OCADKit` is the signal that it was built in the wrong place.
 
 What must exist instead:
 

@@ -13,14 +13,14 @@ use crate::engine::{default_engine_path, default_lib_path, Engine, EvalError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
-    Openvcad,
+    Ocad,
     Openscad,
 }
 
 impl Language {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "openvcad" | "ocad" | "ml" | "ocaml" => Some(Self::Openvcad),
+            "ocad" | "ml" | "ocaml" => Some(Self::Ocad),
             "openscad" | "scad" => Some(Self::Openscad),
             _ => None,
         }
@@ -28,7 +28,7 @@ impl Language {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Openvcad => "openvcad",
+            Self::Ocad => "ocad",
             Self::Openscad => "openscad",
         }
     }
@@ -36,7 +36,7 @@ impl Language {
     pub fn from_path(path: &Path) -> Self {
         match path.extension().and_then(|e| e.to_str()) {
             Some("scad") => Self::Openscad,
-            _ => Self::Openvcad,
+            _ => Self::Ocad,
         }
     }
 }
@@ -117,7 +117,7 @@ pub fn spec_from_value(
         Value::Object(object) => {
             let language = match object.get("language").and_then(Value::as_str) {
                 Some(name) => Some(Language::parse(name).ok_or_else(|| {
-                    anyhow!("unknown language {name:?}; use openvcad or openscad")
+                    anyhow!("unknown language {name:?}; use ocad or openscad")
                 })?),
                 None => language,
             };
@@ -133,7 +133,7 @@ pub fn spec_from_value(
                 let base_dir = base_dir.unwrap_or(std::env::current_dir()?);
                 ModelSpec::from_source(
                     source,
-                    language.unwrap_or(Language::Openvcad),
+                    language.unwrap_or(Language::Ocad),
                     base_dir,
                     defines,
                 )
@@ -156,7 +156,7 @@ pub fn spec_from_tool_args(args: &Map<String, Value>) -> Result<ModelSpec> {
         return spec_from_value(value, language, defines, base_dir);
     }
     if let Some(source) = args.get("source").and_then(Value::as_str) {
-        let language = language_arg(args)?.unwrap_or(Language::Openvcad);
+        let language = language_arg(args)?.unwrap_or(Language::Ocad);
         let defines = args.get("defines").and_then(Value::as_object);
         let base_dir = args
             .get("base_dir")
@@ -171,7 +171,7 @@ pub fn spec_from_tool_args(args: &Map<String, Value>) -> Result<ModelSpec> {
 fn language_arg(args: &Map<String, Value>) -> Result<Option<Language>> {
     match args.get("language").and_then(Value::as_str) {
         Some(name) => Ok(Some(Language::parse(name).ok_or_else(|| {
-            anyhow!("unknown language {name:?}; use openvcad or openscad")
+            anyhow!("unknown language {name:?}; use ocad or openscad")
         })?)),
         None => Ok(None),
     }
@@ -190,7 +190,7 @@ fn apply_defines(
     }
     let mut prefix = String::new();
     for (name, value) in defines {
-        if language == Language::Openvcad && name.starts_with(|c: char| c.is_ascii_uppercase()) {
+        if language == Language::Ocad && name.starts_with(|c: char| c.is_ascii_uppercase()) {
             bail!(
                 "{name:?} cannot be an OCaml binding: define names must start with a lowercase letter"
             );
@@ -201,12 +201,12 @@ fn apply_defines(
         let literal = literal(value)?;
         match language {
             Language::Openscad => prefix.push_str(&format!("{name} = {literal};\n")),
-            Language::Openvcad => prefix.push_str(&format!("let {name} = {literal} in\n")),
+            Language::Ocad => prefix.push_str(&format!("let {name} = {literal} in\n")),
         }
     }
     Ok(match language {
         Language::Openscad => prefix + source,
-        Language::Openvcad => format!("{prefix}(\n{source}\n)"),
+        Language::Ocad => format!("{prefix}(\n{source}\n)"),
     })
 }
 
@@ -333,9 +333,9 @@ impl Renderer {
                     warnings,
                 })
             }
-            Language::Openvcad => {
+            Language::Ocad => {
                 let source = spec.source.clone();
-                let json = self.evaluate_openvcad(&source, deg)?;
+                let json = self.evaluate_ocad(&source, deg)?;
                 let request: Request = serde_json::from_str(&json)
                     .with_context(|| "the Engine returned a request this Kernel cannot read")?;
                 Ok(Prepared {
@@ -426,7 +426,7 @@ impl Renderer {
         self.ensure_engine()
     }
 
-    pub fn evaluate_openvcad(&mut self, source: &str, deg: f64) -> Result<String> {
+    pub fn evaluate_ocad(&mut self, source: &str, deg: f64) -> Result<String> {
         let engine = self.ensure_engine()?;
         match engine.evaluate(source, 10_000, deg) {
             Ok(json) => Ok(json),
@@ -441,11 +441,11 @@ impl Renderer {
     }
 
     fn engine_paths(&self) -> Result<(PathBuf, PathBuf)> {
-        let binary = std::env::var_os("OPENVCAD_ENGINE")
+        let binary = std::env::var_os("OCAD_ENGINE")
             .map(PathBuf::from)
             .or_else(|| self.engine_path.clone())
             .or_else(|| self.root.as_ref().map(|r| default_engine_path(r)));
-        let lib = std::env::var_os("OPENVCAD_LIB")
+        let lib = std::env::var_os("OCAD_LIB")
             .map(PathBuf::from)
             .or_else(|| self.lib_dir.clone())
             .or_else(|| self.root.as_ref().map(|r| default_lib_path(r)));
@@ -453,13 +453,13 @@ impl Renderer {
             (Some(binary), Some(lib)) if binary.is_file() && lib.is_dir() => Ok((binary, lib)),
             (Some(binary), Some(lib)) => bail!(
                 "the Engine is not built where this server expects it: {} / {}; \
-                 pass --engine and --lib, or set OPENVCAD_ENGINE and OPENVCAD_LIB",
+                 pass --engine and --lib, or set OCAD_ENGINE and OCAD_LIB",
                 binary.display(),
                 lib.display()
             ),
             _ => bail!(
-                "cannot find the OpenVCAD Engine; pass --root, --engine/--lib, \
-                 or set OPENVCAD_ROOT/OPENVCAD_ENGINE/OPENVCAD_LIB"
+                "cannot find the OCAD Engine; pass --root, --engine/--lib, \
+                 or set OCAD_ROOT/OCAD_ENGINE/OCAD_LIB"
             ),
         }
     }
@@ -476,7 +476,7 @@ fn cache_key(spec: &ModelSpec, deg: f64, backend: Backend) -> u64 {
 }
 
 fn discover_root() -> Option<PathBuf> {
-    if let Some(root) = std::env::var_os("OPENVCAD_ROOT") {
+    if let Some(root) = std::env::var_os("OCAD_ROOT") {
         return Some(PathBuf::from(root));
     }
     let mut dir = std::env::current_dir().ok()?;

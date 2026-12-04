@@ -1,4 +1,4 @@
-# OpenVCAD
+# OCAD
 
 A code-first desktop application for designing 3D objects with an OpenSCAD-like workflow: edit a Model as OCaml code, see a live 3D preview.
 

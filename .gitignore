@@ -21,7 +21,7 @@ shell/.build/
 .swiftpm/
 
 # The built macOS app bundle (shell/bundle.sh)
-shell/OpenVCAD.app/
+shell/OCAD.app/
 
 # Python bytecode from the icon generator (shell/tools/)
 __pycache__/

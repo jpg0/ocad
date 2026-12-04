@@ -6,12 +6,12 @@ on a camera that stays where the user put it across edits and tabs.
 ## Why
 
 Today the viewport has one view, and it is not the user's. `allowsCameraControl = true`
-(`shell/Sources/OpenVCADShell/AppDelegate.swift:418`) gives free orbit, but the Shell
+(`shell/Sources/OCADShell/AppDelegate.swift:418`) gives free orbit, but the Shell
 re-frames the camera from scratch on **every render** and **every tab activation**:
 `present` calls `show` (`:561`), `show` calls `frameCamera` (`:577`), and `activate`
 calls `show` again (`:614`). `frameCamera` puts the camera back on
 `CameraFraming.suggest`'s fixed three-quarter axis (`:494-502`,
-`shell/Sources/OpenVCADKit/CameraFraming.swift:16-35`). So an orbit survives only until
+`shell/Sources/OCADKit/CameraFraming.swift:16-35`). So an orbit survives only until
 the next keystroke pauses for 0.35 s (`:527-540`) or the user looks at another tab.
 
 There is no way to ask for a named direction, no way to see a true outline instead of a
@@ -28,7 +28,7 @@ plus the rule that makes them worth having, which is that the camera belongs to 
 
 **R1.** Each document has one remembered view state: its framing (camera position,
 target, clip planes) and its projection. It lives beside the document's Mesh
-(`shell/Sources/OpenVCADShell/Documents.swift:4-8`).
+(`shell/Sources/OCADShell/Documents.swift:4-8`).
 
 **R2.** A document is framed automatically **exactly once**: the first time it has a Mesh
 to show. That framing is the Diagonal view fitted to the Mesh — today's
@@ -95,7 +95,7 @@ already in is idempotent.
 
 **R14.** **Center** is the one preset that changes the target and not the orientation: it
 moves the target to the Mesh's bounding-box centre (`Mesh.bounds`,
-`shell/Sources/OpenVCADKit/Mesh.swift:53-61`) while keeping the camera's offset from the
+`shell/Sources/OCADKit/Mesh.swift:53-61`) while keeping the camera's offset from the
 target, so direction and distance are unchanged. It is how the user recovers after a pan
 has pushed the model off the centre of orbit.
 
@@ -163,7 +163,7 @@ inside the frame. No special case is added.
 **R26.** **No Mesh.** `Mesh.bounds` is `nil` when there are no vertices
 (`Mesh.swift:53-55`), and `CameraFraming.suggest` returns `nil` for such a Mesh
 (`CameraFraming.swift:17`; tested at
-`shell/Tests/OpenVCADKitTests/CameraFramingTests.swift:33-35`). View All then has nothing
+`shell/Tests/OCADKitTests/CameraFramingTests.swift:33-35`). View All then has nothing
 to fit: the item is **disabled** — the mechanism Export STL already uses
 (`AppDelegate.swift:214-215`) — and the camera is untouched. There is no default or unit
 framing to fall back on.
@@ -172,7 +172,7 @@ framing to fall back on.
 `:780-781`), so Center and View All are unavailable, as are all the presets.
 
 **R28.** View All does not consider the axes. They are drawn to a fixed
-`Axes.infiniteLength` of 1 000 000 mm (`shell/Sources/OpenVCADKit/Axes.swift:19`),
+`Axes.infiniteLength` of 1 000 000 mm (`shell/Sources/OCADKit/Axes.swift:19`),
 deliberately beyond the frame; fitting them would make every model a dot.
 
 **R29.** View All does not re-render, does not touch the Mesh, and does not clear a held
@@ -189,7 +189,7 @@ load-bearing.
 
 ## Where it lives
 
-**Kit** (`OpenVCADKit`, Foundation-only, covered by `swift test`):
+**Kit** (`OCADKit`, Foundation-only, covered by `swift test`):
 
 - `ViewPreset`: the eight names, and the direction and up vector for each (R10-R12).
 - `CameraFraming` gains the preset application — given a current framing and a Mesh, the
@@ -200,7 +200,7 @@ load-bearing.
 - `Projection` (perspective | orthographic) and the half-height-from-distance rule (R20).
 - `ViewState`: the framing plus the projection, `Equatable` — the value a document holds.
 
-**AppKit** (`OpenVCADShell`, untested): the menu items and their `validateMenuItem`; writing
+**AppKit** (`OCADShell`, untested): the menu items and their `validateMenuItem`; writing
 a `ViewState` into the SceneKit camera node and reading it back when leaving a tab
 (`SCNNode.position`, `look(at:up:localFront:)`, and `SCNCamera`'s `zNear`, `zFar`,
 `usesOrthographicProjection`, `orthographicScale` — `:496-501`, `:976-977`); holding a
@@ -228,7 +228,7 @@ the Kit and leaves AppKit the thin wiring that cannot be tested at all
 
 ## Validation
 
-Headless (`swift test`, `shell/Tests/OpenVCADKitTests/`):
+Headless (`swift test`, `shell/Tests/OCADKitTests/`):
 
 - **Each preset lands on its axis.** For every preset, the unit vector from target to
   position equals the preset's direction to tolerance; Top and Bottom are antiparallel; the

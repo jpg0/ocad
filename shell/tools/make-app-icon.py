@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the OpenVCAD app icon and write it as an .icns.
+"""Draw the OCAD app icon and write it as an .icns.
 
 The icon is a Z-up isometric cube — the shape the Shell renders — in the
 viewport's teal, on a dark slate squircle. It is generated rather than drawn by

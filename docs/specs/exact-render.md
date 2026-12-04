@@ -7,7 +7,7 @@ that Mesh in the viewport until the next edit.
 
 The preview and the exported STL are the same computation at two tessellation qualities:
 `previewTessellationDeg = 15.0` and `exportTessellationDeg = 2.0`
-(`shell/Sources/OpenVCADKit/Pipeline.swift:33-34`), with export re-rendering at 2.0
+(`shell/Sources/OCADKit/Pipeline.swift:33-34`), with export re-rendering at 2.0
 (`:93-102`). Both go through the same `render` (`:44-76`), so the preview already runs the
 real Kernel B-rep and reports its fidelity — there is no fast-but-approximate mode to
 escape from. The gap is one of smoothness only: at 15° a cylinder is visibly faceted, and
@@ -30,7 +30,7 @@ result.
 preview does not run again until the document is next edited.
 
 **R3.** The held Mesh *is* the document's Mesh. `Document.mesh`
-(`shell/Sources/OpenVCADShell/Documents.swift:8`) becomes the exact Mesh, and a per-document
+(`shell/Sources/OCADShell/Documents.swift:8`) becomes the exact Mesh, and a per-document
 quality flag records that it is exact. One Mesh per document, one flag: the viewport, the
 axes, Export STL and tab switching all see the same thing with no second code path. The
 axes are rebuilt from the new Mesh as usual (`AppDelegate.swift:576`); the bounds are the
@@ -126,7 +126,7 @@ also makes "what you see is what you export" literally true rather than approxim
 and the `exact` marker in the status line is the promise that it is.
 
 **R19.** Reuse writes the held Mesh as a binary STL through the Kit (`Mesh.binarySTL()`,
-`shell/Sources/OpenVCADKit/Mesh.swift:77-98`), as a `Pipeline` overload taking a Mesh, so the
+`shell/Sources/OCADKit/Mesh.swift:77-98`), as a `Pipeline` overload taking a Mesh, so the
 write stays on the Kit side rather than moving into the AppKit shell (ADR-0011). The bytes
 are the same as a fresh export would write: the Kernel writes f32 vertices into the STL
 (`crates/kernel-host/src/stl.rs:18-22`, called from `crates/kernel-host/src/main.rs:51`) and
@@ -154,7 +154,7 @@ Mesh, and the next edit produces a normal `preview` line.
 **R24.** The failures that can happen are the Kernel's and the front-end's, and none of them
 are new: a `.scad` construct outside the importer's declared subset (ADR-0013), a Model
 diagnostic, the Kernel exiting non-zero (`KernelError.failed`,
-`shell/Sources/OpenVCADKit/Kernel.swift:75-77`), or an OCCT mesher failure. A finer request
+`shell/Sources/OCADKit/Kernel.swift:75-77`), or an OCCT mesher failure. A finer request
 can fail where the preview succeeded, and that is exactly what this rule is for.
 
 **R25.** An exact render cannot succeed with an empty Mesh: `kernel-host` refuses to write
@@ -162,7 +162,7 @@ one (`crates/kernel-host/src/main.rs:47-49`), so "succeeded but empty" is not a 
 Shell has to handle.
 
 **R26.** The evaluation deadline is unchanged. `deadlineMS` is the Engine's Model-evaluation
-timeout, sent in the `EVAL` frame (`shell/Sources/OpenVCADKit/Engine.swift:91-96`; default
+timeout, sent in the `EVAL` frame (`shell/Sources/OCADKit/Engine.swift:91-96`; default
 2000 ms at `Pipeline.swift:45`), and it exists to stop a runaway Model (ADR-0010).
 Tessellation happens in the Kernel, which has no deadline (`KernelClient.run`,
 `Kernel.swift:59-83`), and the tessellation quality does not reach the Engine's timeout at
@@ -187,7 +187,7 @@ mechanism Export STL uses (`:208-220`), not an error message.
 
 ## Where it lives
 
-**Kit** (`OpenVCADKit`):
+**Kit** (`OCADKit`):
 
 - `RenderQuality` (preview | exact), naming the two existing constants in `Pipeline`
   (`:33-34`) rather than defining new numbers.
@@ -196,7 +196,7 @@ mechanism Export STL uses (`:208-220`), not an error message.
   `Pipeline.render` already takes `tessellationDeg` (`:44-47`).
 - `Render` already carries everything the line needs (`:3-10`).
 
-**AppKit** (`OpenVCADShell`): the menu item and its `validateMenuItem` (`:208-220`); the
+**AppKit** (`OCADShell`): the menu item and its `validateMenuItem` (`:208-220`); the
 per-document quality flag beside `Document.mesh` (`Documents.swift:4-8`); running the render
 on `renderQueue` (`:109`) and applying it to the requesting document (R5); the status label's
 colour (`:569`).
@@ -233,7 +233,7 @@ Headless (`swift test`):
   `tessellationDeg: Pipeline.exportTessellationDeg` returns a Mesh with more triangles than the
   preview and a volume closer to the analytic one. The existing
   `testExportSTLWritesAFinerMeshThanThePreview`
-  (`shell/Tests/OpenVCADKitTests/PipelineTests.swift:79-100`) already asserts exactly this for
+  (`shell/Tests/OCADKitTests/PipelineTests.swift:79-100`) already asserts exactly this for
   the export path, and the exact render is that path with the Mesh held.
 - **The reuse path writes what the render path writes.** Render at export quality, write the
   Mesh with `Pipeline.exportSTL(mesh:to:)`, and compare against
@@ -246,7 +246,7 @@ Headless (`swift test`):
   `Pipeline.exportTessellationDeg` and `preview` to `previewTessellationDeg`, so the two cannot
   drift apart (R1).
 - **An OpenSCAD document can be exact-rendered.** An exact render of a `.scad` goes through
-  `scad-import` with `--deg 2` (`shell/Sources/OpenVCADKit/ScadImport.swift:28-32`) and
+  `scad-import` with `--deg 2` (`shell/Sources/OCADKit/ScadImport.swift:28-32`) and
   renders, so the action is not Model-only.
 
 Needs a person at the screen (the GUI has no headless tests, `shell/README.md:122-123`):

@@ -4,7 +4,7 @@ use std::io::Write;
 pub fn binary_stl(mesh: &Mesh) -> Vec<u8> {
     let mut buf = Vec::with_capacity(84 + mesh.triangles.len() * 50);
     let mut header = [b' '; 80];
-    let tag = b"OpenVCAD kernel-host spike";
+    let tag = b"OCAD kernel-host spike";
     header[..tag.len()].copy_from_slice(tag);
     buf.write_all(&header).unwrap();
     buf.write_all(&(mesh.triangles.len() as u32).to_le_bytes())

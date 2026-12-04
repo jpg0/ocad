@@ -77,10 +77,10 @@ pub fn serve_with(
                             "protocolVersion": version,
                             "capabilities": { "tools": { "listChanged": false } },
                             "serverInfo": {
-                                "name": "openvcad",
+                                "name": "ocad",
                                 "version": env!("CARGO_PKG_VERSION")
                             },
-                            "instructions": "Render and verify OpenVCAD (.ml/.ocad) and OpenSCAD (.scad) models. \
+                            "instructions": "Render and verify OCAD (.ml/.ocad) and OpenSCAD (.scad) models. \
                                 Start with meshcheck before any boolean comparison; use geomdiff to inventory \
                                 what a change did to the solid, section to see gaps and thin walls, \
                                 leaktest to find where a basin stops holding, silhouette to see \

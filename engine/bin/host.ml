@@ -116,8 +116,8 @@ let init ~libdir =
   in
   add_directory (Filename.concat libdir "stdlib");
   add_directory libdir;
-  add_directory (libdir ^ "/.openvcad.objs/byte");
-  if not (parse_and_eval {|#load "openvcad.cma"|}) then failwith "loading openvcad.cma failed"
+  add_directory (libdir ^ "/.ocad.objs/byte");
+  if not (parse_and_eval {|#load "ocad.cma"|}) then failwith "loading ocad.cma failed"
 
 let step ctx state =
   match state with
@@ -125,7 +125,7 @@ let step ctx state =
       (try
          let phrases =
            parse_phrases
-             (Printf.sprintf "let __model = let open Openvcad in (%s)" source)
+             (Printf.sprintf "let __model = let open Ocad in (%s)" source)
          in
          Ok (Parsed phrases)
        with
@@ -163,7 +163,7 @@ let step ctx state =
   | Evaluated ->
       (try
          let flatten_cmd =
-           Printf.sprintf "let __json = Openvcad.to_request ~deg:%s __model"
+           Printf.sprintf "let __json = Ocad.to_request ~deg:%s __model"
              (string_of_float ctx.deg)
          in
          if not (parse_and_eval flatten_cmd) then (

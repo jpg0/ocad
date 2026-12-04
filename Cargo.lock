@@ -469,6 +469,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocad-mcp"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "kernel-host",
+ "scad-import",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "occt-sys"
 version = "8.0.1"
 dependencies = [
@@ -489,17 +500,6 @@ dependencies = [
  "cxx",
  "cxx-build",
  "occt-sys",
-]
-
-[[package]]
-name = "openvcad-mcp"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "kernel-host",
- "scad-import",
- "serde",
- "serde_json",
 ]
 
 [[package]]

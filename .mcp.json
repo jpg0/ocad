@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "openvcad": {
-      "command": "./target/debug/openvcad-mcp",
+    "ocad": {
+      "command": "./target/debug/ocad-mcp",
       "args": ["--root", "."]
     }
   }

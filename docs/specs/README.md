@@ -16,7 +16,7 @@ deliberately does **not** do, by name.
 3. **Behaviour** — the detailed rules. Prefer a rule to a description. Cover the
    edge cases: what happens when something is missing, when a document is the
    wrong language, when the user does the thing in the wrong order.
-4. **Where it lives** — which part is `OpenVCADKit` logic and which is AppKit
+4. **Where it lives** — which part is `OCADKit` logic and which is AppKit
    drawing, per ADR-0011.
 5. **Not in this feature** — scope exclusions, named explicitly.
 6. **Validation** — how we would know it works: the headless tests that should
@@ -29,8 +29,8 @@ OCaml **Models** (`.ocad` files) evaluate to a **Geometry tree**, the Rust
 preview. OpenSCAD `.scad` documents go through a Rust front-end (`scad-import`)
 which produces the same Geometry tree, skipping the Engine.
 
-- `shell/` is one Swift package: `OpenVCADKit` is Foundation-only, headless and
-  covered by `swift test`; `OpenVCADShell` is AppKit and has no tests. **ADR-0011
+- `shell/` is one Swift package: `OCADKit` is Foundation-only, headless and
+  covered by `swift test`; `OCADShell` is AppKit and has no tests. **ADR-0011
   requires new behaviour to be Kit logic with thin AppKit wiring** — the whole
   pipeline is exercised headlessly against the real binaries, which is the only
   place a GUI can be verified.

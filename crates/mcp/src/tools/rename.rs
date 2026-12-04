@@ -82,7 +82,7 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let path = std::env::temp_dir().join(format!(
-                "openvcad-rename-test-{label}-{}-{nanos}",
+                "ocad-rename-test-{label}-{}-{nanos}",
                 std::process::id()
             ));
             fs::create_dir_all(&path).unwrap();

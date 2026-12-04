@@ -10,17 +10,17 @@ the glanceable summary.
 The pipeline talks and the Shell does not listen. The OpenSCAD front-end writes
 `ECHO` output to stderr (`crates/scad-import/src/builtins.rs:141`) and importer
 warnings to stderr (`crates/scad-import/src/main.rs:99-100`). `ScadImporter.run`
-(`shell/Sources/OpenVCADKit/ScadImport.swift:42-74`) reads stderr only to build a
+(`shell/Sources/OCADKit/ScadImport.swift:42-74`) reads stderr only to build a
 message on non-zero exit (`:67-71`) and discards it on success, so every `ECHO`
 line — and every tessellation-deviation warning ADR-0009 added — is invisible in
 the app. A `.scad` that asks for a faceted cylinder can warn that the shape it
 gets is not the shape it asked for and the user sees a correct-looking render
 with nothing said. The Engine's own stderr is discarded by construction
-(`shell/Sources/OpenVCADKit/Engine.swift:77`) and the Kernel's is read only to
+(`shell/Sources/OCADKit/Engine.swift:77`) and the Kernel's is read only to
 build a failure message (`Kernel.swift:73-77`).
 
 The only diagnostics surface is the status line. `present(_:ms:for:)`
-(`shell/Sources/OpenVCADShell/AppDelegate.swift:558-570`) writes
+(`shell/Sources/OCADShell/AppDelegate.swift:558-570`) writes
 `"%.0f ms · %d triangles · <fidelity>"` plus the degradations and the backend,
 and turns orange when the render is not analytic or has degradations;
 `present(error:for:)` (`:580-584`) turns it red with one flattened string. It is
@@ -70,9 +70,9 @@ they differ in `source`, not in kind. The mapping is fixed:
 | Kernel backend change (View ▸ Kernel) | `info` | `shell` |
 
 `wrong_geometry` escalating to `error` is deliberate: `Degradation` already
-carries the field (`shell/Sources/OpenVCADKit/Kernel.swift:26-35`) and
+carries the field (`shell/Sources/OCADKit/Kernel.swift:26-35`) and
 `Pipeline` currently drops it when flattening to messages
-(`shell/Sources/OpenVCADKit/Pipeline.swift:74`). A degradation that says the
+(`shell/Sources/OCADKit/Pipeline.swift:74`). A degradation that says the
 geometry is *wrong* is not the same event as a Mesh that is merely coarser, and
 the console must not flatten the two together. `Degradation` also carries `op`
 and `node` (`crates/kernel-host/src/kernel.rs:46-53`), which the Swift struct
@@ -104,7 +104,7 @@ empty Mesh before it prints one, `crates/kernel-host/src/main.rs:49-51`.)
 - A Kernel backend change appends an `info` entry naming the backend, so a
   change in fidelity in the same record has a visible cause
   (`AppDelegate.swift:1075-1080`).
-- Convert to OpenVCAD (`AppDelegate.swift:643-670`) runs the front-end, so its
+- Convert to OCAD (`AppDelegate.swift:643-670`) runs the front-end, so its
   `ECHO` lines, warnings and any error append too, tagged with the `.scad`
   Document they came from. The existing alert on failure stays
   (`:667`, via `report`, `:834-843`).
@@ -182,9 +182,9 @@ collection at the point of emission, which is not this feature.
   was appended, so a later Save As does not rewrite history. Closing the last
   tab closes the window (`:780-781`), which ends the session.
 - A Document's language **cannot change**: `Document.language` is a `let` fixed
-  at creation (`shell/Sources/OpenVCADShell/Documents.swift:5`) by the New
+  at creation (`shell/Sources/OCADShell/Documents.swift:5`) by the New
   command or by extension (`DocumentLanguage.of`, `DocumentLanguage.swift:23-26`),
-  and Convert to OpenVCAD opens a *new* tab rather than retyping the open one
+  and Convert to OCAD opens a *new* tab rather than retyping the open one
   (`AppDelegate.swift:661-662`). So nothing ever migrates between the `.scad`
   vocabulary and the `.ocad` vocabulary, and a converted Model's tab starts with
   an empty record of its own.
@@ -202,7 +202,7 @@ is additive: it is where an entry survives the next keystroke.
 
 Per ADR-0011 this is Kit logic with thin AppKit wiring.
 
-`OpenVCADKit`:
+`OCADKit`:
 
 - `ConsoleEntry` (severity, source, optional position, message, document name,
   sequence) and the severity/source enums.
@@ -215,7 +215,7 @@ Per ADR-0011 this is Kit logic with thin AppKit wiring.
   subprocess instead of dropping stderr on success
   (`ScadImport.swift:64-74`, `Pipeline.swift:44-76`).
 
-`OpenVCADShell`:
+`OCADShell`:
 
 - The pane: a scroll view of one row per entry, with severity colouring. It is
   visible by default — a warning nobody sees is the bug this exists to fix — and
@@ -254,7 +254,7 @@ Per ADR-0011 this is Kit logic with thin AppKit wiring.
 
 ## Validation
 
-Headless, in `shell/Tests/OpenVCADKitTests/` against the real binaries, and in
+Headless, in `shell/Tests/OCADKitTests/` against the real binaries, and in
 `crates/scad-import/tests/`:
 
 - `crates/scad-import/tests/diagnostics_json.rs`: `--diagnostics json` on a

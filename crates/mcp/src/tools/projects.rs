@@ -118,7 +118,7 @@ pub fn list_projects(renderer: &Renderer, args: &Map<String, Value>) -> Result<V
 
     if include_default_dir {
         if let Some(home) = home_dir() {
-            let default_dir = home.join("Documents").join("OpenVCAD").join("projects");
+            let default_dir = home.join("Documents").join("OCAD").join("projects");
             if default_dir.is_dir() {
                 scan_directory(&default_dir, &mut seen, &mut items);
             }
@@ -746,7 +746,7 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let path = std::env::temp_dir().join(format!(
-                "openvcad-projects-test-{label}-{}-{nanos}",
+                "ocad-projects-test-{label}-{}-{nanos}",
                 std::process::id()
             ));
             fs::create_dir_all(&path).unwrap();

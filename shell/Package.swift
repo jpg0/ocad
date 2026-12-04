@@ -2,26 +2,26 @@
 import PackageDescription
 
 let package = Package(
-    name: "OpenVCADShell",
+    name: "OCADShell",
     platforms: [.macOS(.v13)],
     products: [
-        .executable(name: "OpenVCAD", targets: ["OpenVCADShell"]),
-        .library(name: "OpenVCADKit", targets: ["OpenVCADKit"]),
+        .executable(name: "OCAD", targets: ["OCADShell"]),
+        .library(name: "OCADKit", targets: ["OCADKit"]),
         .executable(name: "probe", targets: ["probe"]),
     ],
     dependencies: [
         .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", from: "2.4.1"),
     ],
     targets: [
-        .target(name: "OpenVCADKit"),
-        .executableTarget(name: "probe", dependencies: ["OpenVCADKit"]),
+        .target(name: "OCADKit"),
+        .executableTarget(name: "probe", dependencies: ["OCADKit"]),
         .executableTarget(
-            name: "OpenVCADShell",
+            name: "OCADShell",
             dependencies: [
-                "OpenVCADKit",
+                "OCADKit",
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
             ]
         ),
-        .testTarget(name: "OpenVCADKitTests", dependencies: ["OpenVCADKit"]),
+        .testTarget(name: "OCADKitTests", dependencies: ["OCADKit"]),
     ]
 )

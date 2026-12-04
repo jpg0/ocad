@@ -5,13 +5,13 @@ on the left, a live 3D **viewport** on the right, and a **status bar** showing
 latency, triangle count and — crucially — fidelity.
 
 The editor holds **tabs**, one per document (ADR-0014). A document is either an
-**OpenVCAD Model** (`.ocad`, the Modelling DSL) or an **OpenSCAD script**
+**OCAD Model** (`.ocad`, the Modelling DSL) or an **OpenSCAD script**
 (`.scad`); a language **badge** floating in the editor pane's top-right corner
 names the active one. Both front-ends target the one Geometry tree, so only the
 step to it differs:
 
 ```
-editor (tab: .ocad / .scad) ─debounced─▶ OpenVCADKit ─┬─ .ocad ─▶ Engine pool (warm) ─┐
+editor (tab: .ocad / .scad) ─debounced─▶ OCADKit ─────┬─ .ocad ─▶ Engine pool (warm) ─┐
                                                        └─ .scad ─▶ scad-import ─────────┴─▶ Kernel ─▶ Mesh
                                           ▲                                                    │
                                           └──────────────── fidelity/degradations ─────────────┘
@@ -25,11 +25,11 @@ The Engine and Kernel must be built first:
 (cd engine && dune build)                # Engine (OCaml)
 cargo build -p scad-import               # OpenSCAD import (ADRs/0013)
 cargo build -p kernel-host               # Kernel (Rust) — vcad only
-cd shell && swift run OpenVCAD
+cd shell && swift run OCAD
 ```
 
 The Shell finds the binaries by convention (run it from `shell/`) or via
-`OPENVCAD_ENGINE`, `OPENVCAD_LIB`, `OPENVCAD_KERNEL`, `OPENVCAD_SCAD`; a bundle
+`OCAD_ENGINE`, `OCAD_LIB`, `OCAD_KERNEL`, `OCAD_SCAD`; a bundle
 built by `bundle.sh` carries its own copies and needs neither.
 
 The Kernel carries whichever backends it was built with (ADR-0015). A default
@@ -52,21 +52,21 @@ OpenCascade backend.
 ### The app bundle
 
 `swift run` starts a bare executable: macOS names the menu bar from the binary
-(which is why the product is `OpenVCAD`), but a bare binary has no icon and no
+(which is why the product is `OCAD`), but a bare binary has no icon and no
 bundle for Finder or the About panel to read. Wrap it in an app bundle for the
 full identity — the menu bar, the Dock, Finder and the About panel reading
-**OpenVCAD**, with its icon:
+**OCAD**, with its icon:
 
 ```sh
-cd shell && ./bundle.sh          # → shell/OpenVCAD.app, then: open OpenVCAD.app
+cd shell && ./bundle.sh          # → shell/OCAD.app, then: open OCAD.app
 ```
 
-`bundle.sh` builds the executable and assembles `OpenVCAD.app` from
-`Info.plist` (`CFBundleName` = OpenVCAD, which is what names the menu bar),
+`bundle.sh` builds the executable and assembles `OCAD.app` from
+`Info.plist` (`CFBundleName` = OCAD, which is what names the menu bar),
 `Resources/AppIcon.icns`, and copies of the Engine (`serve.exe`, `worker.exe`,
 its libraries and the OCaml stdlib signatures), the Kernel and `scad-import`
 under `Contents/Resources`. The bundle runs from `/Applications` without a
-checkout or an OCaml install. `OPENVCAD_*` overrides still win; an unbundled
+checkout or an OCaml install. `OCAD_*` overrides still win; an unbundled
 `swift run` falls back to the checkout.
 
 The Kernel in the bundle always carries OpenCascade: `bundle.sh` builds it
@@ -81,24 +81,24 @@ without the backend every 2D op, text and both extrusions need (ADR-0018).
 
 | path | what |
 |---|---|
-| `Sources/OpenVCADKit/Mesh.swift` | binary-STL decode/encode; bounds; volume |
-| `Sources/OpenVCADKit/Engine.swift` | warm Engine pool client (framed protocol) |
-| `Sources/OpenVCADKit/Kernel.swift` | one-shot Kernel client |
-| `Sources/OpenVCADKit/Pipeline.swift` | document (`.ocad`/`.scad`) → Geometry tree → Kernel → `Render` |
-| `Sources/OpenVCADKit/DocumentLanguage.swift` | which language a document is, by extension |
-| `Sources/OpenVCADKit/ScadImport.swift` | OpenSCAD importer client (request, Model, or convert) |
-| `Sources/OpenVCADKit/OCamlLexer.swift`, `ScadLexer.swift` | editor tokenisers (AppKit-free) |
-| `Sources/OpenVCADKit/ModelFile.swift` | read/write a document's UTF-8 source |
-| `Sources/OpenVCADShell/` | the AppKit app (tabbed editor, SceneKit viewport, badge, status) |
-| `Sources/OpenVCADKit/ClaudeSession.swift` | one chat turn through the `claude` CLI; stream-json decoding |
-| `Sources/OpenVCADKit/RecentFiles.swift` | the Open Recent list, persisted in `UserDefaults` |
+| `Sources/OCADKit/Mesh.swift` | binary-STL decode/encode; bounds; volume |
+| `Sources/OCADKit/Engine.swift` | warm Engine pool client (framed protocol) |
+| `Sources/OCADKit/Kernel.swift` | one-shot Kernel client |
+| `Sources/OCADKit/Pipeline.swift` | document (`.ocad`/`.scad`) → Geometry tree → Kernel → `Render` |
+| `Sources/OCADKit/DocumentLanguage.swift` | which language a document is, by extension |
+| `Sources/OCADKit/ScadImport.swift` | OpenSCAD importer client (request, Model, or convert) |
+| `Sources/OCADKit/OCamlLexer.swift`, `ScadLexer.swift` | editor tokenisers (AppKit-free) |
+| `Sources/OCADKit/ModelFile.swift` | read/write a document's UTF-8 source |
+| `Sources/OCADShell/` | the AppKit app (tabbed editor, SceneKit viewport, badge, status) |
+| `Sources/OCADKit/ClaudeSession.swift` | one chat turn through the `claude` CLI; stream-json decoding |
+| `Sources/OCADKit/RecentFiles.swift` | the Open Recent list, persisted in `UserDefaults` |
 | `Sources/probe/` | a tiny CLI over the pipeline, for headless debugging |
-| `Tests/OpenVCADKitTests/` | headless end-to-end tests against the real binaries |
+| `Tests/OCADKitTests/` | headless end-to-end tests against the real binaries |
 | `Info.plist` | the app bundle's identity (name, icon, `.ocad`/`.scad` document types) |
 | `Resources/AppIcon.icns` | the app icon, generated by `tools/make-app-icon.py` |
-| `bundle.sh` | wraps the built executable in `OpenVCAD.app`, Engine and Kernel included; builds the Kernel with `occt-builtin` and refuses one without OpenCascade |
+| `bundle.sh` | wraps the built executable in `OCAD.app`, Engine and Kernel included; builds the Kernel with `occt-builtin` and refuses one without OpenCascade |
 
-`OpenVCADKit` has no AppKit, so its pipeline is fully testable headlessly —
+`OCADKit` has no AppKit, so its pipeline is fully testable headlessly —
 which is how the Shell is verified in CI-like conditions. `swift test` drives
 the real warm Engine pool and the real Kernel.
 
@@ -120,12 +120,12 @@ the real warm Engine pool and the real Kernel.
 - **Chat with Claude** (ADR-0021). The toolbar's Code | Chat control (View ▸
   Show Chat, ⌘⇧C) swaps the editor for a chat pane, and the viewport stays visible.
   Each message runs your installed `claude` CLI on your own sign-in, with only the
-  file tools, web search and fetch, and the `openvcad-mcp` tools allowed. Claude
+  file tools, web search and fetch, and the `ocad-mcp` tools allowed. Claude
   edits the file on disk and auto-reload re-renders it. Send stays disabled until the tab is saved.
   The transcript is SwiftUI: replies render their Markdown, and each tool call is
   one foldable row (status, tool, file) that opens onto its input and result.
   Return sends, Option-Return starts a new line.
-  `OPENVCAD_CLAUDE` and `OPENVCAD_MCP` override where the two binaries are found.
+  `OCAD_CLAUDE` and `OCAD_MCP` override where the two binaries are found.
 - The Engine is a **warm pool** (ADR-0010); one `Pipeline` holds it for the app's
   lifetime, so an edit costs ~3 ms, not a process spawn.
 - **Fidelity is shown, not hidden.** A Model that looks right but degraded to
@@ -169,7 +169,7 @@ the real warm Engine pool and the real Kernel.
   Geometry tree (`scad-import`) → Kernel (ADR-0013/0014), no DSL round-trip. The
   language **badge** floats in the editor pane's top-right corner and names the
   active document; on an OpenSCAD script it is clickable and offers **Convert to
-  OpenVCAD**, which opens the converted Modelling DSL Model as a new, unsaved
+  OCAD**, which opens the converted Modelling DSL Model as a new, unsaved
   tab. Constructs the importer cannot express are refused by name, in an alert;
   nothing is dropped silently.
 - **The name and icon come from the bundle.** `Info.plist`'s `CFBundleName`

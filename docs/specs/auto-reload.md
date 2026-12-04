@@ -25,7 +25,7 @@ ADR-0014 amendment. See [The ADR amendment](#the-adr-amendment).
 ### What is watched
 
 - Every document with a file URL is watched. A document with `url == nil`
-  (`shell/Sources/OpenVCADShell/Documents.swift:6`) — a New tab that has never
+  (`shell/Sources/OCADShell/Documents.swift:6`) — a New tab that has never
   been saved — has nothing on disk to watch and is skipped entirely. A document
   gains a URL on Open (`AppDelegate.swift:703-717`) or on Save As (`setURL`,
   `Documents.swift:58-62`); watching starts then.
@@ -60,7 +60,7 @@ ADR-0014 amendment. See [The ADR amendment](#the-adr-amendment).
   a new date *is* detected, and produces a reload that changes nothing, which is
   harmless.
 - The Shell must not reload its own save. `ModelFile.write` writes atomically
-  (`shell/Sources/OpenVCADKit/ModelFile.swift:27-29`), so saving replaces the file
+  (`shell/Sources/OCADKit/ModelFile.swift:27-29`), so saving replaces the file
   and moves its date. After `write` returns, the document's baseline is reset to
   the file's new identity (`AppDelegate.swift:743-761`). Both the save and the
   poll run on the main thread — `write` is called from menu actions
@@ -150,7 +150,7 @@ ADR-0014 amendment. See [The ADR amendment](#the-adr-amendment).
   (`AppDelegate.swift:542-556`). A render that has not yet fired is therefore
   **coalesced away** — the reload's buffer supersedes the edit that queued it.
 - A render already running on `renderQueue` **cannot** be cancelled:
-  `Pipeline.render` has no cancellation (`shell/Sources/OpenVCADKit/Pipeline.swift:44-76`)
+  `Pipeline.render` has no cancellation (`shell/Sources/OCADKit/Pipeline.swift:44-76`)
   and the queue is serial (`AppDelegate.swift:109`), so the in-flight render is
   **queued** behind and its result arrives first. To keep the viewport honest, the
   Shell stamps each render request with a monotonically increasing generation per
@@ -201,7 +201,7 @@ still the path.
 
 ## Where it lives
 
-Per ADR-0011 the logic is `OpenVCADKit` and the wiring is AppKit.
+Per ADR-0011 the logic is `OCADKit` and the wiring is AppKit.
 
 - **Kit.** A file-watcher value that owns the poll: given a URL and the last
   identity it returns unchanged / changed / missing / unreadable, plus the

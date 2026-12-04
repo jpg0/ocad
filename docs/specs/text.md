@@ -233,7 +233,7 @@ is a silent drop or a silent approximation.
 | situation | what happens |
 |---|---|
 | `~font` names an unknown font | refused by name, naming the requested font and the known one (Engine: while flattening a Model; Kernel: before building) |
-| `text ~text:"" ()` in the DSL | `Invalid_argument`, like `cube ~size:(v 0. 0. 0.) ()` (`engine/lib/openvcad.ml:223-227`); a Model that renders nothing is a mistake, not a shape |
+| `text ~text:"" ()` in the DSL | `Invalid_argument`, like `cube ~size:(v 0. 0. 0.) ()` (`engine/lib/ocad.ml:223-227`); a Model that renders nothing is a mistake, not a shape |
 | `text("")` in a `.scad` | still a no-op, exactly as today (`prim_text` keeps `text_renders_nothing`'s arm, `crates/scad-import/src/builtins.rs:129`): OpenSCAD accepts it, so the importer must |
 | a whitespace-only string | a Kernel **error** naming the string, not an empty Mesh; in a Model the Engine refuses it first, while flattening |
 | a codepoint the bundled font has no glyph for | **not refused**: the font's `.notdef` glyph is drawn, as the Fonts section records. In a Model the Engine refuses it while flattening, before the Kernel sees it |
@@ -445,7 +445,7 @@ which, and the message is the part that has to be right.
   dispatch; `src/bin/gen_text_metrics.rs`, the generator that walks the bundled
   font through the same bridge and prints the OCaml table (ADR-0020); and
   `tests/occt_text.rs`.
-- **`engine/`**. `text` and `text3d` in `lib/openvcad.ml` and `lib/openvcad.mli`
+- **`engine/`**. `text` and `text3d` in `lib/ocad.ml` and `lib/ocad.mli`
   (ADR-0017 requires a constructor per op); the `Text2D` arms in `to_request`'s
   hand-rolled JSON writer; a generated `lib/text_metrics.ml` holding the font's
   name, the quantisation and resolution its numbers are in, its metrics and every
@@ -468,7 +468,7 @@ which, and the message is the part that has to be right.
   no font picker, and no viewport change. Text is written in the editor like
   everything else, and the only Shell-visible consequence is that a Model
   containing text needs the OpenCascade backend. The addition is
-  `shell/Tests/OpenVCADKitTests/TextTests.swift`, where a rendered Model's Mesh is
+  `shell/Tests/OCADKitTests/TextTests.swift`, where a rendered Model's Mesh is
   what the Engine's generated table is measured against.
 
 ## Not in this feature
@@ -630,13 +630,13 @@ Headless, against the real binaries, using the commands in `AGENTS.md`.
 
 1. A Model containing `text` renders through OpenCascade and presents a non-empty
    Mesh, guarded by the same `XCTSkipUnless(available.backends.contains("occt"))`
-   the 2D test uses (`shell/Tests/OpenVCADKitTests/ScadImportTests.swift:98-114`).
+   the 2D test uses (`shell/Tests/OCADKitTests/ScadImportTests.swift:98-114`).
 2. A `.scad` using `text()` renders end to end, which is the corpus case that has
    been refused until now.
 3. The Kernel's reported default backend is OpenCascade in a build that has it,
    and the Shell follows that default when nothing is persisted — the guard
    ADR-0018 requires against a stale non-OCCT binary.
-4. **The agreement test**, in `shell/Tests/OpenVCADKitTests/TextTests.swift`: the
+4. **The agreement test**, in `shell/Tests/OCADKitTests/TextTests.swift`: the
    Engine's table against the Kernel's real geometry, through a real Model. The
    centred ink's box sits on the origin within 0.02 mm; anchored text puts the
    ink's near corner on the origin; `A A`'s far edge is an advance and a space
@@ -745,7 +745,7 @@ in the Fonts section above.
 pass in `engine/test/dsl_test.ml`; the drift test
 (`text.rs: the_generated_metrics_match_the_checked_in_module`) fails if the
 checked-in table differs from what the font generates; and the agreement test lives
-in the Shell (`shell/Tests/OpenVCADKitTests/TextTests.swift`), because that is
+in the Shell (`shell/Tests/OCADKitTests/TextTests.swift`), because that is
 where a Model can be rendered through both the real Engine and the real Kernel and
 the Engine's box checked against the geometry that came out. `~anchor`/`~orient`
 therefore land on the geometry by measurement rather than by assertion.

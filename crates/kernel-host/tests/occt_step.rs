@@ -24,7 +24,7 @@ fn extent(mesh: &Mesh) -> [f64; 3] {
 }
 
 fn write_test_box_step(name: &str, dx: f64, dy: f64, dz: f64) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("openvcad-{}-{name}.step", std::process::id()));
+    let path = std::env::temp_dir().join(format!("ocad-{}-{name}.step", std::process::id()));
     let origin = ffi::gp::new_point(0.0, 0.0, 0.0);
     let mut maker = ffi::b_rep_prim_api::BRepPrimAPI_MakeBox_new(&origin, dx, dy, dz);
     let shape = maker.pin_mut().Shape();
@@ -112,7 +112,7 @@ fn step_import_rejects_missing_and_empty_paths() {
         nodes: BTreeMap::from([(
             1,
             Op::StepImport {
-                path: "/nonexistent/openvcad/missing.step".to_string(),
+                path: "/nonexistent/ocad/missing.step".to_string(),
             },
         )]),
         root: 1,

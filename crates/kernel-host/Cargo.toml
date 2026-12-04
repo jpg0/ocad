@@ -1,6 +1,6 @@
 [package]
 name = "kernel-host"
-description = "The Kernel side of the OpenVCAD Engine<->Kernel protocol (ADR-0002)."
+description = "The Kernel side of the OCAD Engine<->Kernel protocol (ADR-0002)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

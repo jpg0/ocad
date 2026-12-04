@@ -36,7 +36,7 @@ fn default_stl_path(label: &str) -> PathBuf {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     std::env::temp_dir()
-        .join("openvcad-orca")
+        .join("ocad-orca")
         .join(format!("{}-{ts}.stl", safe_stem(label)))
 }
 
