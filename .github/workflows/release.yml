@@ -1,0 +1,170 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.1.0)
+        required: true
+        default: v0.1.0
+        type: string
+      prerelease:
+        description: Mark as prerelease
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: C:\t
+    steps:
+      - name: Enable Git long paths
+        run: git config --system core.longpaths true
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.2.x
+          dune-cache: true
+
+      - name: Install Dune
+        run: opam install -y dune
+
+      - name: Build OCaml Engine
+        working-directory: engine
+        run: opam exec -- dune build
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache OCCT and FreeType
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\t\OCCT
+            C:\t\freetype
+          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
+
+      - name: Build auxiliary Rust binaries
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
+        run: cargo build --release -p scad-import -p ocad-mcp
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Tauri app
+        working-directory: desktop
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
+        run: npm run tauri build
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            C:\t\release\bundle\nsis\*.exe
+            C:\t\release\bundle\msi\*.msi
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.2.x
+          dune-cache: true
+
+      - name: Install Dune
+        run: opam install -y dune
+
+      - name: Build OCaml Engine
+        working-directory: engine
+        run: opam exec -- dune build
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache OCCT and FreeType
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/OCCT
+            target/freetype
+          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
+
+      - name: Build auxiliary Rust binaries
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
+        run: cargo build --release -p scad-import -p ocad-mcp
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Tauri app
+        working-directory: desktop
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
+        run: npm run tauri build
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: target/release/bundle/dmg/*.dmg
+
+  release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: OCAD ${{ inputs.tag }}
+          prerelease: ${{ inputs.prerelease }}
+          files: artifacts/**/*
