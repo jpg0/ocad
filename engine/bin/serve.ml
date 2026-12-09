@@ -31,11 +31,7 @@ let spawn ~bin ~libdir ~cpu =
   Ready { pid; r_fd = o_r; reader = Protocol.reader o_r; oc; evals = 0 }
 
 let dispose_handle h =
-  (try
-     if Sys.win32 then
-       ignore (Sys.command (Printf.sprintf "taskkill /F /PID %d >NUL 2>&1" h.pid))
-     else Unix.kill h.pid Sys.sigkill
-   with _ -> ());
+  (try Unix.kill h.pid Sys.sigkill with _ -> ());
   (try Unix.close h.r_fd with _ -> ());
   (try close_out_noerr h.oc with _ -> ());
   try ignore (Unix.waitpid [] h.pid) with _ -> ()
