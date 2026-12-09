@@ -31,7 +31,7 @@ jobs:
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
-          ocaml-compiler: 5.2.x
+          ocaml-compiler: 5.x
           dune-cache: true
 
       - name: Install Dune
@@ -39,6 +39,7 @@ jobs:
 
       - name: Build and test OCaml Engine
         working-directory: engine
+        shell: bash
         run: |
           opam exec -- dune build
           opam exec -- dune test
@@ -57,6 +58,7 @@ jobs:
           key: windows-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
 
       - name: Build and test Rust crates
+        shell: bash
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
         run: |
@@ -99,7 +101,7 @@ jobs:
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
-          ocaml-compiler: 5.2.x
+          ocaml-compiler: 5.x
           dune-cache: true
 
       - name: Install Dune
