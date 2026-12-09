@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kernel-host", "crates/scad-import", "crates/mcp"]
+members = ["crates/kernel-host", "crates/scad-import", "crates/mcp", "desktop/src-tauri"]
 # vcad is vendored as a pinned submodule and is its own Cargo workspace; keep it
 # out of ours so its workspace-inherited manifests resolve against its own root.
 exclude = ["third_party/vcad", "third_party/opencascade-rs"]

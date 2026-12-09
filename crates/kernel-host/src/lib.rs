@@ -22,3 +22,11 @@ pub fn realize_with(
 ) -> Result<kernel::Evaluation> {
     backends::realize(backend, tree, tessellation)
 }
+
+pub fn export_step(
+    backend: Backend,
+    tree: &geometry::Tree,
+    path: &str,
+) -> Result<Vec<kernel::Degradation>> {
+    backends::export_step(backend, tree, path)
+}

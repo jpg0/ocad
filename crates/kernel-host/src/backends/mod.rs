@@ -6,7 +6,7 @@ pub mod vcad;
 use anyhow::Result;
 
 use crate::geometry::{Tessellation, Tree};
-use crate::kernel::{Evaluation, Kernel};
+use crate::kernel::{Degradation, Evaluation, Kernel};
 
 #[cfg(not(any(feature = "occt", feature = "vcad")))]
 compile_error!("kernel-host needs a kernel backend: enable the `vcad` or `occt` feature");
@@ -83,6 +83,27 @@ fn realize_occt(tree: &Tree, tessellation: Tessellation) -> Result<Evaluation> {
 
 #[cfg(not(feature = "occt"))]
 fn realize_occt(_tree: &Tree, _tessellation: Tessellation) -> Result<Evaluation> {
+    Err(anyhow::anyhow!(
+        "this kernel-host was built without the occt backend"
+    ))
+}
+
+pub fn export_step(backend: Backend, tree: &Tree, path: &str) -> Result<Vec<Degradation>> {
+    match backend {
+        Backend::Vcad => Err(anyhow::anyhow!(
+            "STEP export requires the OpenCascade backend (--backend occt)"
+        )),
+        Backend::Occt => export_step_occt(tree, path),
+    }
+}
+
+#[cfg(feature = "occt")]
+fn export_step_occt(tree: &Tree, path: &str) -> Result<Vec<Degradation>> {
+    occt::Occt.export_step(tree, path)
+}
+
+#[cfg(not(feature = "occt"))]
+fn export_step_occt(_tree: &Tree, _path: &str) -> Result<Vec<Degradation>> {
     Err(anyhow::anyhow!(
         "this kernel-host was built without the occt backend"
     ))

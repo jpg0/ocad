@@ -1,6 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use opencascade_sys as ffi;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::geometry::{Mesh, NodeId, Op, Profile2D, Tessellation, Tree};
 use crate::kernel::{Degradation, Evaluation, Fidelity, Kernel};
@@ -37,18 +37,31 @@ static INIT_PARALLEL: std::sync::Once = std::sync::Once::new();
 
 impl Kernel for Occt {
     fn realize(&self, tree: &Tree, tessellation: Tessellation) -> Result<Evaluation> {
-        INIT_PARALLEL.call_once(|| {
-            ffi::bop_algo::BOPAlgo_Options_SetParallelMode(true);
-        });
-        let mut state = Eval::default();
-        let shape = eval(tree, tree.root, &mut state)?;
+        let (shape, degradations) = self.eval_shape(tree)?;
         let mesh = mesh_shape(&shape, tessellation.deg)?;
         Ok(Evaluation {
             mesh,
             fidelity: Fidelity::Analytic,
             why_not_brep: None,
-            degradations: state.degradations,
+            degradations,
         })
+    }
+}
+
+impl Occt {
+    fn eval_shape(&self, tree: &Tree) -> Result<(Shape, Vec<Degradation>)> {
+        INIT_PARALLEL.call_once(|| {
+            ffi::bop_algo::BOPAlgo_Options_SetParallelMode(true);
+        });
+        let mut state = Eval::default();
+        let shape = eval(tree, tree.root, &mut state)?;
+        Ok((shape, state.degradations))
+    }
+
+    pub(crate) fn export_step(&self, tree: &Tree, path: &str) -> Result<Vec<Degradation>> {
+        let (shape, degradations) = self.eval_shape(tree)?;
+        step::write_step(path, &shape)?;
+        Ok(degradations)
     }
 }
 
@@ -80,7 +93,7 @@ fn eval(tree: &Tree, id: NodeId, state: &mut Eval) -> Result<Shape> {
             minor_radius,
             ..
         } => torus(*major_radius, *minor_radius),
-        Op::Union { left, right } => boolean(tree, id, *left, *right, Bool::Union, state)?,
+        Op::Union { .. } => union_chain(tree, id, state)?,
         Op::Difference { .. } => difference_chain(tree, id, state)?,
         Op::Intersection { left, right } => {
             boolean(tree, id, *left, *right, Bool::Intersection, state)?
@@ -324,6 +337,217 @@ fn compound_of(shapes: &[Shape]) -> Shape {
     compound
 }
 
+fn collect_union_operands(tree: &Tree, id: NodeId, state: &Eval, out: &mut Vec<NodeId>) {
+    if !state.memo.contains_key(&id) {
+        if let Some(Op::Union { left, right }) = tree.nodes.get(&id) {
+            collect_union_operands(tree, *left, state, out);
+            collect_union_operands(tree, *right, state, out);
+            return;
+        }
+    }
+    out.push(id);
+}
+
+fn find_component(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn union_chain(tree: &Tree, id: NodeId, state: &mut Eval) -> Result<Shape> {
+    let mut operands = Vec::new();
+    collect_union_operands(tree, id, state, &mut operands);
+    if operands.len() == 1 {
+        let shape = eval(tree, operands[0], state)?;
+        let parts = node_parts(operands[0], &shape, state);
+        state.parts.insert(id, parts);
+        return Ok(shape);
+    }
+
+    let mut evaled = Vec::with_capacity(operands.len());
+    let mut all_solid = true;
+    for &op_id in &operands {
+        let shape = eval(tree, op_id, state)?;
+        let parts = node_parts(op_id, &shape, state);
+        if parts.is_none() {
+            all_solid = false;
+        }
+        evaled.push((op_id, shape, parts));
+    }
+
+    if !all_solid {
+        let mut iter = evaled.into_iter();
+        let (mut acc_id, mut acc_shape, mut acc_parts) = iter.next().unwrap();
+        for (rhs_id, rhs_shape, rhs_parts) in iter {
+            let (next_shape, next_parts) = boolean_shapes(
+                &acc_shape,
+                acc_parts,
+                &rhs_shape,
+                rhs_parts,
+                Bool::Union,
+                acc_id,
+                rhs_id,
+                state,
+            )?;
+            acc_shape = next_shape;
+            acc_parts = next_parts;
+            acc_id = rhs_id;
+        }
+        state.parts.insert(id, acc_parts);
+        return Ok(acc_shape);
+    }
+
+    let mut flat: SolidParts = Vec::new();
+    for (_, _, parts) in evaled {
+        flat.extend(parts.unwrap());
+    }
+
+    let n = flat.len();
+    if n <= 1 {
+        let shapes: Vec<Shape> = flat.iter().map(|(s, _)| clone_shape(s)).collect();
+        state.parts.insert(id, Some(flat));
+        return Ok(compound_of(&shapes));
+    }
+
+    let mut parent: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if boxes_overlap(flat[i].1, flat[j].1) {
+                let ri = find_component(&mut parent, i);
+                let rj = find_component(&mut parent, j);
+                if ri != rj {
+                    parent[rj] = ri;
+                }
+            }
+        }
+    }
+
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
+        groups.entry(find_component(&mut parent, i)).or_default().push(i);
+    }
+
+    let mut result_parts: SolidParts = Vec::new();
+    for indices in groups.into_values() {
+        if indices.len() == 1 {
+            let (s, b) = &flat[indices[0]];
+            result_parts.push((clone_shape(s), *b));
+            continue;
+        }
+        let comp_parts: SolidParts = indices
+            .iter()
+            .map(|&idx| (clone_shape(&flat[idx].0), flat[idx].1))
+            .collect();
+        let mut queue = partition_disjoint(comp_parts);
+        while queue.len() > 1 {
+            let mut next_queue = Vec::with_capacity(queue.len().div_ceil(2));
+            let mut iter = queue.into_iter();
+            while let Some(batch_a) = iter.next() {
+                let Some(batch_b) = iter.next() else {
+                    next_queue.push(batch_a);
+                    break;
+                };
+                next_queue.push(fuse_disjoint_batches(id, batch_a, batch_b)?);
+            }
+            queue = next_queue;
+        }
+        result_parts.extend(queue.pop().unwrap());
+    }
+
+    let shapes: Vec<Shape> = result_parts.iter().map(|(s, _)| clone_shape(s)).collect();
+    state.parts.insert(id, Some(result_parts));
+    Ok(compound_of(&shapes))
+}
+
+fn partition_disjoint(parts: SolidParts) -> Vec<SolidParts> {
+    let mut batches: Vec<SolidParts> = Vec::new();
+    for (shape, bbox) in parts {
+        if let Some(batch) = batches
+            .iter_mut()
+            .find(|batch| batch.iter().all(|(_, eb)| !boxes_overlap(*eb, bbox)))
+        {
+            batch.push((shape, bbox));
+        } else {
+            batches.push(vec![(shape, bbox)]);
+        }
+    }
+    batches
+}
+
+fn split_overlapping(parts: SolidParts, against: &SolidParts) -> (Vec<Shape>, SolidParts) {
+    let mut active = Vec::new();
+    let mut disjoint = Vec::new();
+    for (shape, bbox) in parts {
+        if against.iter().any(|(_, ob)| boxes_overlap(bbox, *ob)) {
+            active.push(shape);
+        } else {
+            disjoint.push((shape, bbox));
+        }
+    }
+    (active, disjoint)
+}
+
+fn fuse_disjoint_batches(
+    id: NodeId,
+    batch_a: SolidParts,
+    batch_b: SolidParts,
+) -> Result<SolidParts> {
+    let (a_active, a_disjoint) = split_overlapping(batch_a, &batch_b);
+    let mut b_active = Vec::new();
+    let mut b_disjoint = Vec::new();
+    for (shape, bbox) in batch_b {
+        if a_active
+            .iter()
+            .any(|s| bounding_box(s).is_some_and(|ab| boxes_overlap(ab, bbox)))
+        {
+            b_active.push(shape);
+        } else {
+            b_disjoint.push((shape, bbox));
+        }
+    }
+    if a_active.is_empty() || b_active.is_empty() {
+        let mut merged = a_disjoint;
+        merged.extend(b_disjoint);
+        return Ok(merged);
+    }
+    let mut args = ffi::top_tools::new_list_of_shape();
+    for s in &a_active {
+        args.pin_mut().Append(s);
+    }
+    let mut tools = ffi::top_tools::new_list_of_shape();
+    for s in &b_active {
+        tools.pin_mut().Append(s);
+    }
+    let mut fused = ffi::b_rep_algo_api::BRepAlgoAPI_Fuse_empty();
+    ffi::b_rep_algo_api::BRepAlgoAPI_Fuse_SetArguments(fused.pin_mut(), &args);
+    ffi::b_rep_algo_api::BRepAlgoAPI_Fuse_SetTools(fused.pin_mut(), &tools);
+    let progress = ffi::message::Message_ProgressRange_new();
+    fused.pin_mut().Build(&progress);
+    if !fused.IsDone() {
+        bail!("OCCT union at node {id} failed");
+    }
+    let shape = clone_shape(fused.pin_mut().Shape());
+    if face_count(&shape) == 0 {
+        bail!("OCCT union at node {id} produced an empty shape with no faces");
+    }
+    let a_comp = compound_of(&a_active);
+    let b_comp = compound_of(&b_active);
+    validate_union_result(Bool::Union, &a_comp, &b_comp, &shape, "union", id, id)?;
+    let shape = unify_coplanar_result(shape);
+    let mut merged = a_disjoint;
+    if let Some(parts) = solid_parts(&shape) {
+        merged.extend(parts);
+    } else {
+        let bbox = bounding_box(&shape)
+            .ok_or_else(|| anyhow!("OCCT union at node {id} produced a void shape"))?;
+        merged.push((shape, bbox));
+    }
+    merged.extend(b_disjoint);
+    Ok(merged)
+}
+
 fn difference_chain(tree: &Tree, id: NodeId, state: &mut Eval) -> Result<Shape> {
     let mut tools = Vec::new();
     let mut curr = id;
@@ -338,6 +562,94 @@ fn difference_chain(tree: &Tree, id: NodeId, state: &mut Eval) -> Result<Shape> 
     tools.reverse();
     let mut current = eval(tree, curr, state)?;
     let mut current_parts = node_parts(curr, &current, state);
+
+    if let Some(base_parts) = current_parts.as_ref() {
+        let mut evaluated_tools = Vec::with_capacity(tools.len());
+        let mut all_tools_solid = true;
+        for &(_, _, right) in &tools {
+            let tool = eval(tree, right, state)?;
+            let parts = node_parts(right, &tool, state);
+            if parts.is_none() {
+                all_tools_solid = false;
+            }
+            evaluated_tools.push(parts);
+        }
+        if all_tools_solid {
+            let mut active_tools = Vec::new();
+            for parts_opt in evaluated_tools {
+                for (tool_solid, tool_box) in parts_opt.unwrap() {
+                    if base_parts
+                        .iter()
+                        .any(|(_, base_box)| boxes_overlap(*base_box, tool_box))
+                    {
+                        active_tools.push((tool_solid, tool_box));
+                    }
+                }
+            }
+            if active_tools.is_empty() {
+                state.parts.insert(id, current_parts);
+                return Ok(current);
+            }
+            let first_left = tools[0].1;
+            let last_right = tools[tools.len() - 1].2;
+            let mut current_solids = clone_parts(&current_parts).unwrap();
+            for tool_batch in partition_disjoint(active_tools) {
+                let (base_active, base_disjoint) = split_overlapping(current_solids, &tool_batch);
+                if base_active.is_empty() {
+                    current_solids = base_disjoint;
+                    continue;
+                }
+                let batch_active: Vec<Shape> = tool_batch
+                    .into_iter()
+                    .filter(|(_, tool_box)| {
+                        base_active
+                            .iter()
+                            .any(|s| bounding_box(s).is_some_and(|bb| boxes_overlap(bb, *tool_box)))
+                    })
+                    .map(|(s, _)| s)
+                    .collect();
+                if batch_active.is_empty() {
+                    let mut restored = base_disjoint;
+                    for s in base_active {
+                        if let Some(bb) = bounding_box(&s) {
+                            restored.push((s, bb));
+                        }
+                    }
+                    current_solids = restored;
+                    continue;
+                }
+                let mut args = ffi::top_tools::new_list_of_shape();
+                for solid in &base_active {
+                    args.pin_mut().Append(solid);
+                }
+                let mut tool_list = ffi::top_tools::new_list_of_shape();
+                for tool_solid in &batch_active {
+                    tool_list.pin_mut().Append(tool_solid);
+                }
+                let mut cut = ffi::b_rep_algo_api::BRepAlgoAPI_Cut_empty();
+                ffi::b_rep_algo_api::BRepAlgoAPI_Cut_SetArguments(cut.pin_mut(), &args);
+                ffi::b_rep_algo_api::BRepAlgoAPI_Cut_SetTools(cut.pin_mut(), &tool_list);
+                let progress = ffi::message::Message_ProgressRange_new();
+                cut.pin_mut().Build(&progress);
+                if !cut.IsDone() {
+                    bail!("OCCT difference of nodes {first_left} and {last_right} failed");
+                }
+                let cut_shape = clone_shape(cut.pin_mut().Shape());
+                if face_count(&cut_shape) == 0 {
+                    bail!(
+                        "OCCT difference of nodes {first_left} and {last_right} produced an empty shape with no faces"
+                    );
+                }
+                let cut_shape = unify_coplanar_result(cut_shape);
+                let mut next_solids = base_disjoint;
+                next_solids.extend(solid_parts(&cut_shape).unwrap_or_default());
+                current_solids = next_solids;
+            }
+            let shapes: Vec<Shape> = current_solids.iter().map(|(s, _)| clone_shape(s)).collect();
+            state.parts.insert(id, Some(current_solids));
+            return Ok(compound_of(&shapes));
+        }
+    }
     let mut index = 0;
     while index < tools.len() {
         let (_node_id, left, right) = tools[index];
@@ -613,7 +925,9 @@ fn validate_union_result(
 const UNION_VOLUME_TOLERANCE: f64 = 1e-4;
 
 fn deep_copied_shape(shape: &ffi::topo_ds::TopoDS_Shape) -> Shape {
-    apply_transform(shape, &ffi::gp::new_transform())
+    let transform = ffi::gp::new_transform();
+    let mut builder = ffi::b_rep_builder_api::BRepBuilderAPI_Transform_new(shape, &transform, true);
+    clone_shape(builder.pin_mut().Shape())
 }
 
 fn enclosed_volume(shape: &ffi::topo_ds::TopoDS_Shape) -> f64 {
@@ -761,7 +1075,7 @@ pub(crate) fn apply_transform(
     shape: &ffi::topo_ds::TopoDS_Shape,
     transform: &ffi::gp::gp_Trsf,
 ) -> Shape {
-    let mut builder = ffi::b_rep_builder_api::BRepBuilderAPI_Transform_new(shape, transform, true);
+    let mut builder = ffi::b_rep_builder_api::BRepBuilderAPI_Transform_new(shape, transform, false);
     clone_shape(builder.pin_mut().Shape())
 }
 
@@ -774,6 +1088,9 @@ pub(crate) fn apply_general_transform(
 }
 
 pub(crate) fn translated(shape: &ffi::topo_ds::TopoDS_Shape, offset: [f64; 3]) -> Shape {
+    if offset == [0.0, 0.0, 0.0] {
+        return clone_shape(shape);
+    }
     let mut transform = ffi::gp::new_transform();
     let vector = ffi::gp::new_vec(offset[0], offset[1], offset[2]);
     transform.pin_mut().set_translation_vec(&vector);
@@ -782,20 +1099,27 @@ pub(crate) fn translated(shape: &ffi::topo_ds::TopoDS_Shape, offset: [f64; 3]) -
 
 fn rotated(shape: &ffi::topo_ds::TopoDS_Shape, angles: [f64; 3]) -> Shape {
     let order = [
-        ([0.0, 0.0, 1.0], angles[2]),
-        ([0.0, 1.0, 0.0], angles[1]),
         ([1.0, 0.0, 0.0], angles[0]),
+        ([0.0, 1.0, 0.0], angles[1]),
+        ([0.0, 0.0, 1.0], angles[2]),
     ];
-    let mut current = clone_shape(shape);
+    let mut combined = ffi::gp::new_transform();
+    let mut any = false;
     for (axis, degrees) in order {
-        let mut transform = ffi::gp::new_transform();
+        if degrees == 0.0 {
+            continue;
+        }
+        let mut step = ffi::gp::new_transform();
         let rotation_axis = axis1([0.0, 0.0, 0.0], axis);
-        transform
-            .pin_mut()
+        step.pin_mut()
             .SetRotation(&rotation_axis, degrees.to_radians());
-        current = apply_transform(&current, &transform);
+        combined.pin_mut().Multiply(&step);
+        any = true;
     }
-    current
+    if !any {
+        return clone_shape(shape);
+    }
+    apply_transform(shape, &combined)
 }
 
 fn scaled(shape: &ffi::topo_ds::TopoDS_Shape, factor: [f64; 3]) -> Shape {
@@ -845,7 +1169,7 @@ pub(crate) fn bounding_box(shape: &ffi::topo_ds::TopoDS_Shape) -> Option<([f64; 
 }
 
 pub(crate) fn sample_points(shape: &ffi::topo_ds::TopoDS_Shape) -> Result<Vec<[f64; 3]>> {
-    let mesh = mesh_shape(shape, 5.0)?;
+    let mesh = mesh_shape(shape, 15.0)?;
     Ok(mesh.vertices)
 }
 

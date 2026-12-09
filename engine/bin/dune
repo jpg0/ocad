@@ -7,4 +7,4 @@
 (executables
  (names engine worker serve)
  (modes byte)
- (libraries compiler-libs.toplevel dynlink unix))
+ (libraries compiler-libs.toplevel dynlink unix threads))

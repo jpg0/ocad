@@ -18,17 +18,23 @@ type reader = { fd : Unix.file_descr; mutable pending : string }
 let reader fd = { fd; pending = "" }
 
 let rec pull r ~timeout =
+  let read_once () =
+    let bytes = Bytes.create 65536 in
+    match Unix.read r.fd bytes 0 (Bytes.length bytes) with
+    | 0 -> `Closed
+    | n ->
+        r.pending <- r.pending ^ Bytes.sub_string bytes 0 n;
+        `Arrived
+  in
   try
-    match Unix.select [ r.fd ] [] [] timeout with
-    | [], _, _ -> `Idle
-    | _ -> (
-        let bytes = Bytes.create 65536 in
-        match Unix.read r.fd bytes 0 (Bytes.length bytes) with
-        | 0 -> `Closed
-        | n ->
-            r.pending <- r.pending ^ Bytes.sub_string bytes 0 n;
-            `Arrived)
-  with Unix.Unix_error (Unix.EINTR, _, _) -> pull r ~timeout
+    if Sys.win32 then read_once ()
+    else
+      match Unix.select [ r.fd ] [] [] timeout with
+      | [], _, _ -> `Idle
+      | _ -> read_once ()
+  with
+  | Unix.Unix_error (Unix.EINTR, _, _) -> pull r ~timeout
+  | Unix.Unix_error ((Unix.EPIPE | Unix.ECONNRESET), _, _) -> `Closed
 
 let rec read_line r ~timeout =
   match String.index_opt r.pending '\n' with

@@ -134,3 +134,43 @@ fn step_import_rejects_missing_and_empty_paths() {
         .expect_err("empty STEP path must fail");
     assert!(err.to_string().contains("must not be empty"));
 }
+
+#[test]
+fn step_export_roundtrips_through_step_import() {
+    let path = std::env::temp_dir().join(format!("ocad-{}-export.step", std::process::id()));
+    let tree = Tree {
+        nodes: BTreeMap::from([(
+            1,
+            Op::Cube {
+                size: [12.0, 18.0, 6.0],
+            },
+        )]),
+        root: 1,
+    };
+
+    let degradations = kernel_host::export_step(
+        Backend::Occt,
+        &tree,
+        path.to_str().expect("utf8 temp path"),
+    )
+    .expect("export_step");
+    assert!(degradations.is_empty());
+
+    let import_tree = Tree {
+        nodes: BTreeMap::from([(
+            1,
+            Op::StepImport {
+                path: path.to_string_lossy().to_string(),
+            },
+        )]),
+        root: 1,
+    };
+    let evaluation = realize(&import_tree);
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(evaluation.fidelity, Fidelity::Analytic);
+    let got = extent(&evaluation.mesh);
+    assert!((got[0] - 12.0).abs() < 1e-6);
+    assert!((got[1] - 18.0).abs() < 1e-6);
+    assert!((got[2] - 6.0).abs() < 1e-6);
+}

@@ -184,9 +184,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     private var chatPane: ChatPane!
     private var editorViews: [NSView] = []
     private var modeControl: NSSegmentedControl!
-    private var claudeBinary: URL?
+    private var harnessBinaries: [String: URL] = [:]
     private var mcpConfig: String?
-    private var exportButton: NSButton!
+    private var exportButton: NSPopUpButton!
     private var orcaSlicerButton: NSButton!
     private var tessellationControl: NSSegmentedControl!
     private var previewTessellation: TessellationPreset = .medium
@@ -321,7 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             menuItem.state = gizmoVisible ? .on : .off
         case #selector(toggleChat):
             menuItem.state = chatPane.isHidden ? .off : .on
-        case #selector(exportSTL(_:)):
+        case #selector(exportSTL(_:)), #selector(exportSTEP(_:)):
             return lastMesh.map { !$0.triangles.isEmpty } ?? false
         case #selector(export3MF(_:)):
             return ThreeMFExportCommand.isEnabled(mesh: lastMesh)
@@ -416,6 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         menu.addItem(commandItem("Save As…", #selector(saveModelAs), key: "s", modifiers: [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(commandItem("Export STL…", #selector(exportSTL(_:)), key: "e", modifiers: [.command, .shift]))
+        menu.addItem(commandItem("Export STEP…", #selector(exportSTEP(_:))))
         menu.addItem(ThreeMFExportCommand.menuItem(target: self, action: #selector(export3MF(_:))))
         menu.addItem(OrcaSlicerCommand.menuItem(target: self, action: #selector(openInOrcaSlicer(_:))))
         menu.addItem(.separator())
@@ -481,7 +482,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         modeControl = NSSegmentedControl(
             labels: ["Chat", "Code"], trackingMode: .selectOne, target: self, action: #selector(switchMode(_:)))
         modeControl.selectedSegment = 0
-        modeControl.toolTip = "Switch the left pane between the Claude chat and the code editor"
+        modeControl.toolTip = "Switch the left pane between the chat and the code editor"
         modeControl.setAccessibilityLabel("Chat or editor")
         stack.addArrangedSubview(modeControl)
 
@@ -516,10 +517,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         tessellationControl.setAccessibilityLabel("Preview tessellation angle")
         stack.addArrangedSubview(tessellationControl)
 
-        exportButton = NSButton(title: "Export STL", target: self, action: #selector(exportSTL(_:)))
-        exportButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Export STL")
+        exportButton = NSPopUpButton(frame: .zero, pullsDown: true)
+        exportButton.bezelStyle = .rounded
         exportButton.imagePosition = .imageLeading
-        exportButton.toolTip = "Save the current Mesh as a binary STL file"
+        let exportTitleItem = NSMenuItem(title: "Export", action: nil, keyEquivalent: "")
+        exportTitleItem.image = NSImage(
+            systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Export")
+        let exportMenu = NSMenu()
+        exportMenu.autoenablesItems = false
+        exportMenu.addItem(exportTitleItem)
+        let exportSTLItem = NSMenuItem(
+            title: "Export as STL…", action: #selector(exportSTL(_:)), keyEquivalent: "")
+        exportSTLItem.target = self
+        exportMenu.addItem(exportSTLItem)
+        let exportSTEPItem = NSMenuItem(
+            title: "Export as STEP…", action: #selector(exportSTEP(_:)), keyEquivalent: "")
+        exportSTEPItem.target = self
+        exportMenu.addItem(exportSTEPItem)
+        exportButton.menu = exportMenu
+        exportButton.toolTip = "Export the current model as STL or STEP"
         exportButton.isEnabled = false
         stack.addArrangedSubview(exportButton)
 
@@ -566,7 +582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         editorViews = [tabView, badge]
         for view in editorViews { view.isHidden = true }
 
-        claudeBinary = ClaudeTurn.locate()
+        harnessBinaries = ChatHarnessRegistry.locateAll()
         mcpConfig = Paths.resolve().mcpConfig
         chatPane = ChatPane()
         chatPane.translatesAutoresizingMaskIntoConstraints = false
@@ -943,8 +959,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         _ language: DocumentLanguage, source: String, url: URL?, edited: Bool,
         suggestedName: String? = nil
     ) -> Document {
-        let session = claudeBinary.map { ClaudeSession(binary: $0, key: url.map(ClaudeSession.key(for:))) }
-        let chat = ChatModel(session: session, mcpConfig: mcpConfig, initialURL: url)
+        let chat = ChatModel(binaries: harnessBinaries, mcpConfig: mcpConfig, initialURL: url)
         let doc = Document(
             language: language, source: source, url: url, chat: chat, suggestedName: suggestedName)
         chat.document = { [weak doc] in
@@ -1447,6 +1462,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                     self?.status.stringValue =
                         "exported \(mesh.triangles.count) triangles to \(url.lastPathComponent)"
                     self?.status.textColor = .secondaryLabelColor
+                }
+            } catch {
+                DispatchQueue.main.async { self?.report(error, while: "export") }
+            }
+        }
+    }
+
+    @objc private func exportSTEP(_ sender: Any?) {
+        guard pipeline != nil, let doc = activeDocument, let mesh = lastMesh,
+            !mesh.triangles.isEmpty
+        else {
+            status.stringValue = "nothing to export yet"
+            status.textColor = .systemOrange
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = "Export STEP"
+        panel.nameFieldStringValue =
+            ((doc.name as NSString).deletingPathExtension as NSString).appendingPathExtension("step")
+            ?? "model.step"
+        panel.allowedContentTypes = ["step", "stp"].compactMap { UTType(filenameExtension: $0) }
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url, let self else { return }
+            self.exportSTEP(doc, to: url)
+        }
+    }
+
+    private func exportSTEP(_ doc: Document, to url: URL) {
+        guard let pipeline else { return }
+        let source = doc.source
+        let language = doc.language
+        status.stringValue = "exporting STEP…"
+        status.textColor = .secondaryLabelColor
+        renderQueue.async { [weak self] in
+            do {
+                let summary = try pipeline.exportSTEP(source: source, language: language, to: url)
+                DispatchQueue.main.async {
+                    let line = "exported STEP to \(url.lastPathComponent)"
+                    if summary.degradations.isEmpty {
+                        self?.status.stringValue = line
+                        self?.status.textColor = .secondaryLabelColor
+                    } else {
+                        let degraded =
+                            line + " — degraded: "
+                            + summary.degradations.map(\.message).joined(separator: "; ")
+                        self?.status.stringValue = degraded
+                        self?.status.textColor = .systemOrange
+                    }
                 }
             } catch {
                 DispatchQueue.main.async { self?.report(error, while: "export") }
