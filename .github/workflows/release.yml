@@ -64,9 +64,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            C:\t\OCCT
-            C:\t\freetype
-          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
+            C:\t\release\OCCT
+            C:\t\release\freetype
+          key: windows-occt-release-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
 
       - name: Build auxiliary Rust binaries
         env:
