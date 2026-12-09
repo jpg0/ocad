@@ -46,6 +46,12 @@ jobs:
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Prefer MSVC link.exe over Cygwin link
+        run: |
+          $msvcLink = (Get-Command link.exe -All | Where-Object { $_.Source -match 'MSVC' } | Select-Object -First 1).Source
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$msvcLink" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          (Split-Path $msvcLink) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
