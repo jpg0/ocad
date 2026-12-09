@@ -1,0 +1,87 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, tauri-port]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TARGET_DIR: C:\t
+  CARGO_INCREMENTAL: "0"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Enable Git long paths
+        run: git config --system core.longpaths true
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.2.x
+          dune-cache: true
+
+      - name: Install Dune
+        run: opam install -y dune
+
+      - name: Build and test OCaml Engine
+        working-directory: engine
+        run: |
+          opam exec -- dune build
+          opam exec -- dune test
+          python scripts/pool_smoke.py _build/default/lib
+          python scripts/pool_orphans.py _build/default/lib
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache OCCT and FreeType
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\t\OCCT
+            C:\t\freetype
+          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
+
+      - name: Build and test Rust crates
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
+        run: |
+          cargo build -p scad-import -p ocad-mcp
+          cargo test -p scad-import -p ocad-mcp -p ocad-desktop
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Tauri app
+        working-directory: desktop
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
+        run: npm run tauri build
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocad-windows-installers
+          path: |
+            C:\t\release\bundle\nsis\*.exe
+            C:\t\release\bundle\msi\*.msi
