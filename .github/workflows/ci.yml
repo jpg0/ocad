@@ -25,9 +25,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
-
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
@@ -46,6 +43,9 @@ jobs:
           opam exec -- dune test
           python scripts/pool_smoke.py _build/default/lib
 
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -57,13 +57,15 @@ jobs:
             C:\t\freetype
           key: windows-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
 
-      - name: Build and test Rust crates
-        shell: bash
+      - name: Build auxiliary Rust binaries
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
-        run: |
-          cargo build -p scad-import -p ocad-mcp
-          cargo test -p scad-import -p ocad-mcp -p ocad-desktop
+        run: cargo build -p scad-import -p ocad-mcp
+
+      - name: Test Rust crates
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
+        run: cargo test -p scad-import -p ocad-mcp -p ocad-desktop
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
