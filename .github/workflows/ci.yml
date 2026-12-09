@@ -1,19 +1,21 @@
-name: Windows
+name: CI
 
 on:
   push:
-    branches: [main, tauri-port]
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 env:
-  CARGO_TARGET_DIR: C:\t
   CARGO_INCREMENTAL: "0"
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
-  build-and-test:
+  windows:
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: C:\t
     steps:
       - name: Enable Git long paths
         run: git config --system core.longpaths true
@@ -85,3 +87,74 @@ jobs:
           path: |
             C:\t\release\bundle\nsis\*.exe
             C:\t\release\bundle\msi\*.msi
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.2.x
+          dune-cache: true
+
+      - name: Install Dune
+        run: opam install -y dune
+
+      - name: Build and test OCaml Engine
+        working-directory: engine
+        run: |
+          opam exec -- dune build
+          opam exec -- dune test
+          python3 scripts/pool_smoke.py _build/default/lib
+          python3 scripts/pool_orphans.py _build/default/lib
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache OCCT and FreeType
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/OCCT
+            target/freetype
+          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
+
+      - name: Build, lint, and test Rust crates
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
+        run: |
+          cargo clippy --workspace -- -D warnings
+          cargo build -p scad-import -p ocad-mcp -p kernel-host
+          cargo test --workspace
+
+      - name: Test Swift shell
+        working-directory: shell
+        run: swift test
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Tauri app
+        working-directory: desktop
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
+        run: npm run tauri build
+
+      - name: Upload macOS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocad-macos-installer
+          path: target/release/bundle/dmg/*.dmg
