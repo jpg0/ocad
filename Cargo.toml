@@ -1,9 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/kernel-host", "crates/scad-import", "crates/mcp", "desktop/src-tauri"]
-# vcad is vendored as a pinned submodule and is its own Cargo workspace; keep it
-# out of ours so its workspace-inherited manifests resolve against its own root.
-exclude = ["third_party/vcad", "third_party/opencascade-rs"]
+exclude = ["third_party/opencascade-rs"]
 
 [workspace.package]
 version = "0.0.0"
@@ -15,10 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 
-# Mirror the one committed patch vcad's own workspace relies on (see
-# third_party/vcad/Cargo.toml). Patches only apply from the top-level workspace.
-[patch.crates-io]
-clipper-sys = { path = "third_party/vcad/third_party/clipper-sys" }
 # The FFI bindings carry the boolean robustness knobs the published crate omits
 # (fuzzy value, glue on cut/common), and are where an OCCT version bump lands.
+[patch.crates-io]
 opencascade-sys = { path = "third_party/opencascade-rs/crates/opencascade-sys" }

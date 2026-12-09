@@ -105,66 +105,6 @@ fn failed_boolean_is_an_error_not_a_dropped_cut() {
     );
 }
 
-#[cfg(feature = "vcad")]
-#[test]
-fn subset_mirrors_vcad_ir_vocabulary() {
-    use vcad_ir::CsgOp;
-
-    let cube = Op::Cube {
-        size: [1.0, 2.0, 3.0],
-    };
-    assert!(matches!(cube.to_csg_op(), Some(CsgOp::Cube { .. })));
-
-    let cylinder = Op::Cylinder {
-        radius: 1.0,
-        height: 2.0,
-        segments: 0,
-    };
-    assert!(matches!(cylinder.to_csg_op(), Some(CsgOp::Cylinder { .. })));
-
-    let sphere = Op::Sphere {
-        radius: 1.0,
-        segments: 0,
-    };
-    assert!(matches!(sphere.to_csg_op(), Some(CsgOp::Sphere { .. })));
-
-    for op in [
-        Op::Union { left: 1, right: 2 },
-        Op::Difference { left: 1, right: 2 },
-        Op::Intersection { left: 1, right: 2 },
-    ] {
-        assert!(matches!(
-            op.to_csg_op(),
-            Some(CsgOp::Union { .. } | CsgOp::Difference { .. } | CsgOp::Intersection { .. })
-        ));
-    }
-
-    let translate = Op::Translate {
-        child: 1,
-        offset: [1.0, 2.0, 3.0],
-    };
-    assert!(matches!(translate.to_csg_op(), Some(CsgOp::Translate { .. })));
-
-    let rotate = Op::Rotate {
-        child: 1,
-        angles: [0.0, 0.0, 45.0],
-    };
-    assert!(matches!(rotate.to_csg_op(), Some(CsgOp::Rotate { .. })));
-
-    let scale = Op::Scale {
-        child: 1,
-        factor: [1.0, 1.0, 2.0],
-    };
-    assert!(matches!(scale.to_csg_op(), Some(CsgOp::Scale { .. })));
-
-    let square = Op::Square {
-        size: [1.0, 1.0],
-        center: false,
-    };
-    assert!(square.to_csg_op().is_none());
-    assert!(Op::Hull { child: 1 }.to_csg_op().is_none());
-}
-
 fn max_radius_at(mesh: &Mesh, z: f64) -> f64 {
     mesh.vertices
         .iter()

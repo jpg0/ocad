@@ -445,20 +445,6 @@ fn a_string_with_no_ink_is_an_error_rather_than_an_empty_mesh() {
     );
 }
 
-#[cfg(feature = "vcad")]
-#[test]
-fn the_vcad_backend_refuses_text_by_name() {
-    let error = kernel_host::realize_with(
-        Backend::Vcad,
-        &one(text("Hi", 10.0, TextAlignment::Left)),
-        Tessellation { deg: 5.0 },
-    )
-    .expect_err("vcad has no text");
-    let message = error.to_string();
-    assert!(message.contains("text"), "{message}");
-    assert!(message.contains("--backend occt"), "{message}");
-}
-
 #[test]
 fn a_scaled_extrusion_lofts_the_glyph_compound_to_a_frustum() {
     let plain = realize(&extruded("o", 10.0, 4.0));
