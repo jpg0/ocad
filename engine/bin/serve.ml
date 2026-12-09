@@ -27,13 +27,13 @@ let spawn ~bin ~libdir ~cpu =
   Ready { pid; ic; oc; evals = 0 }
 
 let dispose_handle h =
-  (try close_in_noerr h.ic with _ -> ());
-  (try close_out_noerr h.oc with _ -> ());
   (try
      if Sys.win32 then
        ignore (Sys.command (Printf.sprintf "taskkill /F /PID %d >NUL 2>&1" h.pid))
      else Unix.kill h.pid Sys.sigkill
    with _ -> ());
+  (try close_in_noerr h.ic with _ -> ());
+  (try close_out_noerr h.oc with _ -> ());
   try ignore (Unix.waitpid [] h.pid) with _ -> ()
 
 let read_response ic =

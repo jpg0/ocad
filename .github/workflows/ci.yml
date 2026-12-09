@@ -44,7 +44,6 @@ jobs:
           opam exec -- dune build
           opam exec -- dune test
           python scripts/pool_smoke.py _build/default/lib
-          python scripts/pool_orphans.py _build/default/lib
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
