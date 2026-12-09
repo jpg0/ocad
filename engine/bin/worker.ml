@@ -1,4 +1,6 @@
 let () =
+  set_binary_mode_in stdin true;
+  set_binary_mode_out stdout true;
   let libdir = Sys.argv.(1) in
   Host.init ~libdir;
 

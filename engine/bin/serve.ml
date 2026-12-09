@@ -20,7 +20,11 @@ let spawn ~bin ~libdir ~cpu =
   in
   Unix.close i_r;
   Unix.close o_w;
-  Ready { pid; ic = Unix.in_channel_of_descr o_r; oc = Unix.out_channel_of_descr i_w; evals = 0 }
+  let ic = Unix.in_channel_of_descr o_r in
+  let oc = Unix.out_channel_of_descr i_w in
+  set_binary_mode_in ic true;
+  set_binary_mode_out oc true;
+  Ready { pid; ic; oc; evals = 0 }
 
 let dispose_handle h =
   (try close_in_noerr h.ic with _ -> ());
@@ -104,9 +108,14 @@ let eval_on h ~timeout ~deg src =
 let worker_binary () =
   let dir = Filename.dirname Sys.executable_name in
   let native = Filename.concat dir "worker.exe" in
-  if Sys.file_exists native then native else Filename.concat dir "worker.bc"
+  let bc_exe = Filename.concat dir "worker.bc.exe" in
+  if Sys.file_exists native then native
+  else if Sys.file_exists bc_exe then bc_exe
+  else Filename.concat dir "worker.bc"
 
 let () =
+  set_binary_mode_in stdin true;
+  set_binary_mode_out stdout true;
   let libdir = Sys.argv.(1) in
   let stdlib = Filename.concat libdir "stdlib" in
   if Sys.file_exists stdlib then (

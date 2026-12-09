@@ -34,7 +34,7 @@ expect(h == ["PONG"], "PING -> PONG")
 
 eval_req(1, "cube ~size:(v 2. 2. 2.) ()")
 h, pay = read_frame()
-expect(h[0] == "OK" and '"type":"Cube"' in pay, "valid edit -> OK + Cube request")
+expect(h[0] == "OK" and '"type":"Cube"' in pay, "valid edit -> OK + Cube request   [got %s %s]" % (h, pay[:120]))
 
 eval_req(2, "cube ~size:(v 0. 1. 1.) ()")
 h, pay = read_frame()
