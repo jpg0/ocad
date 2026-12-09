@@ -1,4 +1,10 @@
-type worker_handle = { pid : int; ic : in_channel; oc : out_channel; mutable evals : int }
+type worker_handle = {
+  pid : int;
+  r_fd : Unix.file_descr;
+  reader : Protocol.reader;
+  oc : out_channel;
+  mutable evals : int;
+}
 
 type worker_state =
   | Ready of worker_handle
@@ -20,11 +26,9 @@ let spawn ~bin ~libdir ~cpu =
   in
   Unix.close i_r;
   Unix.close o_w;
-  let ic = Unix.in_channel_of_descr o_r in
   let oc = Unix.out_channel_of_descr i_w in
-  set_binary_mode_in ic true;
   set_binary_mode_out oc true;
-  Ready { pid; ic; oc; evals = 0 }
+  Ready { pid; r_fd = o_r; reader = Protocol.reader o_r; oc; evals = 0 }
 
 let dispose_handle h =
   (try
@@ -32,19 +36,22 @@ let dispose_handle h =
        ignore (Sys.command (Printf.sprintf "taskkill /F /PID %d >NUL 2>&1" h.pid))
      else Unix.kill h.pid Sys.sigkill
    with _ -> ());
-  (try close_in_noerr h.ic with _ -> ());
+  (try Unix.close h.r_fd with _ -> ());
   (try close_out_noerr h.oc with _ -> ());
   try ignore (Unix.waitpid [] h.pid) with _ -> ()
 
-let read_response ic =
-  match Protocol.read_header ic with
-  | None -> None
-  | Some line -> (
-      match Protocol.split line with
-      | kind :: _id :: len :: _ -> Some (kind, Protocol.read_exact ic (int_of_string len))
+let read_response reader =
+  match Protocol.read_line reader ~timeout:(-1.0) with
+  | `Closed | `Idle -> None
+  | `Line line -> (
+      match Protocol.split (String.trim line) with
+      | kind :: _id :: len :: _ -> (
+          match Protocol.read_bytes reader (int_of_string len) with
+          | Some body -> Some (kind, body)
+          | None -> None)
       | _ -> None)
 
-let read_response_with_timeout ic timeout =
+let read_response_with_timeout reader timeout =
   let mu = Mutex.create () in
   let cond = Condition.create () in
   let done_ = ref false in
@@ -52,7 +59,7 @@ let read_response_with_timeout ic timeout =
   ignore
     (Thread.create
        (fun () ->
-         let r = try read_response ic with _ -> None in
+         let r = try read_response reader with _ -> None in
          Mutex.lock mu;
          if not !done_ then (
            res := r;
@@ -97,12 +104,11 @@ let eval_on h ~timeout ~deg src =
          (int_of_float (timeout *. 1000.)) (string_of_float deg) (String.length src))
       src;
     h.evals <- h.evals + 1;
-    if Sys.win32 then read_response_with_timeout h.ic timeout
+    if Sys.win32 then read_response_with_timeout h.reader timeout
     else
-      let fd = Unix.descr_of_in_channel h.ic in
-      match Unix.select [ fd ] [] [] timeout with
+      match Unix.select [ h.r_fd ] [] [] timeout with
       | [], _, _ -> None
-      | _ -> read_response h.ic
+      | _ -> read_response h.reader
   with _ -> None
 
 let worker_binary () =

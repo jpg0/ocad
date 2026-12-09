@@ -39,6 +39,7 @@ jobs:
 
       - name: Build and test OCaml Engine
         working-directory: engine
+        timeout-minutes: 2
         shell: bash
         run: |
           opam exec -- dune build

@@ -24,7 +24,7 @@ def read_frame():
     return header, ""
 
 def expect(cond, what):
-    print(("ok   " if cond else "FAIL ") + what)
+    print(("ok   " if cond else "FAIL ") + what, flush=True)
     if not cond:
         sys.exit(1)
 
