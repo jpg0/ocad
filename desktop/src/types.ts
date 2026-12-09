@@ -73,8 +73,13 @@ export type ChatEvent =
   | { type: "finished" };
 
 export interface ChatMessage {
-  role: "user" | "assistant" | "tool" | "error";
+  role: "user" | "assistant" | "tool" | "error" | "note";
   text: string;
+}
+
+export interface ChatThread {
+  session_id: string;
+  messages: ChatMessage[];
 }
 
 export interface DocumentTab {

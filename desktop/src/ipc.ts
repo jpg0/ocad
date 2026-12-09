@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   ChatEvent,
   ChatHarnessInfo,
+  ChatThread,
   DecodedRender,
   DocumentLanguage,
   ExportResult,
@@ -95,6 +96,10 @@ export async function checkFileMtime(path: string): Promise<number | null> {
   return invoke<number | null>("check_file_mtime", { path });
 }
 
+export async function getRecentFiles(): Promise<string[]> {
+  return invoke<string[]>("get_recent_files");
+}
+
 export async function recordRecentFile(path: string): Promise<void> {
   return invoke<void>("record_recent_file", { path });
 }
@@ -110,6 +115,16 @@ export async function openInOrcaSlicer(params: {
 
 export async function getChatHarnesses(): Promise<ChatHarnessInfo[]> {
   return invoke<ChatHarnessInfo[]>("get_chat_harnesses");
+}
+
+export async function loadChatThread(
+  filePath: string,
+  harnessId: string
+): Promise<ChatThread | null> {
+  return invoke<ChatThread | null>("load_chat_thread", {
+    filePath,
+    harnessId,
+  });
 }
 
 export async function sendChatMessage(params: {

@@ -1,7 +1,8 @@
-use crate::paths::AppPaths;
+use crate::paths::{home_dir, AppPaths};
 use crate::AppState;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,6 +21,288 @@ pub struct ChatHarnessInfo {
     pub display_name: String,
     pub available: bool,
     pub models: Vec<ChatModelInfo>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ChatThreadMessage {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ChatThreadPayload {
+    pub session_id: String,
+    pub messages: Vec<ChatThreadMessage>,
+}
+
+fn chat_sessions_store_path() -> Option<PathBuf> {
+    let home = home_dir()?;
+    Some(home.join(".ocad").join("chat-sessions.json"))
+}
+
+fn canonical_file_key(file_path: &str) -> String {
+    std::fs::canonicalize(file_path)
+        .unwrap_or_else(|_| PathBuf::from(file_path))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn chat_session_key(harness_id: &str, file_path: &str) -> String {
+    format!("{harness_id}:{}", canonical_file_key(file_path))
+}
+
+fn load_chat_sessions_map() -> HashMap<String, String> {
+    let Some(path) = chat_sessions_store_path() else {
+        return HashMap::new();
+    };
+    let Ok(data) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str::<HashMap<String, String>>(&data).unwrap_or_default()
+}
+
+fn save_chat_session_id(harness_id: &str, file_path: &str, session_id: &str) {
+    if session_id.trim().is_empty() || file_path.trim().is_empty() {
+        return;
+    }
+    let Some(path) = chat_sessions_store_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut map = load_chat_sessions_map();
+    map.insert(
+        chat_session_key(harness_id, file_path),
+        session_id.to_string(),
+    );
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn lookup_chat_session_id(harness_id: &str, file_path: &str) -> Option<String> {
+    let map = load_chat_sessions_map();
+    let key = chat_session_key(harness_id, file_path);
+    if let Some(sid) = map.get(&key).filter(|s| !s.trim().is_empty()) {
+        return Some(sid.clone());
+    }
+    let raw_key = format!("{harness_id}:{file_path}");
+    map.get(&raw_key)
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+}
+
+fn claude_projects_dir() -> Option<PathBuf> {
+    let home = home_dir()?;
+    Some(home.join(".claude").join("projects"))
+}
+
+fn encode_claude_project_dir(dir: &Path) -> String {
+    dir.to_string_lossy()
+        .replace(['/', '\\', ':'], "-")
+}
+
+fn find_claude_transcript_path(
+    session_id: &str,
+    file_path: &str,
+    projects_root: &Path,
+) -> Option<PathBuf> {
+    if session_id.is_empty()
+        || session_id.contains('/')
+        || session_id.contains('\\')
+        || session_id.contains("..")
+    {
+        return None;
+    }
+    let file_name = format!("{session_id}.jsonl");
+    if let Some(parent) = Path::new(file_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let mut candidates = vec![parent.to_path_buf()];
+            if let Ok(canonical) = std::fs::canonicalize(parent) {
+                if canonical != parent {
+                    candidates.push(canonical);
+                }
+            }
+            for candidate in candidates {
+                let encoded = encode_claude_project_dir(&candidate);
+                let path = projects_root.join(encoded).join(&file_name);
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    let entries = std::fs::read_dir(projects_root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path().join(&file_name);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn active_claude_branch(ordered: &[Value], by_uuid: &HashMap<String, usize>) -> Vec<usize> {
+    let leaf_idx = ordered.iter().rposition(|obj| {
+        let ty = obj.get("type").and_then(Value::as_str);
+        matches!(ty, Some("user") | Some("assistant"))
+            && obj.get("uuid").and_then(Value::as_str).is_some()
+    });
+    let Some(mut idx) = leaf_idx else {
+        return (0..ordered.len()).collect();
+    };
+    let mut chain = Vec::new();
+    let mut visited = HashSet::new();
+    while let Some(uuid) = ordered[idx].get("uuid").and_then(Value::as_str) {
+        if !visited.insert(uuid.to_string()) {
+            break;
+        }
+        chain.push(idx);
+        let Some(parent_uuid) = ordered[idx].get("parentUuid").and_then(Value::as_str) else {
+            break;
+        };
+        let Some(&parent_idx) = by_uuid.get(parent_uuid) else {
+            break;
+        };
+        idx = parent_idx;
+    }
+    chain.reverse();
+    chain
+}
+
+fn push_assistant_text(messages: &mut Vec<ChatThreadMessage>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = messages.last_mut() {
+        if last.role == "assistant" {
+            last.text.push_str(text);
+            return;
+        }
+    }
+    messages.push(ChatThreadMessage {
+        role: "assistant".to_string(),
+        text: text.to_string(),
+    });
+}
+
+fn parse_claude_jsonl_messages(content: &str) -> Vec<ChatThreadMessage> {
+    let mut ordered = Vec::new();
+    let mut by_uuid = HashMap::new();
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if obj.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let idx = ordered.len();
+        if let Some(uuid) = obj.get("uuid").and_then(Value::as_str) {
+            by_uuid.insert(uuid.to_string(), idx);
+        }
+        ordered.push(obj);
+    }
+
+    let branch = active_claude_branch(&ordered, &by_uuid);
+    let mut messages = Vec::new();
+    for idx in branch {
+        let obj = &ordered[idx];
+        if obj.get("isMeta").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        match obj.get("type").and_then(Value::as_str) {
+            Some("assistant") => {
+                if let Some(blocks) = obj
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_array)
+                {
+                    for block in blocks {
+                        match block.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                                    push_assistant_text(&mut messages, text);
+                                }
+                            }
+                            Some("tool_use") => {
+                                if let Some(name) = block.get("name").and_then(Value::as_str) {
+                                    messages.push(ChatThreadMessage {
+                                        role: "tool".to_string(),
+                                        text: format!("Tool: {name}"),
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Some("user") => {
+                let Some(content) = obj.get("message").and_then(|m| m.get("content")) else {
+                    continue;
+                };
+                if let Some(text) = content.as_str() {
+                    if !text.trim().is_empty() {
+                        messages.push(ChatThreadMessage {
+                            role: "user".to_string(),
+                            text: text.to_string(),
+                        });
+                    }
+                } else if let Some(blocks) = content.as_array() {
+                    let mut texts = Vec::new();
+                    for block in blocks {
+                        if block.get("type").and_then(Value::as_str) == Some("text") {
+                            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                                if !text.is_empty() {
+                                    texts.push(text);
+                                }
+                            }
+                        }
+                    }
+                    if !texts.is_empty() {
+                        messages.push(ChatThreadMessage {
+                            role: "user".to_string(),
+                            text: texts.join("\n"),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    messages
+}
+
+#[tauri::command]
+pub async fn load_chat_thread(
+    file_path: String,
+    harness_id: String,
+) -> Result<Option<ChatThreadPayload>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(session_id) = lookup_chat_session_id(&harness_id, &file_path) else {
+            return Ok(None);
+        };
+        let messages = if harness_id == "claude" {
+            claude_projects_dir()
+                .and_then(|root| find_claude_transcript_path(&session_id, &file_path, &root))
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .map(|content| parse_claude_jsonl_messages(&content))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(Some(ChatThreadPayload {
+            session_id,
+            messages,
+        }))
+    })
+    .await
+    .map_err(|e| format!("failed to join load_chat_thread: {e}"))?
 }
 
 struct TempDirGuard(PathBuf);
@@ -592,7 +875,15 @@ pub async fn send_chat_message(
             let reader = BufReader::new(stdout);
             for line in reader.lines() {
                 match line {
-                    Ok(line) => emit_chat_events_from_line(&app, &line, &mut last_session_id),
+                    Ok(line) => {
+                        let prev = last_session_id.clone();
+                        emit_chat_events_from_line(&app, &line, &mut last_session_id);
+                        if last_session_id != prev {
+                            if let Some(sid) = last_session_id.as_deref() {
+                                save_chat_session_id(harness, &file_path, sid);
+                            }
+                        }
+                    }
                     Err(e) => return Err(format!("reading {harness} stdout: {e}")),
                 }
             }
@@ -622,4 +913,78 @@ pub async fn send_chat_message(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_claude_jsonl_active_branch_and_skips_sidechains() {
+        let jsonl = [
+            r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Make a cube"}}"#,
+            r#"{"type":"assistant","uuid":"a1-old","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Old branch"}]}}"#,
+            r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read"},{"type":"text","text":"Done!"}]}}"#,
+            r#"{"type":"user","uuid":"u-side","parentUuid":"a1","isSidechain":true,"message":{"role":"user","content":"Sidechain"}}"#,
+            r#"{"type":"user","uuid":"u-meta","parentUuid":"a1","isMeta":true,"message":{"role":"user","content":"Meta"}}"#,
+            r#"{"type":"user","uuid":"u2","parentUuid":"u-meta","message":{"role":"user","content":[{"type":"text","text":"Make it taller"}]}}"#,
+            r#"{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"role":"assistant","content":[{"type":"text","text":"Increased height."}]}}"#,
+        ]
+        .join("\n");
+
+        let messages = parse_claude_jsonl_messages(&jsonl);
+        assert_eq!(
+            messages,
+            vec![
+                ChatThreadMessage {
+                    role: "user".to_string(),
+                    text: "Make a cube".to_string(),
+                },
+                ChatThreadMessage {
+                    role: "tool".to_string(),
+                    text: "Tool: Read".to_string(),
+                },
+                ChatThreadMessage {
+                    role: "assistant".to_string(),
+                    text: "Done!".to_string(),
+                },
+                ChatThreadMessage {
+                    role: "user".to_string(),
+                    text: "Make it taller".to_string(),
+                },
+                ChatThreadMessage {
+                    role: "assistant".to_string(),
+                    text: "Increased height.".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn finds_claude_transcript_in_encoded_project_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "ocad-claude-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let doc_dir = root.join("parts");
+        let projects_root = root.join("projects");
+        std::fs::create_dir_all(&doc_dir).unwrap();
+        let encoded = encode_claude_project_dir(&doc_dir);
+        let project_dir = projects_root.join(encoded);
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let transcript = project_dir.join("sess-123.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+
+        let doc_file = doc_dir.join("box.ml");
+        let found = find_claude_transcript_path(
+            "sess-123",
+            &doc_file.to_string_lossy(),
+            &projects_root,
+        );
+        assert_eq!(found.as_deref(), Some(transcript.as_path()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

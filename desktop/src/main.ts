@@ -8,6 +8,8 @@ import {
   exportStep,
   exportStl,
   getChatHarnesses,
+  getRecentFiles,
+  loadChatThread,
   normalizeChatEvent,
   openInOrcaSlicer,
   readDocument,
@@ -153,8 +155,40 @@ class OcadApp {
     this.updateToolbarState();
     this.updateChatUI();
     void this.loadChatHarnesses();
+    await this.resumeMostRecent();
     this.scheduleRender(0);
     window.setInterval(() => void this.pollAutoReload(), 1000);
+  }
+
+  private async resumeMostRecent(): Promise<void> {
+    try {
+      const recent = await getRecentFiles();
+      for (const path of recent) {
+        try {
+          const contents = await readDocument(path);
+          const mtime = await checkFileMtime(path);
+          const tab = this.createTab(
+            languageForPath(path),
+            path,
+            contents,
+            mtime
+          );
+          if (
+            this.tabs.length === 1 &&
+            this.tabs[0].filePath === null &&
+            !this.tabs[0].dirty
+          ) {
+            this.tabs[0] = tab;
+          } else {
+            this.tabs.push(tab);
+          }
+          this.switchTab(tab.id);
+          return;
+        } catch {
+        }
+      }
+    } catch {
+    }
   }
 
   private buildDOM(): void {
@@ -292,6 +326,7 @@ class OcadApp {
       writeStorage(CHAT_HARNESS_STORAGE_KEY, harnessId);
       this.populateModelSelect(harnessId);
       this.updateChatUI();
+      void this.restoreChatThreadForTab(this.activeTabId);
     });
 
     this.chatModelSelect.addEventListener("change", () => {
@@ -543,6 +578,7 @@ class OcadApp {
     this.renderTabs();
     this.updateToolbarState();
     this.updateChatUI();
+    void this.restoreChatThreadForTab(tab.id);
     if (tab.lastRender) {
       this.viewport.setMesh(tab.lastRender.positions, tab.lastRender.indices);
       this.updateMeasurements();
@@ -766,6 +802,7 @@ class OcadApp {
       targetPath = chosen;
     }
 
+    const previousPath = tab.filePath;
     await writeDocument(targetPath, tab.source);
     tab.filePath = targetPath;
     tab.title = basename(targetPath);
@@ -776,6 +813,15 @@ class OcadApp {
     this.editor.setLanguage(tab.language);
     this.renderTabs();
     this.updateToolbarState();
+    if (previousPath !== targetPath) {
+      const state = this.getChatState(tab.id);
+      if (!state.streaming) {
+        state.sessionId = null;
+        state.harnessId = null;
+        state.messages = [];
+      }
+      void this.restoreChatThreadForTab(tab.id);
+    }
     this.updateChatUI();
     void recordRecentFile(targetPath);
     this.log("info", `Saved ${targetPath}`);
@@ -925,6 +971,7 @@ class OcadApp {
     }
 
     this.updateChatUI();
+    void this.restoreChatThreadForTab(this.activeTabId);
   }
 
   private populateModelSelect(harnessId: string): void {
@@ -952,6 +999,46 @@ class OcadApp {
     this.chatModelSelect.value = validSaved
       ? savedModel!
       : harness.models[0].id;
+  }
+
+  private async restoreChatThreadForTab(tabId: string): Promise<void> {
+    const tab = this.tabs.find((t) => t.id === tabId);
+    if (!tab || tab.filePath === null) return;
+    const harnessId = this.chatHarnessSelect.value;
+    if (!harnessId) return;
+
+    const state = this.getChatState(tab.id);
+    if (state.streaming) return;
+    if (
+      state.harnessId === harnessId &&
+      (state.sessionId !== null || state.messages.length > 0)
+    ) {
+      return;
+    }
+
+    try {
+      const thread = await loadChatThread(tab.filePath, harnessId);
+      if (!this.tabs.some((t) => t.id === tabId)) return;
+      if (state.streaming || this.chatHarnessSelect.value !== harnessId) return;
+
+      state.harnessId = harnessId;
+      if (thread) {
+        state.sessionId = thread.session_id;
+        state.messages =
+          thread.messages.length > 0
+            ? thread.messages
+            : [{ role: "note", text: "Continuing your previous chat." }];
+      } else {
+        state.sessionId = null;
+        state.messages = [];
+      }
+
+      if (tabId === this.activeTabId) {
+        this.updateChatUI();
+      }
+    } catch (err) {
+      this.log("warn", `Failed to load prior chat thread: ${String(err)}`);
+    }
   }
 
   private getChatState(tabId: string): {

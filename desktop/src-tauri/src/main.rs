@@ -386,6 +386,16 @@ fn populate_recent_submenu<R: tauri::Runtime, M: tauri::Manager<R>>(
 }
 
 #[tauri::command]
+fn get_recent_files(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let guard = state.recent_files.lock().map_err(|e| e.to_string())?;
+    Ok(guard
+        .iter()
+        .filter(|p| Path::new(p).is_file())
+        .cloned()
+        .collect())
+}
+
+#[tauri::command]
 fn record_recent_file(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -583,8 +593,10 @@ fn main() {
             read_document,
             write_document,
             check_file_mtime,
+            get_recent_files,
             record_recent_file,
             chat::get_chat_harnesses,
+            chat::load_chat_thread,
             chat::send_chat_message,
         ])
         .run(tauri::generate_context!())
