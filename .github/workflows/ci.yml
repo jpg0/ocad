@@ -1,0 +1,196 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: C:\t
+    steps:
+      - name: Enable Git long paths
+        run: git config --system core.longpaths true
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.x
+          dune-cache: true
+
+      - name: Install Dune
+        run: opam install -y dune
+
+      - name: Build and test OCaml Engine
+        working-directory: engine
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          opam exec -- dune build
+          opam exec -- dune test
+          python scripts/pool_smoke.py _build/default/lib
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Prefer MSVC link.exe over Cygwin link
+        run: |
+          $msvcLink = (Get-Command link.exe -All | Where-Object { $_.Source -match 'MSVC' } | Select-Object -First 1).Source
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$msvcLink" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          (Split-Path $msvcLink) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore OCCT and FreeType cache
+        id: occt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            C:\t\debug\OCCT
+            C:\t\debug\freetype
+            C:\t\release\OCCT
+            C:\t\release\freetype
+          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+          restore-keys: windows-occt-
+
+      - name: Build auxiliary Rust binaries
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
+        run: cargo build -p scad-import -p ocad-mcp
+
+      - name: Save OCCT and FreeType cache
+        if: always() && steps.occt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            C:\t\debug\OCCT
+            C:\t\debug\freetype
+            C:\t\release\OCCT
+            C:\t\release\freetype
+          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+
+      - name: Test Rust crates
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
+        run: cargo test -p scad-import -p ocad-mcp -p ocad-desktop
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Tauri app
+        working-directory: desktop
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
+        run: npm run tauri build
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocad-windows-installers
+          path: |
+            C:\t\release\bundle\nsis\*.exe
+            C:\t\release\bundle\msi\*.msi
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.x
+          dune-cache: true
+
+      - name: Install Dune
+        run: opam install -y dune
+
+      - name: Build and test OCaml Engine
+        working-directory: engine
+        run: |
+          opam exec -- dune build
+          opam exec -- dune test
+          python3 scripts/pool_smoke.py _build/default/lib
+          python3 scripts/pool_orphans.py _build/default/lib
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore OCCT and FreeType cache
+        id: occt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/OCCT
+            target/freetype
+          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+          restore-keys: macos-occt-
+
+      - name: Build, lint, and test Rust crates
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
+        run: |
+          cargo clippy --workspace -- -D warnings
+          cargo build -p scad-import -p ocad-mcp -p kernel-host
+          cargo test --workspace
+
+      - name: Save OCCT and FreeType cache
+        if: always() && steps.occt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/OCCT
+            target/freetype
+          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+
+      - name: Test Swift shell
+        working-directory: shell
+        run: swift test
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Tauri app
+        working-directory: desktop
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
+        run: npm run tauri build
+
+      - name: Upload macOS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocad-macos-installer
+          path: target/release/bundle/dmg/*.dmg

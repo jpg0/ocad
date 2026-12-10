@@ -76,11 +76,42 @@ public final class KernelClient {
     public init(binary: URL) { self.binary = binary }
 
     public func run(requestJSON: String, stlURL: URL, backend: String? = nil) throws -> KernelResult {
+        let out = try invoke(requestJSON: requestJSON, arguments: [stlURL.path], backend: backend)
+        let summary = try decodeSummary(from: out)
+        let stl = try Data(contentsOf: stlURL)
+        return KernelResult(summary: summary, mesh: try Mesh(binarySTL: stl))
+    }
+
+    public func runSTEP(
+        requestJSON: String, stepURL: URL, backend: String? = nil
+    ) throws -> KernelSummary {
+        let out = try invoke(
+            requestJSON: requestJSON, arguments: [stepURL.path, "--step"], backend: backend)
+        return try decodeSummary(from: out)
+    }
+
+    private func decodeSummary(from out: Data) throws -> KernelSummary {
+        let text = String(decoding: out, as: UTF8.self)
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("{"),
+                let summary = try? JSONDecoder().decode(
+                    KernelSummary.self, from: Data(trimmed.utf8))
+            {
+                return summary
+            }
+        }
+        throw KernelError.badSummary(text)
+    }
+
+    private func invoke(
+        requestJSON: String, arguments: [String], backend: String?
+    ) throws -> Data {
         let process = Process()
         process.executableURL = binary
-        var arguments = [stlURL.path]
-        if let backend { arguments.append(contentsOf: ["--backend", backend]) }
-        process.arguments = arguments
+        var args = arguments
+        if let backend { args.append(contentsOf: ["--backend", backend]) }
+        process.arguments = args
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
@@ -94,11 +125,7 @@ public final class KernelClient {
         guard process.terminationStatus == 0 else {
             throw KernelError.failed(String(decoding: err, as: UTF8.self))
         }
-        guard let summary = try? JSONDecoder().decode(KernelSummary.self, from: out) else {
-            throw KernelError.badSummary(String(decoding: out, as: UTF8.self))
-        }
-        let stl = try Data(contentsOf: stlURL)
-        return KernelResult(summary: summary, mesh: try Mesh(binarySTL: stl))
+        return out
     }
 
     public func availableBackends() throws -> KernelBackends {

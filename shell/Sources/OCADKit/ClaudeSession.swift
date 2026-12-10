@@ -105,7 +105,7 @@ public struct ToolCall: Equatable {
     public var isError = false
 }
 
-public struct ChatImage: Equatable, Identifiable {
+public struct ChatImage: Equatable, Identifiable, Sendable {
     public let id: UUID
     public let data: Data
     public let mediaType: String
@@ -273,13 +273,14 @@ public enum ClaudeTurn {
 
     public static func arguments(
         resume: String?, systemPrompt: String, mcpConfig: String?, streamInput: Bool = false,
-        additionalDirectories: [URL] = [], fileManager: FileManager = .default
+        additionalDirectories: [URL] = [], model: String? = nil, fileManager: FileManager = .default
     ) -> [String] {
         var args = [
             "-p", "--output-format", "stream-json", "--verbose",
             "--permission-mode", "dontAsk", "--allowedTools", allowedTools,
             "--strict-mcp-config", "--append-system-prompt", systemPrompt,
         ]
+        if let model, !model.isEmpty { args += ["--model", model] }
         if streamInput { args += ["--input-format", "stream-json"] }
         if let mcpConfig { args += ["--mcp-config", mcpConfig] }
         if let resume { args += ["--resume", resume] }
@@ -340,64 +341,8 @@ public enum ClaudeTurn {
     }
 }
 
-public final class ClaudeSession {
-    public static let defaultKey = "ocad.chatSession"
-
-    public static func key(for url: URL) -> String {
-        "\(defaultKey).\(url.standardizedFileURL.path)"
-    }
-
-    public static func allSessionIDs(defaults: UserDefaults = .standard) -> [String: String] {
-        let prefix = "\(defaultKey)."
-        var result: [String: String] = [:]
-        for (key, value) in defaults.dictionaryRepresentation() {
-            guard key.hasPrefix(prefix), let sessionID = value as? String, !sessionID.isEmpty else { continue }
-            let rawPath = String(key.dropFirst(prefix.count))
-            guard !rawPath.isEmpty else { continue }
-            let standardized = URL(fileURLWithPath: rawPath).standardizedFileURL.path
-            result[standardized] = sessionID
-        }
-        return result
-    }
-
-    public static var defaultProjectsDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
-    }
-
-    public static func projectDirectoryName(for directory: URL) -> String {
-        directory.standardizedFileURL.path.replacingOccurrences(of: "/", with: "-")
-    }
-
-    public static func transcriptFileURL(
-        sessionID: String, directory: URL?,
-        projectsRoot: URL = ClaudeSession.defaultProjectsDirectory,
-        fileManager: FileManager = .default
-    ) -> URL? {
-        guard !sessionID.isEmpty, !sessionID.contains("/"), !sessionID.contains("..") else { return nil }
-        let fileName = "\(sessionID).jsonl"
-        if let directory {
-            let candidates = [directory.standardizedFileURL, directory.resolvingSymlinksInPath()]
-            for candidate in candidates {
-                let encoded = projectDirectoryName(for: candidate)
-                let fileURL = projectsRoot.appendingPathComponent(encoded, isDirectory: true)
-                    .appendingPathComponent(fileName)
-                if fileManager.fileExists(atPath: fileURL.path) {
-                    return fileURL
-                }
-            }
-        }
-        guard let subdirs = try? fileManager.contentsOfDirectory(
-            at: projectsRoot, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
-        ) else { return nil }
-        for subdir in subdirs {
-            let fileURL = subdir.appendingPathComponent(fileName)
-            if fileManager.fileExists(atPath: fileURL.path) {
-                return fileURL
-            }
-        }
-        return nil
-    }
-
+open class ChatSession {
+    public let harness: any ChatHarness
     private let binary: URL
     private let defaults: UserDefaults
     private var key: String?
@@ -405,7 +350,21 @@ public final class ClaudeSession {
     private let lock = NSLock()
     private var process: Process?
 
-    public init(binary: URL, defaults: UserDefaults = .standard, key: String? = ClaudeSession.defaultKey) {
+    public static func key(for url: URL, harnessID: String) -> String {
+        let path = url.standardizedFileURL.path
+        if harnessID == "claude" {
+            return "\(ClaudeSession.defaultKey).\(path)"
+        }
+        return "\(ClaudeSession.defaultKey).\(harnessID).\(path)"
+    }
+
+    public init(
+        harness: any ChatHarness,
+        binary: URL,
+        defaults: UserDefaults = .standard,
+        key: String? = ClaudeSession.defaultKey
+    ) {
+        self.harness = harness
         self.binary = binary
         self.defaults = defaults
         self.key = key
@@ -466,21 +425,15 @@ public final class ClaudeSession {
 
     public func loadTranscript(
         in directory: URL?,
-        projectsRoot: URL = ClaudeSession.defaultProjectsDirectory,
         fileManager: FileManager = .default
     ) -> ChatTranscript? {
-        guard let sessionID,
-            let fileURL = Self.transcriptFileURL(
-                sessionID: sessionID, directory: directory, projectsRoot: projectsRoot, fileManager: fileManager),
-            let content = try? String(contentsOf: fileURL, encoding: .utf8)
-        else { return nil }
-        let transcript = ChatTranscript.fromJSONL(content)
-        return transcript.items.isEmpty ? nil : transcript
+        guard let sessionID else { return nil }
+        return harness.loadTranscript(sessionID: sessionID, directory: directory, fileManager: fileManager)
     }
 
     public func send(
         _ prompt: String, images: [ChatImage] = [], in directory: URL, systemPrompt: String, mcpConfig: String?,
-        additionalDirectories: [URL] = [],
+        additionalDirectories: [URL] = [], model: String? = nil,
         onEvent: @escaping (ChatEvent) -> Void
     ) throws {
         let process = Process()
@@ -494,12 +447,26 @@ public final class ClaudeSession {
         self.process = process
         lock.unlock()
 
+        let request = ChatTurnRequest(
+            prompt: prompt,
+            images: images,
+            directory: directory,
+            resumeSessionID: resumeID,
+            systemPrompt: systemPrompt,
+            mcpConfig: mcpConfig,
+            additionalDirectories: additionalDirectories,
+            model: model
+        )
+        let invocation = try harness.prepareTurn(request)
+
         process.executableURL = binary
-        process.arguments = ClaudeTurn.arguments(
-            resume: resumeID,
-            systemPrompt: systemPrompt, mcpConfig: mcpConfig, streamInput: !images.isEmpty,
-            additionalDirectories: additionalDirectories)
+        process.arguments = invocation.arguments
         process.currentDirectoryURL = directory
+        if !invocation.environment.isEmpty {
+            var env = ProcessInfo.processInfo.environment
+            for (k, v) in invocation.environment { env[k] = v }
+            process.environment = env
+        }
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
@@ -508,12 +475,13 @@ public final class ClaudeSession {
         do {
             try process.run()
         } catch {
+            invocation.cleanup()
             lock.lock()
             self.process = nil
             lock.unlock()
             throw error
         }
-        if let inputData = ClaudeTurn.stdinData(prompt: prompt, images: images) {
+        if let inputData = invocation.stdinData {
             stdinPipe.fileHandleForWriting.write(inputData)
         }
         try? stdinPipe.fileHandleForWriting.close()
@@ -526,12 +494,16 @@ public final class ClaudeSession {
             stderrDone.leave()
         }
         let defaults = self.defaults
+        let harness = self.harness
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let reader = FDReader(stdoutPipe.fileHandleForReading)
             var finishedEvent: ChatEvent?
+            var recordedSessionID: String?
             while let line = reader.readLine() {
-                for event in ChatStream.events(fromLine: line) {
+                for event in harness.parseEvents(fromLine: line) {
                     if case .session(let id) = event {
+                        guard recordedSessionID != id else { continue }
+                        recordedSessionID = id
                         if let currentKey {
                             defaults.set(id, forKey: currentKey)
                         } else {
@@ -549,16 +521,96 @@ public final class ClaudeSession {
             }
             process.waitUntilExit()
             stderrDone.wait()
+            invocation.cleanup()
             self?.lock.lock()
             self?.process = nil
             self?.lock.unlock()
             if let finishedEvent {
                 onEvent(finishedEvent)
+            } else if process.terminationReason == .exit && process.terminationStatus == 0 {
+                onEvent(.finished(error: nil))
             } else {
                 let reason = String(decoding: stderrData, as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 onEvent(.finished(error: reason.isEmpty ? "stopped" : reason))
             }
         }
+    }
+}
+
+public final class ClaudeSession: ChatSession {
+    public static let defaultKey = "ocad.chatSession"
+
+    public static func key(for url: URL) -> String {
+        "\(defaultKey).\(url.standardizedFileURL.path)"
+    }
+
+    public static func allSessionIDs(defaults: UserDefaults = .standard) -> [String: String] {
+        let prefix = "\(defaultKey)."
+        var result: [String: String] = [:]
+        for (key, value) in defaults.dictionaryRepresentation() {
+            guard key.hasPrefix(prefix), let sessionID = value as? String, !sessionID.isEmpty else { continue }
+            let rawPath = String(key.dropFirst(prefix.count))
+            guard !rawPath.isEmpty, rawPath.hasPrefix("/") else { continue }
+            let standardized = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+            result[standardized] = sessionID
+        }
+        return result
+    }
+
+    public static var defaultProjectsDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
+    }
+
+    public static func projectDirectoryName(for directory: URL) -> String {
+        directory.standardizedFileURL.path.replacingOccurrences(of: "/", with: "-")
+    }
+
+    public static func transcriptFileURL(
+        sessionID: String, directory: URL?,
+        projectsRoot: URL = ClaudeSession.defaultProjectsDirectory,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        guard !sessionID.isEmpty, !sessionID.contains("/"), !sessionID.contains("..") else { return nil }
+        let fileName = "\(sessionID).jsonl"
+        if let directory {
+            let candidates = [directory.standardizedFileURL, directory.resolvingSymlinksInPath()]
+            for candidate in candidates {
+                let encoded = projectDirectoryName(for: candidate)
+                let fileURL = projectsRoot.appendingPathComponent(encoded, isDirectory: true)
+                    .appendingPathComponent(fileName)
+                if fileManager.fileExists(atPath: fileURL.path) {
+                    return fileURL
+                }
+            }
+        }
+        guard let subdirs = try? fileManager.contentsOfDirectory(
+            at: projectsRoot, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ) else { return nil }
+        for subdir in subdirs {
+            let fileURL = subdir.appendingPathComponent(fileName)
+            if fileManager.fileExists(atPath: fileURL.path) {
+                return fileURL
+            }
+        }
+        return nil
+    }
+
+    public init(binary: URL, defaults: UserDefaults = .standard, key: String? = ClaudeSession.defaultKey) {
+        super.init(harness: ClaudeHarness(), binary: binary, defaults: defaults, key: key)
+    }
+
+    public func loadTranscript(
+        in directory: URL?,
+        projectsRoot: URL = ClaudeSession.defaultProjectsDirectory,
+        fileManager: FileManager = .default
+    ) -> ChatTranscript? {
+        guard let sessionID,
+            let fileURL = Self.transcriptFileURL(
+                sessionID: sessionID, directory: directory, projectsRoot: projectsRoot, fileManager: fileManager),
+            let content = try? String(contentsOf: fileURL, encoding: .utf8)
+        else { return nil }
+        let transcript = ChatTranscript.fromJSONL(content)
+        return transcript.items.isEmpty ? nil : transcript
     }
 }

@@ -25,3 +25,7 @@ shell/OCAD.app/
 
 # Python bytecode from the icon generator (shell/tools/)
 __pycache__/
+
+# Tauri desktop frontend build products (desktop/)
+desktop/node_modules/
+desktop/dist/

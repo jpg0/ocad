@@ -104,6 +104,20 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(written.volume, analytic, accuracy: analytic * 0.01)
     }
 
+    func testExportSTEPWritesAValidSTEPFile() throws {
+        let pipeline = try makePipeline()
+        defer { pipeline.close() }
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ocad-export-\(UUID().uuidString).step")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let summary = try pipeline.exportSTEP(model: model, to: url)
+        XCTAssertEqual(summary.fidelity, "analytic")
+        let contents = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(contents.contains("ISO-10303-21"))
+    }
+
     func testWarmEngineReusesAcrossEdits() throws {
         let pipeline = try makePipeline()
         defer { pipeline.close() }

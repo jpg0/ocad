@@ -15,20 +15,11 @@ path = "src/bin/gen_text_metrics.rs"
 required-features = ["occt"]
 
 [features]
-default = ["vcad", "occt-builtin"]
-vcad = ["dep:vcad-kernel", "dep:vcad-ir"]
+default = ["occt-builtin"]
 occt = ["dep:opencascade-sys", "dep:cxx"]
 occt-builtin = ["occt", "opencascade-sys/builtin"]
 
 [dependencies]
-# Kernel backends are chosen at build time and at run time (ADR-0015); OCCT is the
-# default when it is compiled in (ADR-0018). vcad is the incumbent B-rep Kernel
-# (ADR-0001), consumed as a pinned submodule behind this helper crate (ADR-0004);
-# the Geometry tree mirrors its CsgOp vocabulary (ADR-0005).
-vcad-kernel = { path = "../../third_party/vcad/crates/vcad-kernel", optional = true }
-vcad-ir = { path = "../../third_party/vcad/crates/vcad-ir", optional = true }
-# The OCCT backend binds the opencascade-rs FFI (`opencascade-sys`) rather than
-# the high-level crate: the tree's Scale/Mirror need gp_GTrsf + GTransform.
 opencascade-sys = { version = "0.3", optional = true, default-features = false }
 cxx = { version = "1", optional = true }
 serde.workspace = true

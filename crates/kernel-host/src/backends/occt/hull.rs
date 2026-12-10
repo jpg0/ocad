@@ -2,7 +2,7 @@ use anyhow::{bail, Result};
 use opencascade_sys as ffi;
 use std::collections::{HashMap, HashSet};
 
-use super::{clone_shape, sample_points, sketch, Shape};
+use super::{clone_shape, face_count, open_edges, sample_points, sketch, Shape};
 
 const PLANAR_TOLERANCE: f64 = 1e-6;
 const DUPLICATE_TOLERANCE: f64 = 1e-9;
@@ -288,7 +288,14 @@ fn build_solid(points: &[[f64; 3]], triangles: &[[usize; 3]]) -> Result<Shape> {
     if !solid.IsDone() {
         bail!("OCCT could not build a solid from the hull shell");
     }
-    Ok(clone_shape(solid.pin_mut().Shape()))
+    let result = clone_shape(solid.pin_mut().Shape());
+    let mut unify = ffi::shape_upgrade::UnifySameDomain_new(&result, true, true, false);
+    unify.pin_mut().build();
+    let unified = unify.shape();
+    if !unified.IsNull() && face_count(unified) > 0 && open_edges(unified).0 == 0 {
+        return Ok(clone_shape(unified));
+    }
+    Ok(result)
 }
 
 fn triangle_face(
@@ -424,10 +431,9 @@ mod topology_tests {
 
         assert_eq!(
             (faces, edges, vertices, open),
-            (12, 18, 8, 0),
-            "the hull of a 4x4x4 cube is a triangulation of its six square faces: twelve triangles \
-             over eighteen edges and eight corners, with every edge shared by exactly two faces. \
-             Anything else is a face soup, and a soup poisons every boolean downstream."
+            (6, 12, 8, 0),
+            "the hull of a 4x4x4 cube unifies into six square faces over twelve edges and eight \
+             corners, with every edge shared by exactly two faces."
         );
         let volume = closed_volume(&solid);
         assert!(

@@ -77,29 +77,9 @@ public final class Pipeline {
         source: String, language: DocumentLanguage, deadlineMS: Int = 2000,
         tessellationDeg: Double = Pipeline.previewTessellationDeg
     ) throws -> Render {
-        let requestJSON: String
-        var diagnostics: [DiagnosticItem] = []
-        switch language {
-        case .ocad:
-            switch try engine.evaluate(
-                model: source, deadlineMS: deadlineMS, tessellationDeg: tessellationDeg)
-            {
-            case .diagnostic(let diagnostic):
-                throw OCADError.model(phase: diagnostic.phase, message: diagnostic.message)
-            case .request(let json):
-                requestJSON = json
-            }
-        case .openscad:
-            do {
-                let output = try importer.request(
-                    source: source, tessellationDeg: tessellationDeg)
-                requestJSON = output.text
-                diagnostics = output.diagnostics
-            } catch let error as ScadImportError {
-                throw OCADError.openSCAD(message: error.description, diagnostics: error.diagnostics)
-            }
-        }
-
+        let (requestJSON, diagnostics) = try evaluateRequestJSON(
+            source: source, language: language, deadlineMS: deadlineMS,
+            tessellationDeg: tessellationDeg)
         let stl = FileManager.default.temporaryDirectory
             .appendingPathComponent("ocad-\(UUID().uuidString).stl")
         defer { try? FileManager.default.removeItem(at: stl) }
@@ -111,6 +91,31 @@ public final class Pipeline {
             degradationDetails: result.summary.degradations,
             backend: result.summary.backend,
             diagnostics: diagnostics)
+    }
+
+    private func evaluateRequestJSON(
+        source: String, language: DocumentLanguage, deadlineMS: Int,
+        tessellationDeg: Double
+    ) throws -> (requestJSON: String, diagnostics: [DiagnosticItem]) {
+        switch language {
+        case .ocad:
+            switch try engine.evaluate(
+                model: source, deadlineMS: deadlineMS, tessellationDeg: tessellationDeg)
+            {
+            case .diagnostic(let diagnostic):
+                throw OCADError.model(phase: diagnostic.phase, message: diagnostic.message)
+            case .request(let json):
+                return (json, [])
+            }
+        case .openscad:
+            do {
+                let output = try importer.request(
+                    source: source, tessellationDeg: tessellationDeg)
+                return (output.text, output.diagnostics)
+            } catch let error as ScadImportError {
+                throw OCADError.openSCAD(message: error.description, diagnostics: error.diagnostics)
+            }
+        }
     }
 
     public func render(
@@ -148,5 +153,20 @@ public final class Pipeline {
     public func exportSTL(mesh: Mesh, to url: URL) throws -> Mesh {
         try mesh.binarySTL().write(to: url, options: .atomic)
         return mesh
+    }
+
+    @discardableResult
+    public func exportSTEP(
+        source: String, language: DocumentLanguage, deadlineMS: Int = 2000, to url: URL
+    ) throws -> KernelSummary {
+        let (requestJSON, _) = try evaluateRequestJSON(
+            source: source, language: language, deadlineMS: deadlineMS,
+            tessellationDeg: Pipeline.exportTessellationDeg)
+        return try kernel.runSTEP(requestJSON: requestJSON, stepURL: url, backend: kernelBackend)
+    }
+
+    @discardableResult
+    public func exportSTEP(model: String, to url: URL) throws -> KernelSummary {
+        try exportSTEP(source: model, language: .ocad, to: url)
     }
 }

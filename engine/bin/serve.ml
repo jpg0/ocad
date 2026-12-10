@@ -1,4 +1,10 @@
-type worker_handle = { pid : int; ic : in_channel; oc : out_channel; mutable evals : int }
+type worker_handle = {
+  pid : int;
+  r_fd : Unix.file_descr;
+  reader : Protocol.reader;
+  oc : out_channel;
+  mutable evals : int;
+}
 
 type worker_state =
   | Ready of worker_handle
@@ -8,20 +14,84 @@ type worker_state =
 let spawn ~bin ~libdir ~cpu =
   let i_r, i_w = Unix.pipe ~cloexec:true () in
   let o_r, o_w = Unix.pipe ~cloexec:true () in
-  let cmd =
-    Printf.sprintf "ulimit -t %d -f %d; exec %s %s" cpu 200000
-      (Filename.quote bin) (Filename.quote libdir)
+  let pid =
+    if Sys.win32 then
+      Unix.create_process bin [| bin; libdir |] i_r o_w Unix.stderr
+    else
+      let cmd =
+        Printf.sprintf "ulimit -t %d -f %d; exec %s %s" cpu 200000
+          (Filename.quote bin) (Filename.quote libdir)
+      in
+      Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; cmd |] i_r o_w Unix.stderr
   in
-  let pid = Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; cmd |] i_r o_w Unix.stderr in
   Unix.close i_r;
   Unix.close o_w;
-  Ready { pid; ic = Unix.in_channel_of_descr o_r; oc = Unix.out_channel_of_descr i_w; evals = 0 }
+  let oc = Unix.out_channel_of_descr i_w in
+  set_binary_mode_out oc true;
+  Ready { pid; r_fd = o_r; reader = Protocol.reader o_r; oc; evals = 0 }
 
 let dispose_handle h =
-  (try close_in_noerr h.ic with _ -> ());
-  (try close_out_noerr h.oc with _ -> ());
   (try Unix.kill h.pid Sys.sigkill with _ -> ());
+  (try Unix.close h.r_fd with _ -> ());
+  (try close_out_noerr h.oc with _ -> ());
   try ignore (Unix.waitpid [] h.pid) with _ -> ()
+
+let read_response reader =
+  match Protocol.read_line reader ~timeout:(-1.0) with
+  | `Closed | `Idle -> None
+  | `Line line -> (
+      match Protocol.split (String.trim line) with
+      | kind :: _id :: len :: _ -> (
+          match Protocol.read_bytes reader (int_of_string len) with
+          | Some body -> Some (kind, body)
+          | None -> None)
+      | _ -> None)
+
+let read_response_with_timeout reader timeout =
+  let mu = Mutex.create () in
+  let cond = Condition.create () in
+  let done_ = ref false in
+  let res = ref None in
+  ignore
+    (Thread.create
+       (fun () ->
+         let r = try read_response reader with _ -> None in
+         Mutex.lock mu;
+         if not !done_ then (
+           res := r;
+           done_ := true;
+           Condition.signal cond);
+         Mutex.unlock mu)
+       ());
+  let deadline = Unix.gettimeofday () +. timeout in
+  ignore
+    (Thread.create
+       (fun () ->
+         let rec wait () =
+           Mutex.lock mu;
+           let finished = !done_ in
+           Mutex.unlock mu;
+           if not finished then
+             let rem = deadline -. Unix.gettimeofday () in
+             if rem <= 0. then (
+               Mutex.lock mu;
+               if not !done_ then (
+                 done_ := true;
+                 Condition.signal cond);
+               Mutex.unlock mu)
+             else (
+               Thread.delay (min 0.05 rem);
+               wait ())
+         in
+         wait ())
+       ());
+  Mutex.lock mu;
+  while not !done_ do
+    Condition.wait cond mu
+  done;
+  let r = !res in
+  Mutex.unlock mu;
+  r
 
 let eval_on h ~timeout ~deg src =
   try
@@ -30,24 +100,24 @@ let eval_on h ~timeout ~deg src =
          (int_of_float (timeout *. 1000.)) (string_of_float deg) (String.length src))
       src;
     h.evals <- h.evals + 1;
-    let fd = Unix.descr_of_in_channel h.ic in
-    match Unix.select [ fd ] [] [] timeout with
-    | [], _, _ -> None
-    | _ -> (
-        match Protocol.read_header h.ic with
-        | None -> None
-        | Some line -> (
-            match Protocol.split line with
-            | kind :: _id :: len :: _ -> Some (kind, Protocol.read_exact h.ic (int_of_string len))
-            | _ -> None))
+    if Sys.win32 then read_response_with_timeout h.reader timeout
+    else
+      match Unix.select [ h.r_fd ] [] [] timeout with
+      | [], _, _ -> None
+      | _ -> read_response h.reader
   with _ -> None
 
 let worker_binary () =
   let dir = Filename.dirname Sys.executable_name in
   let native = Filename.concat dir "worker.exe" in
-  if Sys.file_exists native then native else Filename.concat dir "worker.bc"
+  let bc_exe = Filename.concat dir "worker.bc.exe" in
+  if Sys.file_exists native then native
+  else if Sys.file_exists bc_exe then bc_exe
+  else Filename.concat dir "worker.bc"
 
 let () =
+  set_binary_mode_in stdin true;
+  set_binary_mode_out stdout true;
   let libdir = Sys.argv.(1) in
   let stdlib = Filename.concat libdir "stdlib" in
   if Sys.file_exists stdlib then (
@@ -91,9 +161,10 @@ let () =
   in
   at_exit dispose_all;
   let on_signal _ = shutdown () in
-  List.iter
-    (fun s -> Sys.set_signal s (Sys.Signal_handle on_signal))
-    [ Sys.sigterm; Sys.sigint; Sys.sighup ];
+  let signals =
+    if Sys.win32 then [ Sys.sigint ] else [ Sys.sigterm; Sys.sigint; Sys.sighup ]
+  in
+  List.iter (fun s -> Sys.set_signal s (Sys.Signal_handle on_signal)) signals;
 
   let rec loop () =
     match Protocol.read_header stdin with

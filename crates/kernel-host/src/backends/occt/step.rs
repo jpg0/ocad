@@ -31,3 +31,24 @@ pub(crate) fn read_step(path: &str) -> Result<Shape> {
     }
     Ok(shape)
 }
+
+pub(crate) fn write_step(path: &str, shape: &ffi::topo_ds::TopoDS_Shape) -> Result<()> {
+    if path.trim().is_empty() {
+        bail!("STEP output path must not be empty");
+    }
+    if shape.IsNull() {
+        bail!("cannot export an empty shape to STEP");
+    }
+
+    let mut writer = ffi::step_control::STEPControl_Writer_new();
+    let status = ffi::step_control::transfer_shape(writer.pin_mut(), shape);
+    if status != ffi::if_select::IFSelect_ReturnStatus::IFSelect_RetDone {
+        bail!("failed to transfer shape for STEP export: {path}");
+    }
+
+    let write_status = ffi::step_control::write_step(writer.pin_mut(), path.to_string());
+    if write_status != ffi::if_select::IFSelect_ReturnStatus::IFSelect_RetDone {
+        bail!("failed to write STEP file: {path}");
+    }
+    Ok(())
+}

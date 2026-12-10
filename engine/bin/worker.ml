@@ -1,25 +1,75 @@
 let () =
+  set_binary_mode_in stdin true;
+  set_binary_mode_out stdout true;
   let libdir = Sys.argv.(1) in
   Host.init ~libdir;
 
-  Sys.set_signal Sys.sigalrm
-    (Sys.Signal_handle (fun _ -> Host.timed_out := true; raise Host.Timeout));
-  let arm ms =
-    ignore
-      (Unix.setitimer Unix.ITIMER_REAL
-         { Unix.it_interval = 0.; it_value = float_of_int ms /. 1000. })
-  in
-  let disarm () =
-    ignore (Unix.setitimer Unix.ITIMER_REAL { Unix.it_interval = 0.; it_value = 0. })
+  let watchdog_seq = ref 0 in
+  let watchdog_mu = Mutex.create () in
+  let arm, disarm =
+    if Sys.win32 then
+      let arm_win32 ms =
+        Mutex.lock watchdog_mu;
+        incr watchdog_seq;
+        let seq = !watchdog_seq in
+        Mutex.unlock watchdog_mu;
+        let deadline = Unix.gettimeofday () +. (float_of_int ms /. 1000.) in
+        ignore
+          (Thread.create
+             (fun () ->
+               let rec wait () =
+                 let rem = deadline -. Unix.gettimeofday () in
+                 if rem <= 0. then (
+                   Mutex.lock watchdog_mu;
+                   let still_active = !watchdog_seq = seq in
+                   Mutex.unlock watchdog_mu;
+                   if still_active then Host.timed_out := true)
+                 else (
+                   Thread.delay (min 0.05 rem);
+                   Mutex.lock watchdog_mu;
+                   let still_active = !watchdog_seq = seq in
+                   Mutex.unlock watchdog_mu;
+                   if still_active then wait ())
+               in
+               wait ())
+             ())
+      in
+      let disarm_win32 () =
+        Mutex.lock watchdog_mu;
+        incr watchdog_seq;
+        Mutex.unlock watchdog_mu
+      in
+      (arm_win32, disarm_win32)
+    else (
+      Sys.set_signal Sys.sigalrm
+        (Sys.Signal_handle (fun _ -> Host.timed_out := true; raise Host.Timeout));
+      let arm_unix ms =
+        ignore
+          (Unix.setitimer Unix.ITIMER_REAL
+             { Unix.it_interval = 0.; it_value = float_of_int ms /. 1000. })
+      in
+      let disarm_unix () =
+        ignore (Unix.setitimer Unix.ITIMER_REAL { Unix.it_interval = 0.; it_value = 0. })
+      in
+      (arm_unix, disarm_unix))
   in
 
   let input = Protocol.reader Unix.stdin in
-  let supervisor = Unix.getppid () in
-  let rec next_header () =
-    match Protocol.read_line input ~timeout:1.0 with
-    | `Line line -> Some line
-    | `Closed -> None
-    | `Idle -> if Unix.getppid () = supervisor then next_header () else None
+  let next_header =
+    if Sys.win32 then
+      fun () ->
+        match Protocol.read_line input ~timeout:(-1.0) with
+        | `Line line -> Some line
+        | `Closed | `Idle -> None
+    else
+      let supervisor = Unix.getppid () in
+      let rec poll () =
+        match Protocol.read_line input ~timeout:1.0 with
+        | `Line line -> Some line
+        | `Closed -> None
+        | `Idle -> if Unix.getppid () = supervisor then poll () else None
+      in
+      poll
   in
 
   let rec loop () =

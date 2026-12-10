@@ -19,8 +19,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let mut out_path = "out.stl".to_string();
+    let mut out_path: Option<String> = None;
     let mut backend = backends::default_backend();
+    let mut step = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -29,15 +30,43 @@ fn main() -> Result<()> {
                 backend = Backend::parse(&value)
                     .with_context(|| format!("unknown backend {value:?}; try --backends"))?;
             }
-            path => out_path = path.to_string(),
+            "--step" => {
+                step = true;
+            }
+            path => out_path = Some(path.to_string()),
         }
     }
+
+    let out_path = out_path.unwrap_or_else(|| {
+        if step {
+            "out.step".to_string()
+        } else {
+            "out.stl".to_string()
+        }
+    });
 
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
         .context("reading request JSON from stdin")?;
     let request: Request = serde_json::from_str(&input).context("parsing request JSON")?;
+
+    if step {
+        let degradations = kernel_host::export_step(backend, &request.tree, &out_path)?;
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "backend": backend.name(),
+                "triangles": 0,
+                "step": out_path,
+                "fidelity": "analytic",
+                "why_not_brep": serde_json::Value::Null,
+                "degradations": degradations,
+            })
+        );
+        return Ok(());
+    }
 
     let Evaluation {
         mesh,

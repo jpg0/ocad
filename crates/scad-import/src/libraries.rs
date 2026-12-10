@@ -34,20 +34,34 @@ pub(crate) fn constants(library: Library) -> Vec<(&'static str, [f64; 3])> {
 
 pub(crate) fn search_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Ok(value) = std::env::var("OPENSCADPATH") {
-        for part in value.split(':') {
-            if !part.is_empty() {
-                paths.push(PathBuf::from(part));
+    if let Some(value) = std::env::var_os("OPENSCADPATH") {
+        for part in std::env::split_paths(&value) {
+            if !part.as_os_str().is_empty() {
+                paths.push(part);
             }
         }
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME")
+    };
+    if let Some(home) = home {
         paths.push(
             PathBuf::from(home)
                 .join("Documents")
                 .join("OpenSCAD")
                 .join("libraries"),
         );
+    }
+    if cfg!(windows) {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            paths.push(
+                PathBuf::from(local_app_data)
+                    .join("OpenSCAD")
+                    .join("libraries"),
+            );
+        }
     }
     paths
 }

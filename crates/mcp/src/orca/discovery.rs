@@ -37,13 +37,26 @@ pub fn default_datadirs() -> Vec<PathBuf> {
     if let Some(dir) = clean_env(std::env::var("ORCA_DATADIR").ok().as_deref()) {
         return vec![PathBuf::from(dir)];
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut dirs = Vec::new();
     if cfg!(target_os = "macos") {
-        if let Some(h) = &home {
+        if let Some(h) = std::env::var_os("HOME").map(PathBuf::from) {
             dirs.push(h.join("Library/Application Support/OrcaSlicer"));
         }
+    } else if cfg!(target_os = "windows") {
+        if let Some(appdata) = clean_env(std::env::var("APPDATA").ok().as_deref()) {
+            dirs.push(PathBuf::from(appdata).join("OrcaSlicer"));
+        }
+        if let Some(local) = clean_env(std::env::var("LOCALAPPDATA").ok().as_deref()) {
+            dirs.push(PathBuf::from(local).join("OrcaSlicer"));
+        }
+        if let Some(h) = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+        {
+            dirs.push(h.join(".config/OrcaSlicer"));
+        }
     } else {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         if let Some(xdg) = clean_env(std::env::var("XDG_CONFIG_HOME").ok().as_deref()) {
             dirs.push(PathBuf::from(xdg).join("OrcaSlicer"));
         } else if let Some(h) = &home {

@@ -21,6 +21,9 @@ final class ChatModel: ObservableObject {
     @Published var documentName = ""
     @Published var languageName = ""
     @Published var needsSave = false
+    @Published var selectedHarnessID: String
+    @Published var selectedModels: [String: String]
+    @Published private(set) var modelsByHarness: [String: [ChatHarnessModel]]
 
     var document: () -> ChatDocument? = { nil }
     var prepareURL: (() -> URL?)?
@@ -30,15 +33,123 @@ final class ChatModel: ObservableObject {
     var additionalDirectories: () -> [URL] = { [] }
     var onBeforeSend: (() -> Void)?
 
-    private let session: ClaudeSession?
+    let availableHarnesses: [any ChatHarness]
+    private let binaries: [String: URL]
     private let mcpConfig: String?
+    private let defaults: UserDefaults
+    private var sessions: [String: ChatSession] = [:]
     private var boundURL: URL?
 
-    init(session: ClaudeSession?, mcpConfig: String?, initialURL: URL? = nil) {
-        self.session = session
+    init(
+        harnesses: [any ChatHarness] = ChatHarnessRegistry.all,
+        binaries: [String: URL],
+        mcpConfig: String?,
+        initialURL: URL? = nil,
+        defaults: UserDefaults = .standard
+    ) {
+        self.availableHarnesses = harnesses
+        self.binaries = binaries
         self.mcpConfig = mcpConfig
+        self.defaults = defaults
         self.boundURL = initialURL
+        let savedID = defaults.string(forKey: ChatHarnessRegistry.selectedHarnessKey)
+        if let savedID, harnesses.contains(where: { $0.id == savedID }) {
+            self.selectedHarnessID = savedID
+        } else {
+            self.selectedHarnessID = harnesses.first?.id ?? ChatHarnessRegistry.defaultHarness.id
+        }
+        var initialModels: [String: [ChatHarnessModel]] = [:]
+        var initialSelectedModels: [String: String] = [:]
+        for harness in harnesses {
+            initialModels[harness.id] = harness.defaultModels
+            if let savedModel = defaults.string(forKey: ChatHarnessRegistry.selectedModelKey(for: harness.id)),
+                !savedModel.isEmpty
+            {
+                initialSelectedModels[harness.id] = savedModel
+            }
+        }
+        self.modelsByHarness = initialModels
+        self.selectedModels = initialSelectedModels
         restoreTranscript(in: initialURL?.deletingLastPathComponent())
+        discoverModels()
+    }
+
+    var selectedHarness: any ChatHarness {
+        availableHarnesses.first { $0.id == selectedHarnessID } ?? ChatHarnessRegistry.defaultHarness
+    }
+
+    func models(for harnessID: String) -> [ChatHarnessModel] {
+        modelsByHarness[harnessID] ?? []
+    }
+
+    func selectedModelID(for harnessID: String) -> String? {
+        guard let id = selectedModels[harnessID], !id.isEmpty else { return nil }
+        return id
+    }
+
+    var selectedModelID: String? {
+        selectedModelID(for: selectedHarnessID)
+    }
+
+    var selectedModelDisplayName: String? {
+        guard let id = selectedModelID else { return nil }
+        return models(for: selectedHarnessID).first(where: { $0.id == id })?.displayName ?? id
+    }
+
+    var harnessButtonTitle: String {
+        if let modelName = selectedModelDisplayName {
+            return "\(selectedHarness.displayName) · \(modelName)"
+        }
+        return selectedHarness.displayName
+    }
+
+    func selectModel(_ modelID: String?, for harnessID: String) {
+        guard !running else { return }
+        if let modelID, !modelID.isEmpty {
+            selectedModels[harnessID] = modelID
+            defaults.set(modelID, forKey: ChatHarnessRegistry.selectedModelKey(for: harnessID))
+        } else {
+            selectedModels.removeValue(forKey: harnessID)
+            defaults.removeObject(forKey: ChatHarnessRegistry.selectedModelKey(for: harnessID))
+        }
+    }
+
+    private func discoverModels() {
+        for harness in availableHarnesses {
+            guard harness.listModelsArguments() != nil, let binary = binaries[harness.id] else { continue }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let discovered = harness.discoverModels(binary: binary)
+                guard !discovered.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.modelsByHarness[harness.id] = discovered
+                }
+            }
+        }
+    }
+
+    private func session(for harness: any ChatHarness) -> ChatSession? {
+        if let existing = sessions[harness.id] {
+            return existing
+        }
+        guard let binary = binaries[harness.id] else { return nil }
+        let key = boundURL.map { ChatSession.key(for: $0, harnessID: harness.id) }
+        let created = ChatSession(harness: harness, binary: binary, defaults: defaults, key: key)
+        sessions[harness.id] = created
+        return created
+    }
+
+    private var activeSession: ChatSession? {
+        session(for: selectedHarness)
+    }
+
+    func selectHarness(id: String) {
+        guard !running, id != selectedHarnessID, availableHarnesses.contains(where: { $0.id == id }) else { return }
+        selectedHarnessID = id
+        defaults.set(id, forKey: ChatHarnessRegistry.selectedHarnessKey)
+        transcript.clear()
+        attachments = []
+        restoreTranscript(in: boundURL?.deletingLastPathComponent())
+        refresh()
     }
 
     var canSend: Bool {
@@ -69,7 +180,7 @@ final class ChatModel: ObservableObject {
     }
 
     func stop() {
-        session?.stop()
+        activeSession?.stop()
     }
 
     func refresh() {
@@ -78,17 +189,19 @@ final class ChatModel: ObservableObject {
         languageName = doc?.language.displayName ?? ""
         if doc?.url != boundURL {
             boundURL = doc?.url
-            session?.rekey(doc?.url.map(ClaudeSession.key(for:)))
+            for session in sessions.values {
+                session.rekey(doc?.url.map { ChatSession.key(for: $0, harnessID: session.harness.id) })
+            }
             if transcript.items.isEmpty {
                 restoreTranscript(in: doc?.url?.deletingLastPathComponent())
             }
         }
         notice = blockReason()
-        needsSave = session != nil && doc != nil && doc?.url != nil && doc?.isEdited == true
+        needsSave = activeSession != nil && doc != nil && doc?.url != nil && doc?.isEdited == true
     }
 
     private func restoreTranscript(in directory: URL?) {
-        guard let session, session.sessionID != nil else { return }
+        guard let session = activeSession, session.sessionID != nil else { return }
         if let restored = session.loadTranscript(in: directory) {
             transcript = restored
         } else {
@@ -97,16 +210,16 @@ final class ChatModel: ObservableObject {
     }
 
     private func blockReason() -> String? {
-        guard session != nil else {
-            return "Claude Code isn't installed. Install it from claude.com/code, run `claude` once to sign in, then reopen OCAD."
+        guard activeSession != nil else {
+            return selectedHarness.installHint
         }
         guard let document = document() else { return "Open a model to chat about it." }
-        if document.url != nil && document.isEdited { return "Save (⌘S) so Claude sees your changes." }
+        if document.url != nil && document.isEdited { return "Save (⌘S) so \(selectedHarness.displayName) sees your changes." }
         return nil
     }
 
     func sendOrStop() {
-        guard let session else { return }
+        guard let session = activeSession else { return }
         if running {
             session.stop()
             return
@@ -124,12 +237,13 @@ final class ChatModel: ObservableObject {
                 prompt, images: images, in: url.deletingLastPathComponent(),
                 systemPrompt: ChatPane.systemPrompt(for: url, language: document.language),
                 mcpConfig: mcpConfig,
-                additionalDirectories: additionalDirectories()
+                additionalDirectories: additionalDirectories(),
+                model: selectedModelID
             ) { [weak self] event in
                 DispatchQueue.main.async { self?.handle(event) }
             }
         } catch {
-            transcript.add(.error("Could not start Claude: \(error.localizedDescription)"))
+            transcript.add(.error("Could not start \(selectedHarness.displayName): \(error.localizedDescription)"))
             return
         }
         draft = ""
@@ -154,11 +268,13 @@ final class ChatModel: ObservableObject {
 
     func migrateSession(to url: URL) {
         boundURL = url
-        session?.migrateKey(to: ClaudeSession.key(for: url))
+        for session in sessions.values {
+            session.migrateKey(to: ChatSession.key(for: url, harnessID: session.harness.id))
+        }
     }
 
     func newChat() {
-        session?.reset()
+        activeSession?.reset()
         transcript.clear()
         attachments = []
         refresh()
@@ -443,7 +559,7 @@ struct ChatView: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Text(model.documentName.isEmpty ? "Claude" : model.documentName)
+            Text(model.documentName.isEmpty ? model.selectedHarness.displayName : model.documentName)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(ChatStyle.foreground)
                 .lineLimit(1)
@@ -454,6 +570,64 @@ struct ChatView: View {
                     .foregroundColor(ChatStyle.muted)
             }
             Spacer()
+            Menu {
+                ForEach(model.availableHarnesses, id: \.id) { harness in
+                    Button {
+                        model.selectHarness(id: harness.id)
+                    } label: {
+                        if harness.id == model.selectedHarnessID {
+                            Label(harness.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(harness.displayName)
+                        }
+                    }
+                }
+                Divider()
+                Menu {
+                    Button {
+                        model.selectModel(nil, for: model.selectedHarnessID)
+                    } label: {
+                        if model.selectedModelID == nil {
+                            Label("Default", systemImage: "checkmark")
+                        } else {
+                            Text("Default")
+                        }
+                    }
+                    let models = model.models(for: model.selectedHarnessID)
+                    if !models.isEmpty {
+                        Divider()
+                        ForEach(models) { item in
+                            Button {
+                                model.selectModel(item.id, for: model.selectedHarnessID)
+                            } label: {
+                                if model.selectedModelID == item.id {
+                                    Label(item.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(item.displayName)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    if let name = model.selectedModelDisplayName {
+                        Text("Model: \(name)")
+                    } else {
+                        Text("Model")
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(model.harnessButtonTitle)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9))
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .controlSize(.small)
+            .disabled(model.running)
+            .help("Switch chat harness")
+            .accessibilityLabel("Chat harness")
             Button("New Chat") { model.newChat() }
                 .buttonStyle(.borderless)
                 .controlSize(.small)
@@ -526,13 +700,13 @@ struct ChatView: View {
                 .disabled(model.notice != nil)
                 .help("Attach image")
                 .accessibilityLabel("Attach image")
-                TextField("Ask Claude to change this model…", text: $model.draft, axis: .vertical)
+                TextField("Ask \(model.selectedHarness.displayName) to change this model…", text: $model.draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .lineLimit(1...8)
                     .focused($inputFocused)
                     .onSubmit { model.sendOrStop() }
-                    .accessibilityLabel("Message to Claude")
+                    .accessibilityLabel("Message to \(model.selectedHarness.displayName)")
                 Button(action: model.sendOrStop) {
                     Image(systemName: model.running ? "stop.circle.fill" : "arrow.up.circle.fill")
                         .font(.system(size: 20))
@@ -540,7 +714,7 @@ struct ChatView: View {
                 .buttonStyle(.borderless)
                 .foregroundColor(model.running ? ChatStyle.error : (model.canSend ? ChatStyle.accent : ChatStyle.muted))
                 .disabled(!model.running && !model.canSend)
-                .help(model.running ? "Stop Claude" : "Send (Return). Option-Return adds a line.")
+                .help(model.running ? "Stop \(model.selectedHarness.displayName)" : "Send (Return). Option-Return adds a line.")
                 .accessibilityLabel(model.running ? "Stop" : "Send")
             }
         }
