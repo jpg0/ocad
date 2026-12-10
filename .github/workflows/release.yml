@@ -60,8 +60,9 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache OCCT and FreeType
-        uses: actions/cache@v4
+      - name: Restore OCCT and FreeType cache
+        id: occt-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             C:\t\release\OCCT
@@ -69,10 +70,25 @@ jobs:
           key: windows-occt-release-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
           restore-keys: windows-occt-release-
 
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: windows-release-v1
+          save-if: true
+
       - name: Build auxiliary Rust binaries
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
         run: cargo build --release -p scad-import -p ocad-mcp
+
+      - name: Save OCCT and FreeType cache
+        if: always() && steps.occt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            C:\t\release\OCCT
+            C:\t\release\freetype
+          key: windows-occt-release-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -123,8 +139,9 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache OCCT and FreeType
-        uses: actions/cache@v4
+      - name: Restore OCCT and FreeType cache
+        id: occt-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             target/OCCT
@@ -132,10 +149,25 @@ jobs:
           key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
           restore-keys: macos-occt-
 
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: macos-release-v1
+          save-if: true
+
       - name: Build auxiliary Rust binaries
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
         run: cargo build --release -p scad-import -p ocad-mcp
+
+      - name: Save OCCT and FreeType cache
+        if: always() && steps.occt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/OCCT
+            target/freetype
+          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
