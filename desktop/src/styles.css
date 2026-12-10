@@ -274,6 +274,142 @@ button.active {
   background: var(--surface-alt);
   border: 1px solid var(--border);
   color: var(--text);
+  white-space: normal;
+}
+
+.chat-msg.assistant > :first-child {
+  margin-top: 0;
+}
+
+.chat-msg.assistant > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-msg.assistant p {
+  margin: 0 0 8px;
+}
+
+.chat-msg.assistant h1,
+.chat-msg.assistant h2,
+.chat-msg.assistant h3,
+.chat-msg.assistant h4,
+.chat-msg.assistant h5,
+.chat-msg.assistant h6 {
+  margin: 10px 0 6px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.chat-msg.assistant h1 {
+  font-size: 16px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-msg.assistant h2 {
+  font-size: 14.5px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-msg.assistant h3 {
+  font-size: 13.5px;
+}
+
+.chat-msg.assistant h4,
+.chat-msg.assistant h5,
+.chat-msg.assistant h6 {
+  font-size: 12.5px;
+}
+
+.chat-msg.assistant ul,
+.chat-msg.assistant ol {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.chat-msg.assistant li {
+  margin: 2px 0;
+}
+
+.chat-msg.assistant li > ul,
+.chat-msg.assistant li > ol {
+  margin: 2px 0 4px;
+}
+
+.chat-msg.assistant code {
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: rgba(0, 0, 0, 0.3);
+  color: #a5d6a7;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.chat-msg.assistant pre {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow-x: auto;
+}
+
+.chat-msg.assistant pre code {
+  display: block;
+  padding: 0;
+  background: transparent;
+  white-space: pre;
+  line-height: 1.45;
+}
+
+.chat-msg.assistant blockquote {
+  margin: 0 0 8px;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid var(--border);
+  color: var(--text-muted);
+}
+
+.chat-msg.assistant blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-msg.assistant table {
+  border-collapse: collapse;
+  margin: 0 0 8px;
+  width: 100%;
+  font-size: 12px;
+}
+
+.chat-msg.assistant th,
+.chat-msg.assistant td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.chat-msg.assistant th {
+  background: rgba(255, 255, 255, 0.04);
+  font-weight: 600;
+}
+
+.chat-msg.assistant tbody tr:nth-child(even) {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.chat-msg.assistant hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 10px 0;
+}
+
+.chat-msg.assistant a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.chat-msg.assistant a:hover {
+  text-decoration: underline;
 }
 
 .chat-msg.tool {

@@ -21,6 +21,9 @@
     "@lezer/highlight": "^1.2.1",
     "@tauri-apps/api": "^2.1.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@types/dompurify": "^3.0.5",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.1",
     "three": "^0.170.0"
   },
   "devDependencies": {

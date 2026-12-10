@@ -29,40 +29,99 @@ impl AppPaths {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf));
-
-        let mut engine_candidates = vec![
-            root.join("engine/_build/default/bin/serve.exe"),
-            root.join("engine/_build/default/bin/serve.bc"),
-        ];
-        let mut lib_candidates = vec![root.join("engine/_build/default/lib")];
+        let in_app_bundle = exe_dir
+            .as_ref()
+            .is_some_and(|d| d.ends_with("Contents/MacOS"));
 
         let scad_bin = format!("scad-import{}", std::env::consts::EXE_SUFFIX);
-        let mut scad_candidates = vec![
-            root.join("target/debug").join(&scad_bin),
-            root.join("target/release").join(&scad_bin),
-        ];
-
         let mcp_bin = format!("ocad-mcp{}", std::env::consts::EXE_SUFFIX);
-        let mut mcp_candidates = vec![
-            root.join("target/debug").join(&mcp_bin),
-            root.join("target/release").join(&mcp_bin),
-        ];
 
-        if let Some(ref dir) = exe_dir {
+        let mut engine_candidates = Vec::new();
+        let mut lib_candidates = Vec::new();
+        let mut scad_candidates = Vec::new();
+        let mut mcp_candidates = Vec::new();
+
+        let push_repo_candidates = |engine: &mut Vec<PathBuf>,
+                                    lib: &mut Vec<PathBuf>,
+                                    scad: &mut Vec<PathBuf>,
+                                    mcp: &mut Vec<PathBuf>| {
+            engine.push(root.join("engine/_build/default/bin/serve.exe"));
+            engine.push(root.join("engine/_build/default/bin/serve.bc"));
+            lib.push(root.join("engine/_build/default/lib"));
+            scad.push(root.join("target/debug").join(&scad_bin));
+            scad.push(root.join("target/release").join(&scad_bin));
+            mcp.push(root.join("target/debug").join(&mcp_bin));
+            mcp.push(root.join("target/release").join(&mcp_bin));
+        };
+
+        let push_bundle_candidates = |dir: &Path,
+                                      engine: &mut Vec<PathBuf>,
+                                      lib: &mut Vec<PathBuf>,
+                                      scad: &mut Vec<PathBuf>,
+                                      mcp: &mut Vec<PathBuf>| {
             let res_dir = dir.join("resources");
-            engine_candidates.push(dir.join("serve.exe"));
-            engine_candidates.push(res_dir.join("serve.exe"));
-            engine_candidates.push(dir.join("serve.bc"));
-            engine_candidates.push(res_dir.join("serve.bc"));
+            if let Some(contents) = dir.parent() {
+                let macos_res = contents.join("Resources");
+                engine.push(macos_res.join("Engine/serve.exe"));
+                engine.push(macos_res.join("serve.exe"));
+                engine.push(macos_res.join("Engine/serve.bc"));
+                engine.push(macos_res.join("serve.bc"));
 
-            lib_candidates.push(dir.join("lib"));
-            lib_candidates.push(res_dir.join("lib"));
+                lib.push(macos_res.join("Engine/lib"));
+                lib.push(macos_res.join("lib"));
+                lib.push(macos_res.join("resources/lib"));
 
-            scad_candidates.push(dir.join(&scad_bin));
-            scad_candidates.push(res_dir.join(&scad_bin));
+                scad.push(macos_res.join(&scad_bin));
+                mcp.push(macos_res.join(&mcp_bin));
+            }
 
-            mcp_candidates.push(dir.join(&mcp_bin));
-            mcp_candidates.push(res_dir.join(&mcp_bin));
+            engine.push(dir.join("serve.exe"));
+            engine.push(res_dir.join("serve.exe"));
+            engine.push(dir.join("serve.bc"));
+            engine.push(res_dir.join("serve.bc"));
+
+            lib.push(dir.join("lib"));
+            lib.push(res_dir.join("lib"));
+
+            scad.push(dir.join(&scad_bin));
+            scad.push(res_dir.join(&scad_bin));
+
+            mcp.push(dir.join(&mcp_bin));
+            mcp.push(res_dir.join(&mcp_bin));
+        };
+
+        if in_app_bundle {
+            if let Some(ref dir) = exe_dir {
+                push_bundle_candidates(
+                    dir,
+                    &mut engine_candidates,
+                    &mut lib_candidates,
+                    &mut scad_candidates,
+                    &mut mcp_candidates,
+                );
+            }
+            push_repo_candidates(
+                &mut engine_candidates,
+                &mut lib_candidates,
+                &mut scad_candidates,
+                &mut mcp_candidates,
+            );
+        } else {
+            push_repo_candidates(
+                &mut engine_candidates,
+                &mut lib_candidates,
+                &mut scad_candidates,
+                &mut mcp_candidates,
+            );
+            if let Some(ref dir) = exe_dir {
+                push_bundle_candidates(
+                    dir,
+                    &mut engine_candidates,
+                    &mut lib_candidates,
+                    &mut scad_candidates,
+                    &mut mcp_candidates,
+                );
+            }
         }
 
         let engine = pick_env("OCAD_ENGINE", &engine_candidates);

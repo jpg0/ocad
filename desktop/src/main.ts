@@ -18,6 +18,7 @@ import {
   sendChatMessage,
   writeDocument,
 } from "./ipc";
+import { renderMarkdown } from "./markdown";
 import type {
   ChatHarnessInfo,
   ChatMessage,
@@ -1091,7 +1092,11 @@ class OcadApp {
     for (const msg of state.messages) {
       const el = document.createElement("div");
       el.className = `chat-msg ${msg.role}`;
-      el.textContent = msg.text;
+      if (msg.role === "assistant") {
+        el.appendChild(renderMarkdown(msg.text));
+      } else {
+        el.textContent = msg.text;
+      }
       this.chatMessagesEl.appendChild(el);
     }
     this.chatMessagesEl.scrollTop = this.chatMessagesEl.scrollHeight;
