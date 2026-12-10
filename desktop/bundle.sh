@@ -18,9 +18,14 @@ engine="$root/engine/_build/default"
 scad="$root/target/$configuration/scad-import"
 mcp="$root/target/$configuration/ocad-mcp"
 
-for binary in "$engine/bin/serve.exe" "$engine/bin/worker.exe"; do
-    if [ ! -f "$binary" ]; then
-        echo "missing $binary" >&2
+engine_bins=()
+for name in serve worker; do
+    if [ -f "$engine/bin/${name}.exe" ]; then
+        engine_bins+=("$engine/bin/${name}.exe")
+    elif [ -f "$engine/bin/${name}.bc" ]; then
+        engine_bins+=("$engine/bin/${name}.bc")
+    else
+        echo "missing $engine/bin/${name}.exe or ${name}.bc" >&2
         echo "build the Engine (cd engine && dune build) first" >&2
         exit 1
     fi
@@ -42,7 +47,7 @@ res="$here/src-tauri/resources"
 rm -rf "$res"
 mkdir -p "$res/Engine/lib/stdlib"
 
-cp "$engine/bin/serve.exe" "$engine/bin/worker.exe" "$res/Engine/"
+cp "${engine_bins[@]}" "$res/Engine/"
 cp -R "$engine/lib/." "$res/Engine/lib/"
 cp "$stdlib"/*.cmi "$res/Engine/lib/stdlib/"
 cp "$scad" "$res/scad-import"
@@ -58,8 +63,10 @@ sign() {
         || echo "note: could not sign $1" >&2
 }
 
-for nested in "Engine/serve.exe" "Engine/worker.exe" "scad-import" "ocad-mcp"; do
-    sign "$app/Contents/Resources/$nested"
+for nested in "Engine/serve.exe" "Engine/worker.exe" "Engine/serve.bc" "Engine/worker.bc" "scad-import" "ocad-mcp"; do
+    if [ -e "$app/Contents/Resources/$nested" ]; then
+        sign "$app/Contents/Resources/$nested"
+    fi
 done
 sign "$app"
 

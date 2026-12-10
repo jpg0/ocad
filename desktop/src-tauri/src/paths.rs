@@ -46,6 +46,7 @@ impl AppPaths {
                                     scad: &mut Vec<PathBuf>,
                                     mcp: &mut Vec<PathBuf>| {
             engine.push(root.join("engine/_build/default/bin/serve.exe"));
+            engine.push(root.join("engine/_build/default/bin/serve.bc.exe"));
             engine.push(root.join("engine/_build/default/bin/serve.bc"));
             lib.push(root.join("engine/_build/default/lib"));
             scad.push(root.join("target/debug").join(&scad_bin));
@@ -64,6 +65,8 @@ impl AppPaths {
                 let macos_res = contents.join("Resources");
                 engine.push(macos_res.join("Engine/serve.exe"));
                 engine.push(macos_res.join("serve.exe"));
+                engine.push(macos_res.join("Engine/serve.bc.exe"));
+                engine.push(macos_res.join("serve.bc.exe"));
                 engine.push(macos_res.join("Engine/serve.bc"));
                 engine.push(macos_res.join("serve.bc"));
 
@@ -76,11 +79,17 @@ impl AppPaths {
             }
 
             engine.push(dir.join("serve.exe"));
+            engine.push(res_dir.join("Engine/serve.exe"));
             engine.push(res_dir.join("serve.exe"));
+            engine.push(dir.join("serve.bc.exe"));
+            engine.push(res_dir.join("Engine/serve.bc.exe"));
+            engine.push(res_dir.join("serve.bc.exe"));
             engine.push(dir.join("serve.bc"));
+            engine.push(res_dir.join("Engine/serve.bc"));
             engine.push(res_dir.join("serve.bc"));
 
             lib.push(dir.join("lib"));
+            lib.push(res_dir.join("Engine/lib"));
             lib.push(res_dir.join("lib"));
 
             scad.push(dir.join(&scad_bin));

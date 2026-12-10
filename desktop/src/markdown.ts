@@ -16,9 +16,20 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
+const htmlCache = new Map<string, string>();
+
 export function renderMarkdown(markdown: string): DocumentFragment {
-  const rawHtml = marked.parse(markdown, { async: false }) as string;
-  return DOMPurify.sanitize(rawHtml, {
-    RETURN_DOM_FRAGMENT: true,
-  }) as unknown as DocumentFragment;
+  let cleanHtml = htmlCache.get(markdown);
+  if (cleanHtml === undefined) {
+    const rawHtml = marked.parse(markdown, { async: false }) as string;
+    cleanHtml = DOMPurify.sanitize(rawHtml);
+    if (htmlCache.size >= 200) {
+      const oldest = htmlCache.keys().next().value;
+      if (oldest !== undefined) htmlCache.delete(oldest);
+    }
+    htmlCache.set(markdown, cleanHtml);
+  }
+  const template = document.createElement("template");
+  template.innerHTML = cleanHtml;
+  return template.content;
 }
