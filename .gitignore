@@ -29,3 +29,4 @@ __pycache__/
 # Tauri desktop frontend build products (desktop/)
 desktop/node_modules/
 desktop/dist/
+desktop/src-tauri/resources/
