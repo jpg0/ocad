@@ -101,11 +101,28 @@ jobs:
         working-directory: desktop
         run: npm ci
 
+      - name: Stage Windows bundle resources
+        shell: bash
+        run: |
+          res="desktop/src-tauri/resources"
+          rm -rf "$res"
+          mkdir -p "$res/Engine/lib/stdlib"
+          cp engine/_build/default/bin/serve.bc.exe "$res/Engine/serve.bc.exe"
+          cp engine/_build/default/bin/worker.bc.exe "$res/Engine/worker.bc.exe"
+          cp -R engine/_build/default/lib/. "$res/Engine/lib/"
+          stdlib="$(opam exec -- ocamlc -where | tr -d '\r')"
+          cp "$stdlib"/*.cmi "$res/Engine/lib/stdlib/"
+          ldd engine/_build/default/bin/serve.bc.exe | awk '/=>/ {print $3}' | grep -viE '^/c/windows' | while read -r dll; do
+            [ -f "$dll" ] && cp -n "$dll" "$res/Engine/" || true
+          done
+          cp "C:/t/release/scad-import.exe" "$res/scad-import.exe"
+          cp "C:/t/release/ocad-mcp.exe" "$res/ocad-mcp.exe"
+
       - name: Build Tauri app
         working-directory: desktop
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
-        run: npm run tauri build
+        run: npm run tauri build -- --config src-tauri/tauri.release.conf.json
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -180,11 +197,24 @@ jobs:
         working-directory: desktop
         run: npm ci
 
+      - name: Stage macOS bundle resources
+        run: |
+          res="desktop/src-tauri/resources"
+          rm -rf "$res"
+          mkdir -p "$res/Engine/lib/stdlib"
+          cp engine/_build/default/bin/serve.bc.exe "$res/Engine/serve.bc.exe"
+          cp engine/_build/default/bin/worker.bc.exe "$res/Engine/worker.bc.exe"
+          cp -R engine/_build/default/lib/. "$res/Engine/lib/"
+          stdlib="$(opam exec -- ocamlc -where)"
+          cp "$stdlib"/*.cmi "$res/Engine/lib/stdlib/"
+          cp target/release/scad-import "$res/scad-import"
+          cp target/release/ocad-mcp "$res/ocad-mcp"
+
       - name: Build Tauri app
         working-directory: desktop
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
-        run: npm run tauri build
+        run: npm run tauri build -- --config src-tauri/tauri.release.conf.json
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4

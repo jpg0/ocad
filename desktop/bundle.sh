@@ -20,12 +20,14 @@ mcp="$root/target/$configuration/ocad-mcp"
 
 engine_bins=()
 for name in serve worker; do
-    if [ -f "$engine/bin/${name}.exe" ]; then
+    if [ -f "$engine/bin/${name}.bc.exe" ]; then
+        engine_bins+=("$engine/bin/${name}.bc.exe")
+    elif [ -f "$engine/bin/${name}.exe" ]; then
         engine_bins+=("$engine/bin/${name}.exe")
     elif [ -f "$engine/bin/${name}.bc" ]; then
         engine_bins+=("$engine/bin/${name}.bc")
     else
-        echo "missing $engine/bin/${name}.exe or ${name}.bc" >&2
+        echo "missing $engine/bin/${name}.bc.exe, ${name}.exe, or ${name}.bc" >&2
         echo "build the Engine (cd engine && dune build) first" >&2
         exit 1
     fi
@@ -54,7 +56,7 @@ cp "$scad" "$res/scad-import"
 cp "$mcp" "$res/ocad-mcp"
 
 CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
-    npx tauri build "${tauri_flags[@]}" --config '{"bundle":{"resources":{"resources/":""}}}'
+    npx tauri build "${tauri_flags[@]}" --config src-tauri/tauri.release.conf.json
 
 app="$root/target/$configuration/bundle/macos/OCAD.app"
 
@@ -63,7 +65,7 @@ sign() {
         || echo "note: could not sign $1" >&2
 }
 
-for nested in "Engine/serve.exe" "Engine/worker.exe" "Engine/serve.bc" "Engine/worker.bc" "scad-import" "ocad-mcp"; do
+for nested in "Engine/serve.bc.exe" "Engine/worker.bc.exe" "Engine/serve.exe" "Engine/worker.exe" "Engine/serve.bc" "Engine/worker.bc" "scad-import" "ocad-mcp"; do
     if [ -e "$app/Contents/Resources/$nested" ]; then
         sign "$app/Contents/Resources/$nested"
     fi

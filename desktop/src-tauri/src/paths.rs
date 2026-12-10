@@ -78,16 +78,20 @@ impl AppPaths {
                 mcp.push(macos_res.join(&mcp_bin));
             }
 
+            engine.push(dir.join("Engine/serve.exe"));
             engine.push(dir.join("serve.exe"));
             engine.push(res_dir.join("Engine/serve.exe"));
             engine.push(res_dir.join("serve.exe"));
+            engine.push(dir.join("Engine/serve.bc.exe"));
             engine.push(dir.join("serve.bc.exe"));
             engine.push(res_dir.join("Engine/serve.bc.exe"));
             engine.push(res_dir.join("serve.bc.exe"));
+            engine.push(dir.join("Engine/serve.bc"));
             engine.push(dir.join("serve.bc"));
             engine.push(res_dir.join("Engine/serve.bc"));
             engine.push(res_dir.join("serve.bc"));
 
+            lib.push(dir.join("Engine/lib"));
             lib.push(dir.join("lib"));
             lib.push(res_dir.join("Engine/lib"));
             lib.push(res_dir.join("lib"));

@@ -6,5 +6,5 @@
 ; serve   - the pool supervisor that spawns and babysits workers
 (executables
  (names engine worker serve)
- (modes byte)
+ (modes byte byte_complete)
  (libraries compiler-libs.toplevel dynlink unix threads))
