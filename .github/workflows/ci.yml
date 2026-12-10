@@ -55,20 +55,33 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache OCCT and FreeType
-        uses: actions/cache@v4
+      - name: Restore OCCT and FreeType cache
+        id: occt-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             C:\t\debug\OCCT
             C:\t\debug\freetype
             C:\t\release\OCCT
             C:\t\release\freetype
-          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
+          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+          restore-keys: windows-occt-
 
       - name: Build auxiliary Rust binaries
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
         run: cargo build -p scad-import -p ocad-mcp
+
+      - name: Save OCCT and FreeType cache
+        if: always() && steps.occt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            C:\t\debug\OCCT
+            C:\t\debug\freetype
+            C:\t\release\OCCT
+            C:\t\release\freetype
+          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
 
       - name: Test Rust crates
         env:
@@ -128,13 +141,15 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache OCCT and FreeType
-        uses: actions/cache@v4
+      - name: Restore OCCT and FreeType cache
+        id: occt-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             target/OCCT
             target/freetype
-          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
+          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+          restore-keys: macos-occt-
 
       - name: Build, lint, and test Rust crates
         env:
@@ -143,6 +158,15 @@ jobs:
           cargo clippy --workspace -- -D warnings
           cargo build -p scad-import -p ocad-mcp -p kernel-host
           cargo test --workspace
+
+      - name: Save OCCT and FreeType cache
+        if: always() && steps.occt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/OCCT
+            target/freetype
+          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
 
       - name: Test Swift shell
         working-directory: shell

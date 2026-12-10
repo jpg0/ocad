@@ -66,7 +66,8 @@ jobs:
           path: |
             C:\t\release\OCCT
             C:\t\release\freetype
-          key: windows-occt-release-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
+          key: windows-occt-release-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+          restore-keys: windows-occt-release-
 
       - name: Build auxiliary Rust binaries
         env:
@@ -128,7 +129,8 @@ jobs:
           path: |
             target/OCCT
             target/freetype
-          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/**', 'third_party/freetype/**') }}
+          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+          restore-keys: macos-occt-
 
       - name: Build auxiliary Rust binaries
         env:
