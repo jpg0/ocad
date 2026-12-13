@@ -52,6 +52,42 @@ pub fn mask_band(tree: &Tree, lo: f64, hi: f64) -> Tree {
     Tree { nodes, root }
 }
 
+fn children(op: &Op) -> Vec<u64> {
+    match op {
+        Op::Union { left, right }
+        | Op::Difference { left, right }
+        | Op::Intersection { left, right } => vec![*left, *right],
+        Op::Translate { child, .. }
+        | Op::Rotate { child, .. }
+        | Op::Scale { child, .. }
+        | Op::Mirror { child, .. }
+        | Op::LinearExtrude { child, .. }
+        | Op::RotateExtrude { child, .. }
+        | Op::Offset { child, .. }
+        | Op::Resize { child, .. }
+        | Op::Projection { child, .. }
+        | Op::Hull { child }
+        | Op::EdgeBlend { child, .. }
+        | Op::Affine { child, .. } => vec![*child],
+        _ => Vec::new(),
+    }
+}
+
+fn contains_sphere(tree: &Tree, id: u64) -> bool {
+    match tree.nodes.get(&id) {
+        Some(Op::Sphere { .. }) => true,
+        Some(op) => children(op).into_iter().any(|child| contains_sphere(tree, child)),
+        None => false,
+    }
+}
+
+pub fn hulls_over_spheres(tree: &Tree) -> usize {
+    tree.nodes
+        .values()
+        .filter(|op| matches!(op, Op::Hull { child } if contains_sphere(tree, *child)))
+        .count()
+}
+
 fn shifted(op: &Op, shift: u64) -> Op {
     let child = |id: &u64| id + shift;
     match op {
@@ -216,5 +252,24 @@ mod tests {
             }
         );
         assert_eq!(diff.nodes[&6], Op::Difference { left: 2, right: 5 });
+    }
+
+    #[test]
+    fn hull_over_spheres_is_counted_but_not_over_cylinders() {
+        let sphere = Op::Sphere { radius: 1.0, segments: 0 };
+        let cylinder = Op::Cylinder { radius: 1.0, height: 1.0, segments: 0 };
+        let hulled = |leaf: Op| {
+            tree(
+                vec![
+                    (1, leaf),
+                    (2, Op::Translate { child: 1, offset: [1.0, 0.0, 0.0] }),
+                    (3, Op::Union { left: 1, right: 2 }),
+                    (4, Op::Hull { child: 3 }),
+                ],
+                4,
+            )
+        };
+        assert_eq!(hulls_over_spheres(&hulled(sphere)), 1);
+        assert_eq!(hulls_over_spheres(&hulled(cylinder)), 0);
     }
 }

@@ -363,7 +363,14 @@ impl Renderer {
             });
         }
         let start = Instant::now();
-        let prepared = self.prepare(spec, deg)?;
+        let mut prepared = self.prepare(spec, deg)?;
+        let hulls = crate::treeops::hulls_over_spheres(&prepared.tree);
+        if hulls > 0 {
+            prepared.warnings.push(format!(
+                "{hulls} hull(s) over spheres: a hull of two spheres took about 11 s on OpenCascade in testing. \
+                 Build a capsule from a cylinder and a sphere at each end, or hull in 2D and extrude. See dsl_guide."
+            ));
+        }
         let evaluation = self.realize(&prepared.tree, prepared.deg, backend)?;
         if self.cache.len() >= 8 {
             self.cache.remove(0);
