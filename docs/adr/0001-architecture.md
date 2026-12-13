@@ -76,6 +76,20 @@ Ops: `Cube`, `Cylinder`, `Sphere`, `Cone`, `Torus`; `Union`, `Difference`,
 `StepImport`. `StepImport` is the one op whose result depends on a file and not
 only on the serialized tree.
 
+```jsonc
+// request
+{ "tree": { "nodes": { "1": { "type": "Cube", "size": [20, 20, 20] },
+                       "2": { "type": "Cylinder", "radius": 5, "height": 40, "segments": 0 },
+                       "3": { "type": "Difference", "left": 1, "right": 2 } },
+            "root": 3 },
+  "tessellation": { "deg": 15 } }
+
+// response (fields as printed by kernel-host and ocad-mcp)
+{ "ok": true, "vertices": 324, "triangles": 648, "backend": "occt",
+  "fidelity": "analytic",   // analytic | triangle-soup | mesh-only | empty
+  "degradations": [] }      // [{ op, node, kind, wrong_geometry, message }]
+```
+
 The tree is the Kernel's raw contract, so it stays uniform and loud: an op the
 Kernel cannot realise is refused by name, never dropped, and a boolean that
 degrades says so in the response's fidelity and degradations instead of

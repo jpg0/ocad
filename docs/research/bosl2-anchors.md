@@ -1,4 +1,4 @@
-# BOSL2 attachment / anchoring system — research notes for the vcad placement model
+# BOSL2 attachment / anchoring system — research notes for the placement model
 
 Research into the attachment and anchoring model of **BOSL2** (Belfry OpenSCAD Library v2),
 taken from the `master` branch of `BelfrySCAD/BOSL2` and the project wiki, read 2026-10-12.

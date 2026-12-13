@@ -1142,7 +1142,7 @@ fn rotate(
                     Diag::eval(pos, format!("rotate(): angle {} is not a number", i + 1))
                 })?;
             }
-            shape::oscad_euler_to_vcad(out)
+            shape::oscad_euler_to_tree(out)
         }
         Some(v) => {
             let angle = v.as_num().ok_or_else(|| {
@@ -1154,7 +1154,7 @@ fn rotate(
                         .as_vec3(false)
                         .map_err(|e| Diag::eval(pos, format!("rotate(): {e}")))?;
                     let m = matrix_from_axis_angle(axis, angle);
-                    shape::vcad_euler_from_matrix(m)
+                    shape::tree_euler_from_matrix(m)
                 }
                 None => [0.0, 0.0, angle],
             }

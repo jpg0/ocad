@@ -308,7 +308,7 @@ the same thing: a chamfered `cyl()`, `vnf_bend`, a VNF the Model built by hand, 
 anything put through a non-uniform `zscale`. That last one is deliberate: the
 Kernel's non-uniform scale is a general transform, which OCCT evaluates by
 approximating the curved geometry, so the exact mesh is the better operand
-(`occt-backend-plan.md`, "A general transform makes a solid approximate").
+(a general transform makes a solid approximate).
 
 Lowering changes what the geometry *is*: an analytic solid is the ideal shape, so
 `$fn` stops mattering for it. That is ADR §OpenSCAD's rule for primitives already

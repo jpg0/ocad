@@ -1,5 +1,5 @@
 use kernel_host::geometry::{Op, Tree};
-use scad_import::shape::{matrix_from_vcad_euler, vcad_euler_from_matrix};
+use scad_import::shape::{matrix_from_tree_euler, tree_euler_from_matrix};
 use scad_import::{import, tree, Diag, Phase};
 
 const PRELUDE: &str = "include <BOSL2/std.scad>\n";
@@ -74,7 +74,7 @@ fn walk(
             walk(
                 t,
                 child,
-                compose(matrix_from_vcad_euler(angles), rotation),
+                compose(matrix_from_tree_euler(angles), rotation),
                 origin,
                 out,
             );
@@ -85,7 +85,7 @@ fn walk(
             walk(t, left, rotation, origin, out);
             walk(t, right, rotation, origin, out);
         }
-        other => out.push((other, origin, vcad_euler_from_matrix(rotation))),
+        other => out.push((other, origin, tree_euler_from_matrix(rotation))),
     }
 }
 

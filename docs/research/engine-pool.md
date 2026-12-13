@@ -33,7 +33,7 @@ Model source --(framed)--> serve (pool supervisor)  --(framed)--> worker (warm T
 
 ## Design
 
-- **Warm worker** (`bin/worker.ml`): loads `openvcad.cma` once, then loops on
+- **Warm worker** (`bin/worker.ml`): loads `ocad.cma` once, then loops on
   framed edit requests. Warm reuse is the whole point: the toplevel
   initialization is paid once per worker, not once per edit.
 - **Pool supervisor** (`bin/serve.ml`): spawns workers, distributes edits

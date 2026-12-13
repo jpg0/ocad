@@ -17,7 +17,7 @@ import sys
 
 import stlutil as s
 
-ROOT = "/Users/jpg/src/openvcad"
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 OPENSCAD = "/Applications/OpenSCAD-2021.01.app/Contents/MacOS/OpenSCAD"
 SCAD_IMPORT = f"{ROOT}/target/debug/scad-import"
 KERNEL_HOST = f"{ROOT}/target/debug/kernel-host"

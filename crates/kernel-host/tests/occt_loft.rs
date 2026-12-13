@@ -371,8 +371,7 @@ fn a_loft_of_a_profile_that_is_not_a_polygon_is_refused() {
 
 #[test]
 #[ignore = "the Kernel's loft cannot rule between layers whose offset edge counts differ, and the \
-            faceted fallback that pairs them makes slivers the mesher then refuses; see \
-            docs/occt-backend-plan.md"]
+            faceted fallback that pairs them makes slivers the mesher then refuses"]
 fn a_loft_whose_layers_offset_into_different_edge_counts_is_refused() {
     let profile = vec![
         [62.0, -64.0],

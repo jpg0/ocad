@@ -229,7 +229,7 @@ pub fn euler_from_matrix(m: [f64; 9]) -> [f64; 3] {
     [a * r, b * r, g * r]
 }
 
-pub fn matrix_from_vcad_euler(angles: [f64; 3]) -> [f64; 9] {
+pub fn matrix_from_tree_euler(angles: [f64; 3]) -> [f64; 9] {
     let d = std::f64::consts::PI / 180.0;
     let (sx, cx) = (angles[0] * d).sin_cos();
     let (sy, cy) = (angles[1] * d).sin_cos();
@@ -247,7 +247,7 @@ pub fn matrix_from_vcad_euler(angles: [f64; 3]) -> [f64; 9] {
     ]
 }
 
-pub fn vcad_euler_from_matrix(m: [f64; 9]) -> [f64; 3] {
+pub fn tree_euler_from_matrix(m: [f64; 9]) -> [f64; 3] {
     let r = 180.0 / std::f64::consts::PI;
     let m02 = m[2].clamp(-1.0, 1.0);
     let b = m02.asin();
@@ -259,8 +259,8 @@ pub fn vcad_euler_from_matrix(m: [f64; 9]) -> [f64; 3] {
     [a * r, b * r, c * r]
 }
 
-pub fn oscad_euler_to_vcad(angles: [f64; 3]) -> [f64; 3] {
-    vcad_euler_from_matrix(matrix_from_euler(angles))
+pub fn oscad_euler_to_tree(angles: [f64; 3]) -> [f64; 3] {
+    tree_euler_from_matrix(matrix_from_euler(angles))
 }
 
 pub fn matrix_from_axis_angle(axis: [f64; 3], angle_deg: f64) -> [f64; 9] {
@@ -303,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn oscad_euler_converts_to_vcad_order() {
+    fn oscad_euler_converts_to_tree_order() {
         for e in [
             [0.0, 0.0, 0.0],
             [30.0, 0.0, 0.0],
@@ -318,10 +318,10 @@ mod tests {
             [120.0, 90.0, 5.0],
             [10.0, -90.0, 40.0],
         ] {
-            let v = oscad_euler_to_vcad(e);
+            let v = oscad_euler_to_tree(e);
             assert_same_matrix(
                 matrix_from_euler(e),
-                matrix_from_vcad_euler(v),
+                matrix_from_tree_euler(v),
                 &format!("{e:?} -> {v:?}"),
             );
         }
@@ -329,7 +329,7 @@ mod tests {
             ([0.0, 0.0, 45.0], [0.0, 0.0, 45.0]),
             ([30.0, 0.0, 0.0], [30.0, 0.0, 0.0]),
         ] {
-            let v = oscad_euler_to_vcad(oscad);
+            let v = oscad_euler_to_tree(oscad);
             for i in 0..3 {
                 assert!((v[i] - want[i]).abs() < 1e-9, "{oscad:?} -> {v:?}");
             }
@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_angle_recovers_vcad_euler() {
+    fn axis_angle_recovers_tree_euler() {
         for (axis, angle) in [
             ([0.0, 0.0, 1.0], 90.0),
             ([1.0, 1.0, 0.0], 30.0),
@@ -345,8 +345,8 @@ mod tests {
             ([1.0, 0.0, 1.0], 115.0),
         ] {
             let m = matrix_from_axis_angle(axis, angle);
-            let e = vcad_euler_from_matrix(m);
-            assert_same_matrix(m, matrix_from_vcad_euler(e), &format!("axis {axis:?}"));
+            let e = tree_euler_from_matrix(m);
+            assert_same_matrix(m, matrix_from_tree_euler(e), &format!("axis {axis:?}"));
         }
     }
 }

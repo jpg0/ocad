@@ -2018,12 +2018,12 @@ pub(crate) fn orient_shape(s: Shape, orient: [f64; 3]) -> Shape {
     }
     let axis = cross(up, target);
     if shape::norm(axis) < 1e-9 {
-        return s.rotate(shape::vcad_euler_from_matrix(
+        return s.rotate(shape::tree_euler_from_matrix(
             shape::matrix_from_axis_angle([0.0, 1.0, 0.0], 180.0),
         ));
     }
     let angle = dot(up, target).clamp(-1.0, 1.0).acos().to_degrees();
-    s.rotate(shape::vcad_euler_from_matrix(
+    s.rotate(shape::tree_euler_from_matrix(
         shape::matrix_from_axis_angle(axis, angle),
     ))
 }

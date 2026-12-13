@@ -62,7 +62,7 @@ cannot be nested.
 The minimal shape (bytecode OCaml Engine, no C host needed):
 
 ```ocaml
-(* engine.ml — dune: (libraries compiler-libs.toplevel vcad_dsl) (modes byte) *)
+(* engine.ml — dune: (libraries compiler-libs.toplevel ocad) (modes byte) *)
 let ppf = Format.std_formatter  (* or a formatter over a Buffer for capture *)
 
 let () =
@@ -112,7 +112,7 @@ Notes from the OCaml source (`toplevel/byte/topmain.ml`, `toplevel/toploop.ml`):
 ### 1.4 Sketches for a non-OCaml host (only if needed)
 
 The Engine is OCaml, so the above suffices. But if you ever embed the runtime in
-a C or Rust host (e.g. to reuse the Swift shell's runtime), the mechanism is the
+a C or Rust host (e.g. to share one runtime with a native host), the mechanism is the
 standard C-embedded-runtime one:
 
 **C.** Compile the OCaml side (with the toplevel + your DSL) to an object and
@@ -124,7 +124,7 @@ let eval src =
   let lb = Lexing.from_string src in
   let phr = !Toploop.parse_toplevel_phrase lb in
   Toploop.execute_phrase true Format.str_formatter phr
-let () = Callback.register "vcad_eval" eval
+let () = Callback.register "ocad_eval" eval
 ```
 
 ```c
@@ -132,7 +132,7 @@ let () = Callback.register "vcad_eval" eval
 #include <caml/mlvalues.h>
 int main(int argc, char **argv) {
   caml_startup(argv);                         /* once, at process start */
-  value *f = caml_named_value("vcad_eval");
+  value *f = caml_named_value("ocad_eval");
   value out = caml_callback(*f, caml_copy_string(src));
   ...
 }
@@ -155,17 +155,17 @@ guaranteed build.
 
 **Rust / `ocaml-interop`.** `ocaml-interop` is an FFI layer, *not* a toplevel:
 the OCaml side is still a bytecode OCaml library built against
-`compiler-libs.toplevel` that registers `vcad_eval` with `Callback.register`, and
+`compiler-libs.toplevel` that registers `ocad_eval` with `Callback.register`, and
 you call it from Rust:
 
 ```rust
 use ocaml_interop::{ocaml, OCamlRuntime};
-ocaml! { fn vcad_eval(src: String) -> String; }
+ocaml! { fn ocad_eval(src: String) -> String; }
 
 fn main() {
     let _guard = OCamlRuntime::init().expect("OCaml runtime init");
     OCamlRuntime::with_domain_lock(|cr| {
-        let out = vcad_eval(cr, "let n = 1 + 1".to_string());
+        let out = ocad_eval(cr, "let n = 1 + 1".to_string());
         println!("{out}");
     });
 }
@@ -357,7 +357,7 @@ On the developer machine / CI you need a full OCaml toolchain; the user does not
   turnkey toplevel — you still own the OCaml-side driver and the build wiring.
 
 Given the Engine is already OCaml, the C/Rust embedding route is only relevant
-if you deliberately want the runtime in the Swift process. The OCaml-native route
+if you deliberately want the runtime in a native host process. The OCaml-native route
 (§1.2) needs no `ocaml-interop` at all.
 
 ---

@@ -788,7 +788,7 @@ fn attach(
         if let Some(child) = children_of(ev, children, env, pos, "attach")? {
             let placed = child
                 .translate(olap)
-                .rotate(shape::vcad_euler_from_matrix(rotation))
+                .rotate(shape::tree_euler_from_matrix(rotation))
                 .translate(info.pos);
             out = Some(match out {
                 Some(previous) => previous.union(placed),

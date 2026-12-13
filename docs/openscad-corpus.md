@@ -5,9 +5,7 @@ Two of those, `gopro-mount/gopro_mounts_mooncactus.scad` and `tap-button/tap_but
 are excluded from the corpus at the owner's request, which leaves **64 Models**.
 
 Current: **57 of 64 import, 54 render**, measured by importing and then rendering
-every Model through the OCCT backend, which is the default in an OCCT-bearing
-build, so no flag is needed there; a vcad-only build needs `--backend occt` (or
-View ▸ Kernel ▸ OpenCascade) for the Models that use 2D ops. One Model sets the
+every Model through the OCCT backend, the only one. One Model sets the
 budget for a pass: `bulkhead-connector/bulkhead-connector-v2.scad` renders in about
 3m45s, so a pass that allows each Model less than that reports 51 rather than 52,
 and the shortfall reads as a failure. Three import and do not render:
@@ -29,14 +27,14 @@ Model at **−10.157%**. The Model is not buggy.
 
 **The text pass did not move the corpus; the vertical-alignment pass moved one
 Model as far as the importer.** `text` and `text3d` were built
-(`docs/specs/text.md`), and re-measuring every Model before and after that work —
+(ADR §Text), and re-measuring every Model before and after that work —
 importing each one with the importer built from `dc8ab64`, the last commit before
 `text` reached the front-end, and again with the one after it, rendering both trees
 through the OCCT backend — gave the **identical table**: 51 of the 63 Models of the
 analysis above imported and 50 rendered, before and after. The one Model added to
 the corpus since (`egg-sucker/egg sucker rewrite.scad`) imports and renders too,
 which is where the 52 and 51 came from. `valign` then reached the tree
-(`docs/specs/text.md`, M6), and the corpus moved from **55 and 52 to 56 and 52**:
+(ADR §Text), and the corpus moved from **55 and 52 to 56 and 52**:
 `bottle-base/bottle_base.scad` imports now, and still does not render. What the
 four `text` callers actually need:
 
@@ -53,12 +51,12 @@ four `text` callers actually need:
   150 mm long, and the slices past the label's end have no ink left under *any* of
   the four frames — a vertical shift moves a label's height, never its length. What
   stopped it was the Kernel refusing a boolean whose result has no faces, and that is
-  a **degradation for intersections now** rather than an error
-  (`occt-backend-plan.md`), so the Model renders carrying two of them — it carried
+  a **degradation for intersections now** rather than an error,
+  so the Model renders carrying two of them — it carried
   eight before the scale was corrected, because a 0.72x label is a shorter one. The
   old note that neutralising the `valign` by hand left "the intersection that held
   the label with nothing left in it" was this same slice, and vertical alignment
-  was never its cause: the measurement is in `docs/specs/text.md` (M6);
+  was never its cause;
 - `experiments/fillets2d.scad` and `fillets3d.scad` do **not** need a 3D offset,
   which this note said when it was first written and the measurement contradicted:
   both offset 2D children. They import now that `Text2D` and `projection()` are
@@ -338,7 +336,7 @@ every other 2D feature consumes or produces a planar face.
 | `projection(cut=true)` | `occt/projection.rs` | done |
 | importer: `square`/`circle`/`polygon`/`linear_extrude` | `crates/scad-import` | done |
 | importer: `hull`/`offset`/`rotate_extrude`/`projection`/`resize` | `crates/scad-import` | done |
-| importer: `text` | `crates/scad-import` | done: `halign` sets `alignment`, `valign` maps `"top"`/`"center"`/`"bottom"`/`"baseline"` onto OCCT's four frames (`docs/specs/text.md`), `spacing`, `direction`, `language`, `script` and unknown fonts refused by name |
+| importer: `text` | `crates/scad-import` | done: `halign` sets `alignment`, `valign` maps `"top"`/`"center"`/`"bottom"`/`"baseline"` onto OCCT's four frames, `spacing`, `direction`, `language`, `script` and unknown fonts refused by name |
 | BOSL2 modules | `crates/scad-import/src/bosl2/` | see `bosl2-equivalents.md` |
 | BOSL2 **function** forms | `crates/scad-import/src/bosl2/` | done: `circle`, `ellipse`, `ring`, `round_corners`, `arc` (point paths) and `left`/`right`/`up`/`down`/`fwd`/`back`/`zmove` (4×4 matrices) |
 | `offset` (2D) | `occt/offset.rs` | done, both joins (round and sharp); chamfer refused by name |
@@ -347,13 +345,13 @@ every other 2D feature consumes or produces a planar face.
 | `offset_sweep` | `occt/loft.rs` | done (`Op::Loft`: the tree carries the profile and the per-layer offsets, the backend offsets analytically) |
 | edge selection | `occt/edge_blend.rs` | done (`EdgeBlend { treatments, trimcorners }`); `trimcorners=false` refused |
 | per-axis `scale` | `occt/extrude.rs` | done (`scale: [f64; 2]`) |
-| hull/polyhedron shell topology | `occt/hull.rs`, `occt/polyhedron.rs` | done: faces share edges and vertices (see `occt-backend-plan.md`) |
+| hull/polyhedron shell topology | `occt/hull.rs`, `occt/polyhedron.rs` | done: faces share edges and vertices |
 
 Out of reach with the current FFI bindings, and left as loud refusals: `surface`
 (no surface-fitting builder), `minkowski` (no OCCT equivalent, and not an offset),
 `projection(cut=false)` (silhouette needs hidden-line removal), and every Model
 that pulls in BOSL2 or Round-Anything. `text` is no longer among them: it is
-`StdPrs_BRepFont` over a bundled font (`docs/specs/text.md`), with every parameter
+`StdPrs_BRepFont` over a bundled font (ADR §Text), with every parameter
 it cannot honour refused by name.
 
 ### `offset` join semantics (done)
@@ -399,7 +397,6 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
   low-to-high edge removes the copy path: `Hull{Cube 4x4x4}` went from 12 faces /
   36 edges / 32 vertices / **36 open edges** to **12 / 18 / 8 / 0**, and the 4-gon
   prism `Polyhedron` from 6 / 24 / 24 / **24 open** to **6 / 12 / 8 / 0**.
-  `occt-backend-plan.md` carries the mechanism and the full before/after table.
 - **A negative `offset()` of a region with a hole poisons the next boolean.**
   `rc-battery-cover/rc_battery_cover.scad` fails to render: a negative offset
   leaves a bogus vertex tolerance (≈ 0.75 × the region's bounding-box diagonal) on
@@ -444,7 +441,7 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
   traversal order. The real cause was upstream of the mesher: the union
   **silently dropped an operand** — 282.139 mm³ of the 56241.13, the speedbump —
   so the B-rep was left open. The face-soup fix in `hull.rs`/`polyhedron.rs`
-  removed it (see `occt-backend-plan.md`), and a new guard now refuses any fused
+  removed it, and a new guard now refuses any fused
   union whose result does not account for both operands, rather than mesh a solid
   with a hole in it. The Model renders at 56240.9578 against OpenSCAD's
   56236.5444 (+0.0078%).

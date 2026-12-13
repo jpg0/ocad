@@ -127,7 +127,7 @@ fn edge_mask(
             })?;
             if let Some(mask) = shape::union_all(masks) {
                 placed.push(
-                    mask.rotate(shape::oscad_euler_to_vcad(edge_rotation(vector)))
+                    mask.rotate(shape::oscad_euler_to_tree(edge_rotation(vector)))
                         .translate(anchor),
                 );
             }

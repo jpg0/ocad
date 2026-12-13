@@ -237,7 +237,7 @@ fn rotate_axis(
         Some(v) => angles_arg(v, rot.axis, rot.vector, name, pos)?,
     };
     let cp = cp_arg(args, name, false, pos)?;
-    let euler = shape::oscad_euler_to_vcad(oscad);
+    let euler = shape::oscad_euler_to_tree(oscad);
     Ok(children_union(ev, children, env)?.map(|s| rotate_with_cp(s, euler, cp)))
 }
 
@@ -295,13 +295,13 @@ fn rot(
                 )
             })?,
         };
-        shape::vcad_euler_from_matrix(shape::matrix_from_axis_angle(axis, angle))
+        shape::tree_euler_from_matrix(shape::matrix_from_axis_angle(axis, angle))
     } else {
         let oscad = match a {
             None => [0.0, 0.0, 0.0],
             Some(v) => angles_arg(v, 2, true, "rot", pos)?,
         };
-        shape::oscad_euler_to_vcad(oscad)
+        shape::oscad_euler_to_tree(oscad)
     };
     Ok(children_union(ev, children, env)?.map(|s| rotate_with_cp(s, euler, cp)))
 }
@@ -484,7 +484,7 @@ fn from_to_euler(from: [f64; 3], to: [f64; 3], pos: Pos) -> Result<[f64; 3], Dia
         let dot = (f[0] * t[0] + f[1] * t[1] + f[2] * t[2]).clamp(-1.0, 1.0);
         shape::matrix_from_axis_angle(axis, dot.acos().to_degrees())
     };
-    Ok(shape::vcad_euler_from_matrix(m))
+    Ok(shape::tree_euler_from_matrix(m))
 }
 
 fn perpendicular_axis(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

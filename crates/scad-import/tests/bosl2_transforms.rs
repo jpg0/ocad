@@ -1,5 +1,5 @@
 use kernel_host::geometry::Op;
-use scad_import::shape::matrix_from_vcad_euler;
+use scad_import::shape::matrix_from_tree_euler;
 use scad_import::{import, tree, Diag, Phase};
 
 fn shape(src: &str) -> scad_import::Shape {
@@ -142,7 +142,7 @@ fn rot_from_to_aligns_the_vectors() {
             assert!(matches!(root_op(&src), Op::Cube { .. }), "{src}");
             continue;
         }
-        let m = matrix_from_vcad_euler(angles(&src));
+        let m = matrix_from_tree_euler(angles(&src));
         let got = rotate_vec(m, unit(from));
         let want = unit(to);
         for i in 0..3 {

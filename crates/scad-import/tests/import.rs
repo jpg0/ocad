@@ -81,7 +81,7 @@ fn cube_positional_center_is_honored() {
 
 #[test]
 fn multi_axis_rotate_uses_the_kernels_euler_order() {
-    use scad_import::shape::{matrix_from_euler, matrix_from_vcad_euler};
+    use scad_import::shape::{matrix_from_euler, matrix_from_tree_euler};
 
     for oscad in [[30.0, 20.0, 10.0], [45.0, 45.0, 0.0], [0.0, 45.0, 45.0]] {
         let j = json(&format!(
@@ -105,7 +105,7 @@ fn multi_axis_rotate_uses_the_kernels_euler_order() {
             })
             .expect("a Rotate node");
         let want = matrix_from_euler(oscad);
-        let got = matrix_from_vcad_euler(angles);
+        let got = matrix_from_tree_euler(angles);
         for i in 0..9 {
             assert!(
                 (want[i] - got[i]).abs() < 1e-9,
