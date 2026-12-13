@@ -46,7 +46,7 @@ document's source cannot change — the debounce is keyed to the active document
 only the focused text view takes keystrokes — so the result is still current when it lands.
 
 **R6.** The command is not cancellable, consistent with the pool's synchronous round-robin
-(ADR-0010; `docs/research/shell-spike.md`, "Deferred"). It runs on the existing serial
+(ADR §Workers; `docs/research/shell-spike.md`, "Deferred"). It runs on the existing serial
 `renderQueue` (`:109`) with the rendering off the main thread, so the window stays
 responsive; an edit made while it runs queues its preview behind it.
 
@@ -62,7 +62,7 @@ exact · 61 ms · 84118 triangles · analytic · OpenCascade
 ```
 
 **R8.** The distinction is a word, not a colour. Colour already means fidelity — the line
-turns orange when the render is not analytic or reports degradations (`:569`, ADR-0005) —
+turns orange when the render is not analytic or reports degradations (`:569`, ADR §Tree) —
 and overloading it would put two different statements on one channel.
 
 **R9.** Latency and triangle count are not the distinction either, though they differ
@@ -83,7 +83,7 @@ the triangle count and the surface.
 **R12.** The line's text is produced by a Kit function taking the quality, milliseconds,
 triangle count, fidelity, degradations and backend and returning the string, so the marker
 is unit-tested. The AppKit side keeps only the label and its colour (`.systemOrange` for
-degraded or not-analytic, `:569`). ADR-0011 asks for the logic to be where a headless test
+degraded or not-analytic, `:569`). ADR §Shell asks for the logic to be where a headless test
 can reach it.
 
 ### Invalidation
@@ -101,7 +101,7 @@ drops results for non-active documents (`:559`); a document that holds an exact 
 nothing in flight to redo.
 
 **R15.** **A Kernel backend change clears it, for every document.** The backend is one
-app-wide setting (ADR-0015; `selectedBackend`, `:97` and `:142-151`) and `selectKernel`
+app-wide setting (ADR §Kernel; `selectedBackend`, `:97` and `:142-151`) and `selectKernel`
 re-renders the active document at preview quality (`:1075-1080`). A held Mesh produced by
 OpenCascade must not be shown beside a status line naming vcad — `present` prints the
 backend from the render itself (`:564`) — so a backend change discards every held render,
@@ -127,7 +127,7 @@ and the `exact` marker in the status line is the promise that it is.
 
 **R19.** Reuse writes the held Mesh as a binary STL through the Kit (`Mesh.binarySTL()`,
 `shell/Sources/OCADKit/Mesh.swift:77-98`), as a `Pipeline` overload taking a Mesh, so the
-write stays on the Kit side rather than moving into the AppKit shell (ADR-0011). The bytes
+write stays on the Kit side rather than moving into the AppKit shell (ADR §Shell). The bytes
 are the same as a fresh export would write: the Kernel writes f32 vertices into the STL
 (`crates/kernel-host/src/stl.rs:18-22`, called from `crates/kernel-host/src/main.rs:51`) and
 the Shell reads them back as f32 (`Mesh.swift:33-49`), so the round trip is exact.
@@ -152,7 +152,7 @@ and nothing else (`present(error:)`, `:580-584`).
 Mesh, and the next edit produces a normal `preview` line.
 
 **R24.** The failures that can happen are the Kernel's and the front-end's, and none of them
-are new: a `.scad` construct outside the importer's declared subset (ADR-0013), a Model
+are new: a `.scad` construct outside the importer's declared subset (ADR §OpenSCAD), a Model
 diagnostic, the Kernel exiting non-zero (`KernelError.failed`,
 `shell/Sources/OCADKit/Kernel.swift:75-77`), or an OCCT mesher failure. A finer request
 can fail where the preview succeeded, and that is exactly what this rule is for.
@@ -163,7 +163,7 @@ Shell has to handle.
 
 **R26.** The evaluation deadline is unchanged. `deadlineMS` is the Engine's Model-evaluation
 timeout, sent in the `EVAL` frame (`shell/Sources/OCADKit/Engine.swift:91-96`; default
-2000 ms at `Pipeline.swift:45`), and it exists to stop a runaway Model (ADR-0010).
+2000 ms at `Pipeline.swift:45`), and it exists to stop a runaway Model (ADR §Workers).
 Tessellation happens in the Kernel, which has no deadline (`KernelClient.run`,
 `Kernel.swift:59-83`), and the tessellation quality does not reach the Engine's timeout at
 all. Exact Render therefore does not raise the deadline.
@@ -213,7 +213,7 @@ colour (`:569`).
   screen.
 - **Not a mode, and not a correctness claim.** The command does not switch the app into a
   slower-but-correct state, and the preview is not the "fast" mode: both run the same Kernel
-  B-rep and report fidelity (`Pipeline.swift:70-75`, ADR-0005). It is not OpenSCAD's F5/F6
+  B-rep and report fidelity (`Pipeline.swift:70-75`, ADR §Tree). It is not OpenSCAD's F5/F6
   and must not be described as one.
 - **No "resume preview" command.** The ways back to the live preview are an edit (R13), a
   Kernel backend change (R15), or closing the tab (R16). The held state is a check made while

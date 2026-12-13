@@ -13,7 +13,7 @@ Geometry-tree op. Four models in the author's corpus call `text()`
 attached (`docs/research/bosl2-anchors.md:65`), and the only way to label a printed
 part was to build the letters out of `polygon` calls by hand. What was missing was a
 font bridge — `docs/openscad-corpus.md:181` recorded `text` as blocked on one, and
-ADR-0019 records the decision to build it — and both ends are built now. This spec
+ADR §Text records the decision to build it — and both ends are built now. This spec
 is the record of what they do.
 
 ## Behaviour
@@ -22,12 +22,12 @@ is the record of what they do.
 
 - **`text ~text:"hi" ~size:10. ()`** is a 2D shape in the z = 0 plane, reading
   along +X with the glyph height along +Y — the same frame as `square` and
-  `circle` (ADR-0006, ADR-0017:16-20). `~size` is the **em size** in millimetres and
+  `circle` (ADR §Placement, ADR §Models:16-20). `~size` is the **em size** in millimetres and
   becomes the tree's `Text2D.height`. A `.scad` reaches that same field through
   OpenSCAD's `size`, which is not an em size: the importer scales it by 100/72 to
   reproduce OpenSCAD bug #4304 (FreeType driven at 100 dpi where 72 was meant), so
   `size=10` arrives as an em of 13.888. An optional `~font` names a font; `~anchor`
-  and `~orient` place it exactly as they place every other primitive (ADR-0008).
+  and `~orient` place it exactly as they place every other primitive (ADR §Placement).
 - **`text3d ~text:"hi" ~size:10. ~height:3. ()`** is sugar: `text` placed by
   `~anchor`/`~orient`, extruded by `linear_extrude ~center ~height`. Its tree is
   `LinearExtrude` over the `Translate` that centres the ink over the `Text2D`,
@@ -47,7 +47,7 @@ is the record of what they do.
 
 `Op::Text2D`, mirroring `vcad_ir::CsgOp::Text2D` field for field — bar the one
 exception named below — and serialized the same way, so the tree stays a declared
-subset of that vocabulary (ADR-0005) and the drift check keeps meaning something
+subset of that vocabulary (ADR §Tree) and the drift check keeps meaning something
 (`third_party/vcad/crates/vcad-ir/src/lib.rs:1060-1089`).
 
 | field | type | what the Engine emits |
@@ -107,7 +107,7 @@ metrics table; it is the ink box's centre, negated.
   box placed at its pen position. Not the em box, and not OCCT's
   `Font_TextFormatter::BndBox`, which is built from advances and font metrics. A
   user who writes `~anchor:center` means the letters' centre.
-- **Placement is the Engine's**, per ADR-0006/0008: the Kernel draws the string at
+- **Placement is the Engine's**, per ADR §Placement: the Kernel draws the string at
   a deterministic pen origin — `HTA_LEFT` with `VTA_BOTTOM`, which OCCT defines as
   the left end of the last line's baseline — and the Engine translates the whole
   node. So the Kernel is never asked where anything is, and the Engine always
@@ -181,7 +181,7 @@ metrics table; it is the ink box's centre, negated.
   database: `FindAndInit` is never called, and the fork switches off the
   Unicode-subset fallback that would otherwise look the missing glyph up through
   `Font_FontMgr` on the host — so a Model cannot render differently on a machine
-  with different fonts installed (ADR-0005).
+  with different fonts installed (ADR §Tree).
 - **`font` is the font's real name, and there is exactly one**: `Noto Sans`, the
   bundled font, named by the constant in `crates/kernel-host/src/fonts.rs`.
   Omitting `~font` selects it. Any other name is **refused by name**, wherever the
@@ -194,11 +194,11 @@ metrics table; it is the ink box's centre, negated.
 - The name lives in two places — the Kernel's constant and the Engine's generated
   table — and they cannot drift: `gen-text-metrics` prints the name it reads from
   that constant, and a Rust test fails unless the checked-in table matches the
-  generator's output byte for byte (ADR-0020).
+  generator's output byte for byte (ADR §Text).
 - The bundled font is delivered to OCCT **in memory**. Every `StdPrs_BRepFont`
   constructor and `Init` overload takes a path, so the fork carries a small
   subclass in our own bridge header that installs a memory-backed `Font_FTFont`
-  and sets the scale (ADR-0019). No temp file, no filesystem read, no font
+  and sets the scale (ADR §Text). No temp file, no filesystem read, no font
   database, no glyph cache shared between processes.
 - **A codepoint the font lacks** is not a font switch and not a silent drop, and
   no system font is consulted for it. That took a change, not just an intention:
@@ -400,7 +400,7 @@ which, and the message is the part that has to be right.
   not `bottom`, cannot be printed as a Model**, and the conversion says so: the
   DSL lays text out one way and exposes neither alignment, so `--to ml` emits
   `(failwith "…")` naming the `halign` or the `valign` instead of dropping it
-  (the same mechanism `--to ml` used before ADR-0017 for ops the DSL lacked). Those
+  (the same mechanism `--to ml` used before ADR §Models for ops the DSL lacked). Those
   are the two Geometry-tree fields the DSL does not reach, and they are recorded
   here rather than hidden behind a Model that would render somewhere else. A
   `valign` of `"bottom"` is the tree's default and prints, which is why the one
@@ -410,7 +410,7 @@ which, and the message is the part that has to be right.
 
 ## Where it lives
 
-- **The fork** (`third_party/opencascade-rs`, ADR-0016). `include/text.hxx` plus
+- **The fork** (`third_party/opencascade-rs`, ADR §Kernel). `include/text.hxx` plus
   `src/text.rs` — the bridge to `StdPrs_BRepFont`, `StdPrs_BRepTextBuilder` and
   the memory-font subclass, registered in `build.rs` and `src/lib.rs`, following
   the crate's existing `construct_unique`/`rust_name` idioms. `PerformAligned`
@@ -443,10 +443,10 @@ which, and the message is the part that has to be right.
   the bridge itself covered by
   `src/backends/occt/text_bridge_tests.rs`; the new op in the OCCT `eval`
   dispatch; `src/bin/gen_text_metrics.rs`, the generator that walks the bundled
-  font through the same bridge and prints the OCaml table (ADR-0020); and
+  font through the same bridge and prints the OCaml table (ADR §Text); and
   `tests/occt_text.rs`.
 - **`engine/`**. `text` and `text3d` in `lib/ocad.ml` and `lib/ocad.mli`
-  (ADR-0017 requires a constructor per op); the `Text2D` arms in `to_request`'s
+  (ADR §Models requires a constructor per op); the `Text2D` arms in `to_request`'s
   hand-rolled JSON writer; a generated `lib/text_metrics.ml` holding the font's
   name, the quantisation and resolution its numbers are in, its metrics and every
   glyph's advance and ink box; and the bounds and placement arithmetic that uses
@@ -454,14 +454,14 @@ which, and the message is the part that has to be right.
 - **`engine/lib/text_metrics.ml`** is generated, never edited by hand:
   `cargo run -p kernel-host --features occt-builtin --bin gen-text-metrics >
   engine/lib/text_metrics.ml`, with the Kernel's drift test failing until the file
-  matches the font again (ADR-0020).
+  matches the font again (ADR §Text).
 - **`crates/scad-import`**. The `text` dispatch arm; the lowered `Text2D` as a
   `Shape` variant with its `tree.rs` and `dsl.rs` mappings, so `--to ml` can print
   it; the `valign` mapping onto OCCT's four frames and the parameter refusals with
   their reasons beside the existing ones in `builtins.rs`; and, beside them, BOSL2's
   `text3d` in `bosl2/shapes3d.rs`, which routes the text arguments back through
   `prim_text` and lowers to a `LinearExtrude` over the `Text2D`.
-- **Docs**. This spec, ADR-0019 and ADR-0020, the `text` rows in
+- **Docs**. This spec, ADR §Text and ADR §Text, the `text` rows in
   `docs/openscad-corpus.md`'s done tables and its "out of reach" paragraph, and the
   `text3d` paragraph in `docs/bosl2-equivalents.md`.
 - **The Shell: no UI, one test.** There is no parameter UI to add text fields to,
@@ -635,7 +635,7 @@ Headless, against the real binaries, using the commands in `AGENTS.md`.
    been refused until now.
 3. The Kernel's reported default backend is OpenCascade in a build that has it,
    and the Shell follows that default when nothing is persisted — the guard
-   ADR-0018 requires against a stale non-OCCT binary.
+   ADR §Kernel requires against a stale non-OCCT binary.
 4. **The agreement test**, in `shell/Tests/OCADKitTests/TextTests.swift`: the
    Engine's table against the Kernel's real geometry, through a real Model. The
    centred ink's box sits on the origin within 0.02 mm; anchored text puts the
@@ -654,7 +654,7 @@ do not have says so instead of drawing something else.
 
 ### M0 — OCCT is the default backend
 
-Its own change, landed before any text work, per ADR-0018.
+Its own change, landed before any text work, per ADR §Kernel.
 
 - Invert the `#[cfg]` selection in `crates/kernel-host/src/backends/mod.rs:47-53` so OCCT wins
   when it is compiled and vcad still wins when it is not; leave `available()`
@@ -663,8 +663,7 @@ Its own change, landed before any text work, per ADR-0018.
   the running Kernel has no OCCT, so a binary built without the feature cannot
   silently revert the default rendering, and rewrite `AGENTS.md:46-49`'s warning
   to say what a stale binary now costs.
-- New `docs/adr/0018-occt-is-the-default-kernel-backend.md` (written) and the
-  appended amendment on `docs/adr/0015-kernel-backend-seam.md` (written).
+- ADR §Kernel and ADR §Text record this (written).
 - Correct the record: `CONTEXT.md:19-21`, `AGENTS.md:3-5,53`,
   `shell/README.md:33-41`, `docs/occt-backend-plan.md:5,14,17-20,278-279`,
   `docs/openscad-corpus.md:8-9`, `docs/specs/exact-render.md:60-61,76-80`,
@@ -805,7 +804,7 @@ or union is still an error. The vertical frame was never what was missing here.
 
 ### M5 — The record
 
-- ADR-0019, ADR-0020 and this spec (written), plus the BOSL2 `text3d` refusal
+- ADR §Text, ADR §Text and this spec (written), plus the BOSL2 `text3d` refusal
   reworded in
   `docs/bosl2-equivalents.md:86-90` to say stroke lettering is a different, unbuilt
   op rather than "no font bridge".

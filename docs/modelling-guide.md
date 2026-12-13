@@ -85,6 +85,6 @@ Check `engine/lib/ocad.mli` first, so you do not ask for something that exists.
 
 ## OpenSCAD
 
-A `.scad` file is imported through `scad-import`. The vcad backend cannot realise
-`hull`, `offset`, extrusions, text or `polyhedron`, so use the OpenCascade
-backend for those.
+A `.scad` file is imported through `scad-import` and rendered by the same Kernel.
+A construct the importer does not support is refused by name with a source
+position.

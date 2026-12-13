@@ -168,7 +168,7 @@ Replace is **undoable**, and per document.
 - A replace with an empty replacement deletes the matches; that is a normal,
   undoable edit.
 - A buffer that does not render — a Model that will not parse, a `.scad`
-  construct the importer refuses (ADR-0014:26-29) — is irrelevant to find.
+  construct the importer refuses (ADR §Documents:26-29) — is irrelevant to find.
   Searching and replacing are textual and work on it; the render that follows
   reports the diagnostic as it does today (`AppDelegate.swift:580-584`).
 
@@ -178,7 +178,7 @@ Entirely in `OCADShell`: `Documents.swift` sets `usesFindBar` and
 `incrementalSearchingEnabled` where the text view is built, and `AppDelegate`
 adds the Find submenu.
 
-**There is no `OCADKit` logic, and that is deliberate.** ADR-0011's default is
+**There is no `OCADKit` logic, and that is deliberate.** ADR §Shell's default is
 Kit logic with thin AppKit wiring, but here the behaviour *is* AppKit's text
 system operating on the live `NSTextView`. Re-implementing search over a
 Foundation copy of the string in the Kit would be a second, divergent search over
@@ -203,13 +203,13 @@ feature.
 - **Highlighting all matches while the bar is closed.** Match feedback exists only
   while the bar is open.
 - **Replacing inside a `.scad` `include`/`use` target.** Find only ever sees the
-  open document's own text; included files are not documents (ADR-0014:26-28).
+  open document's own text; included files are not documents (ADR §Documents:26-28).
 
 ## Validation
 
 There is no headless test, and this spec says so rather than inventing one. The
 behaviour is `NSTextView` + `NSTextFinder` inside AppKit, and `OCADKit` — the
-half `swift test` can run — has no part in it (ADR-0011;
+half `swift test` can run — has no part in it (ADR §Shell;
 `shell/README.md:81-83`). No Kit file should change for this feature; a diff
 appearing under `OCADKit` is the signal that it was built in the wrong place.
 

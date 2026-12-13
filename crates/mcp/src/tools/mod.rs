@@ -647,7 +647,7 @@ fn base_properties(deg: f64) -> Map<String, Value> {
     );
     properties.insert(
         "backend".into(),
-        json!({ "type": "string", "enum": ["vcad", "occt"], "description": "Kernel backend; defaults to the build's preference." }),
+        json!({ "type": "string", "enum": ["occt"], "description": "Kernel backend; defaults to the build's preference." }),
     );
     properties
 }

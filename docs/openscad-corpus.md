@@ -129,13 +129,13 @@ The pass before this one gained three Models and changed one Model's geometry:
   fuse merges the tube's outer cylinder with the ring's outer surface, and OCCT
   bridges a face whose two rims are sampled at 29 and 67 vertices, bulging outside
   the true cylinder. The decomposition is **+0.63152%** from the `$fn`/`segments`
-  deferral (ADR-0009) times **+0.78211%** from that seam;
+  deferral (ADR §Facets) times **+0.78211%** from that seam;
 - `shower-door-limiter/cat_shower_door_limiter.scad` is the one Model whose
   geometry changed: the shared-anchor fix moves its two `align(RIGHT+TOP) peg()`
   cylinders by exactly +2.5 in x (the peg's LEFT face, not its axis, now sits on
   the parent's corner), improving its volume error from +0.5748% to **+0.5526%**.
 
-Nothing else moved. The `$fn` deferral is **loud** (ADR-0009): the importer warns
+Nothing else moved. The `$fn` deferral is **loud** (ADR §Facets): the importer warns
 when a Model's requested facet count would move a curved surface by more than ~1%
 of its radius, so **57 of the 63 Models are warning-free**, with
 `bulkhead-connector`, `bulkhead-connector-v2`, `iphone_wall_cradle`,
@@ -188,7 +188,7 @@ becomes a sphere and an intersection rather than a `Polyhedron` of BOSL2's facet
 `scaled-dome` converts to 17.7 KB where it was 28.7 KB and carries one mesh where it
 carried two, and `tap-button` to 288 KB and eight meshes where it was 458 KB and
 seventeen. The cost is that `$fn` stops mattering for the lowered geometry — which
-is ADR-0013's rule for primitives already, since ADR-0009 defers faceting — so
+is ADR §OpenSCAD's rule for primitives already, since ADR §Facets defers faceting — so
 `scaled-dome` reads **5936.92 mm³ against OpenSCAD's 5863.11 (+1.26%)** where it read
 0.000%, and `tap-button` **1278.46 against 1272.86 (+0.44%)** where it read +0.07%.
 Neither is less accurate: `scaled-dome`'s `sphere()` takes the default `$fa`/`$fs`,
@@ -201,7 +201,7 @@ shape rather than to BOSL2's facets).
 
 What these Models use that the importer does not cover, and what is worth
 implementing in the Kernel. `crates/scad-import` refuses every construct below by
-name (ADR-0013); the question is which refusals to turn into features. The `missing`
+name (ADR §OpenSCAD); the question is which refusals to turn into features. The `missing`
 column is the analysis as it was written, before several of these landed — `text`
 above all, which every Model that calls it still lists here — so the prose above is
 the current state and this table is the record of the gap as it was found.
@@ -291,7 +291,7 @@ are `use`/`include` targets, which block a Model regardless of its own construct
 | `polygon` | 17 | planar face from points/arcs | feasible |
 | `offset` | 12 | `BRepOffsetAPI_MakeOffset` on a planar wire | feasible |
 | `hull` | 8 | 2D convex hull is easy; 3D hull is a real algorithm | 2D feasible, 3D harder |
-| `import` | 7 | STL/STEP readers exist in OCCT, but ADR-0005 excludes them | feasible, needs an ADR decision |
+| `import` | 7 | STL/STEP readers exist in OCCT, but ADR §Tree excludes them | feasible, needs an ADR decision |
 | `rotate_extrude` | 4 | `BRepPrimAPI_MakeRevol` on a planar face | feasible |
 | `text` | 4 | `StdPrs_BRepFont`/`StdPrs_BRepTextBuilder` over one bundled font; `halign` and all four `valign` frames honoured, spacing and shaping refused | done, one font |
 | `projection` | 3 | `cut=true` is `BRepAlgoAPI_Section`; `cut=false` needs HLR | cut=true feasible |
@@ -457,7 +457,7 @@ of a round join: measured areas run from 188.0 at `$fn=4` to 192.561325 at
 - **`revolve.rs` accepts `segments` and ignores it.** `bulkhead-connector.scad`
   renders at **+25.7%** against OpenSCAD (`-v2` at **+3.8%**): the collar's hex
   body is `cyl($fn=6)` lowered to `RotateExtrude`, and the backend builds a smooth
-  analytic revolution. This is ADR-0009's deferral, and it is now *warned by name*
+  analytic revolution. This is ADR §Facets's deferral, and it is now *warned by name*
   rather than silent. Isolated: `rotate_extrude($fn=6)` and `($fn=64)` both give
   118451.154 from our kernel, where OpenSCAD gives 98719.808 and 119180.283.
 - **`offset_stroke`/`offset_sweep` is a remaining silent sibling of that

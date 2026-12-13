@@ -60,7 +60,7 @@ same file frames fresh (R2). Opening a file that is already open selects its exi
 (`:703-709`) and that tab's view is untouched, because the document was never closed.
 
 **R8.** Nothing about the view is persisted. Not in `UserDefaults`, not in the `.ocad` or
-`.scad` file. ADR-0012 keeps the Shell out of `NSDocument`, so there is no per-document
+`.scad` file. ADR §Documents keeps the Shell out of `NSDocument`, so there is no per-document
 store; the file is the source and holds no view state; and the only settings persisted
 today are app-wide (the Kernel backend key, `:97` and `:142-151`, and `RecentFiles`, `:92`).
 A view that survived a quit but not a tab close would be inconsistent, so it does neither.
@@ -206,7 +206,7 @@ a `ViewState` into the SceneKit camera node and reading it back when leaving a t
 `usesOrthographicProjection`, `orthographicScale` — `:496-501`, `:976-977`); holding a
 `ViewState` on `Document` (`Documents.swift:4`).
 
-Everything here is arithmetic on numbers a headless test can check, so ADR-0011 puts it in
+Everything here is arithmetic on numbers a headless test can check, so ADR §Shell puts it in
 the Kit and leaves AppKit the thin wiring that cannot be tested at all
 (`shell/README.md:122-123`).
 

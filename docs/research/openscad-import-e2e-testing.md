@@ -38,7 +38,7 @@ and writes to `out/`; it hard-codes this machine's OpenSCAD path.)
 - The **DSL printer is faithful**: in every case where both paths ran (7 official
   files + 10 edge cases) the tree render and the DSL render are *identical* —
   same volume, same bounding box, `Δ = 0.000000`. The `~anchor` restorations that
-  pay back the DSL's centring (ADR-0006) round-trip exactly.
+  pay back the DSL's centring (ADR §Placement) round-trip exactly.
 - The translator had **two correctness bugs** (`cube` positional `center`, and the
   multi-axis Euler order) — both are now **fixed and regression-tested** (see
   *Fixes applied*). Several language-coverage gaps remain.
@@ -47,7 +47,7 @@ and writes to `out/`; it hard-codes this machine's OpenSCAD path.)
 
 ## Results — the supported subset
 
-`vol%` is tree vs reference. `fidelity` is the Kernel's own report (ADR-0005).
+`vol%` is tree vs reference. `fidelity` is the Kernel's own report (ADR §Tree).
 
 | file | ref vol (mm³) | tree vol | vol% | bbox Δ | kernel fidelity | verdict |
 |---|---:|---:|---:|---:|---|---|
@@ -185,7 +185,7 @@ cones, and both the tree and DSL paths yield the correct 258.8 mm³.
 | sphere ∩ cube | 24614.49 | 24787.15 | 0.70% | triangle-soup |
 
 The `difference` and the cone alone both match exactly; only their
-`intersection` fails. This is the failure mode ADR-0005's fidelity reporting
+`intersection` fails. This is the failure mode ADR §Tree's fidelity reporting
 exists to catch, and here it does not — a silently wrong solid.
 
 ### 7. Boolean outputs are not watertight  *(Kernel)*
@@ -231,7 +231,7 @@ Cases that are valid OpenSCAD and refused or mis-parsed:
 
 2D geometry, extrusion, `hull`/`minkowski`, `projection`, `polyhedron`,
 `surface`, and `import*` are refused by name with a position — as designed
-(ADR-0005/0013). This accounts for `Basics/{hull,linear_extrude,projection,
+(ADR §Tree/§OpenSCAD). This accounts for `Basics/{hull,linear_extrude,projection,
 rotate_extrude,text_on_cube,logo_and_text,roof}`, `Advanced/{GEB,offset,
 surface_image}`, `Old/{example011,example016,example017,example020}`, and the
 2D-only `Functions/*` files. `Old/example023` and `Parametric/candleStand.scad`

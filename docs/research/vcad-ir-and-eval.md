@@ -10,7 +10,7 @@ such a type we should adopt instead?
 `crates/vcad-ir` — a serializable, declarative, DAG-shaped feature/CSG IR that
 is exactly the value vcad's own evaluator consumes. vcad also already does
 per-subtree content-addressing (`vcad-eval`'s root fingerprint cache), so
-ADR-0002's big assumption is not novel. The main structural difference from our
+ADR §Boundary's big assumption is not novel. The main structural difference from our
 spike is that vcad's IR is a **DAG keyed by `NodeId`**, not a nested tree. The
 recommendation at the end is **wrap/compile to it rather than invent a parallel
 type**, with the wire format being a declared subset of vcad-ir.
@@ -216,7 +216,7 @@ canonicalization on top (see (d)).
 ## (d) Does vcad content-address subtrees?
 
 Yes — **in `vcad-eval`'s cache, per scene root**, which is exactly the
-subtree-addressing ADR-0002 wants. It is *not* in `vcad-ir` itself.
+subtree-addressing ADR §Boundary wants. It is *not* in `vcad-ir` itself.
 
 **Per-root fingerprint.** `crates/vcad-eval/src/cache.rs:1-34` is explicit:
 
@@ -247,7 +247,7 @@ subtree-addressing ADR-0002 wants. It is *not* in `vcad-ir` itself.
   bundle + import path (`cache.rs:790-856`).
 
 This is precisely "the Kernel caches subtrees by content hash, cache
-disposable" from ADR-0002. Note the documented limit (`cache.rs:31-34`): only
+disposable" from ADR §Boundary. Note the documented limit (`cache.rs:31-34`): only
 the **mesh** is cached, never the B-rep (`Solid` has no serialized form).
 
 **Document-level hash.** Separately, `crates/vcad-ffi/src/train.rs:237-293`
@@ -350,7 +350,7 @@ as a serialization detail of a mapping layer in the helper crate.
   (`lib.rs:1-7`, `2094-2221`, `cache.rs:1-34`). Maintaining a parallel type
   means maintaining a parallel mapping anyway, plus every future op we add
   twice.
-- **vcad already does subtree content-addressing** the way ADR-0002 wants
+- **vcad already does subtree content-addressing** the way ADR §Boundary wants
   (`cache.rs:97-168`), including the canonical post-order that makes it
   order- and id-independent. We would be reimplementing a solved problem.
 - **The op coverage is far richer than our spike** (sketches/extrude/revolve/
@@ -363,7 +363,7 @@ as a serialization detail of a mapping layer in the helper crate.
   assemblies, joints, ECAD, molecules, constraints, drawings, timelines,
   hardware, provenance. A Geometry tree is "the single description of a shape";
   a `Document` is a whole project. Shipping the whole `Document` across the
-  boundary re-introduces exactly the coupling ADR-0002's "nothing but data"
+  boundary re-introduces exactly the coupling ADR §Boundary's "nothing but data"
   boundary is meant to keep clean.
 - **It is variant-heavy and unstable.** `CsgOp` includes `PcbBoard`,
   `EmbroideryPattern`, `ImportedMesh`/`StepImport`/`MeshImport` (which
@@ -372,7 +372,7 @@ as a serialization detail of a mapping layer in the helper crate.
   must exclude the external-data ops by construction; `Document` includes them.
 - **Boundary stability.** `Document`/`CsgOp` is a large evolving surface. If we
   adopt it wholesale, every upstream variant addition is our protocol change.
-  A declared subset we control is safer, and ADR-0004 already frames vcad as a
+  A declared subset we control is safer, and ADR §Kernel already frames vcad as a
   pinned third-party behind *our* helper crate.
 - **Our spike's nested-tree shape is the wrong data model to push.** vcad-ir is
   a flat `NodeId`-keyed DAG with sharing and one authoritative operand list
@@ -400,7 +400,7 @@ as a serialization detail of a mapping layer in the helper crate.
    `EvalOptions.mesh_segments`, `lib.rs:101-105`).
 5. **Add fidelity to the response.** Have the Kernel evaluate booleans via
    `try_boolean_reported` and return each part's `fidelity` + `why_not_brep`
-   (or the `DegradeEvent` list), so ADR-0002's "Mesh back" does not silently
+   (or the `DegradeEvent` list), so ADR §Boundary's "Mesh back" does not silently
    hide a degraded B-rep (`lib.rs:557-577`, `provenance.rs:14-34`). This is the
    one place vcad gives us useful machinery we should absolutely reuse.
 

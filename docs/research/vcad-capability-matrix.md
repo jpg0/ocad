@@ -7,7 +7,7 @@ fork for BOSL2-style modeling.
 **This audits one backend, not the Kernel.** The marks below answer "can vcad
 express this?", so an op marked ❌ or 🔶 is absent from vcad, not from the app:
 many of them are implemented by the OCCT backend, which is the default when it is
-compiled in (ADR-0018).
+compiled in (ADR §Kernel).
 
 Provenance: audited against `third_party/vcad` at `eba7a2e` (2026-09-17),
 `vcad_ir::CsgOp`, the `vcad-kernel` `Solid` constructors, and
@@ -44,7 +44,7 @@ each pin bump.
 Our `crates/kernel-host/src/geometry.rs` `Op` exposes only: `Cube`, `Cylinder`,
 `Sphere`, `Cone`, `Torus`, `Union`, `Difference`, `Intersection`, `Translate`,
 `Rotate`, `Scale`, `Mirror` — the five primitives, three booleans, four
-transforms (ADR-0005).
+transforms (ADR §Tree).
 
 ## OpenSCAD → vcad
 
@@ -58,9 +58,9 @@ transforms (ADR-0005).
 | `linear_extrude` (height, center, twist, scale, slices) | 🔶 tree-no | `Extrude` (`twist_angle`, `scale_end`) |
 | `rotate_extrude` (angle) | 🔶 tree-no | `Revolve` (`angle_deg`) |
 | `text` | 🔶 tree-no | `Text2D` |
-| `import("x.stl"/"x.step")` | 🔶 tree-no | `MeshImport` / `ImportedMesh` / `StepImport`; excluded from the content-addressed tree (ADR-0005) |
+| `import("x.stl"/"x.step")` | 🔶 tree-no | `MeshImport` / `ImportedMesh` / `StepImport`; excluded from the content-addressed tree (ADR §Tree) |
 | `color` | 🔶 tree-no | vcad materials, document-level (outside geometry) |
-| `$fn` / `$fa` / `$fs` | 🔶 tree-no | vcad `segments` per primitive; ADR-0009 defers exposing it |
+| `$fn` / `$fa` / `$fs` | 🔶 tree-no | vcad `segments` per primitive; ADR §Facets defers exposing it |
 | `hull` (2D and 3D) | ❌ | no hull op (only a 2D PCB `convex_hull` helper) |
 | `minkowski` (2D and 3D) | ❌ | only test closed-forms and 2D PCB dilation |
 | `offset` (2D `r`/`delta`/`chamfer`; 3D) | ❌ | CAM toolpath offsets and sheet `poly2d` only; no modeling op |
@@ -93,7 +93,7 @@ operations it leans on.
 | `shapes3d.scad` (`cuboid`, `cyl`, `prismoid`, `rounded_prism`, `spheroid`, `teardrop`, `tube`, …) | 🟡 / 🔶 | many from primitives + `Fillet`/`Chamfer`; rounding/offset and VNF variants ❌ |
 | `polyhedra.scad` (regular solids, `spheroid`, `ellipsoid`, `octahedron`, `prismoid`) | ❌ / 🟡 | VNF-based ❌; simple ones lowerable |
 | `transforms.scad`, `affine.scad` (`rot`, `move`, `xrot/yrot/zrot`, `rot(from,to)`, `frame_map`, `skew`, shear) | 🔶 / ❌ | T/R/Scale/Mirror ✅; **shear/skew ❌** |
-| `attachments.scad` (`attach`, `position`, `orient`, `align`, `anchor`/`spin`/`orient`, `TOP/BOTTOM/LEFT/CENTER`) | 🔶 / ➖ | pure transforms; already modeled by our DSL (*Anchor*/*Attach*, ADR-0006/0008) |
+| `attachments.scad` (`attach`, `position`, `orient`, `align`, `anchor`/`spin`/`orient`, `TOP/BOTTOM/LEFT/CENTER`) | 🔶 / ➖ | pure transforms; already modeled by our DSL (*Anchor*/*Attach*, ADR §Placement) |
 | `gears.scad` (spur, bevel, worm, herringbone, racks) | ❌ | built on VNF + sweeps + offset + skew |
 | `threading.scad` (threaded_rod, threaded_nut, thread_helix) | ❌ / 🟡 | `Helix` sweep exists, but thread profiles and rounding need offset/VNF |
 | `screws.scad`, `metric_screws.scad`, `screw_drive.scad` | ❌ / 🟡 | built on threading |

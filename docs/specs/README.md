@@ -6,7 +6,7 @@ kept true afterwards. Decisions of record live in `docs/adr/`; this directory
 holds what the app should *do*.
 
 **Status (2026-12-13).** These specs were written against the Swift Shell, which
-ADR-0022 removed. Their behaviour rules still describe what we want, but their
+ADR §Shell removed. Their behaviour rules still describe what we want, but their
 "Where it lives" and "Validation" sections name `OCADKit`, AppKit and
 `swift test`, and nobody has checked every feature against the Tauri app. Check
 the desktop app before treating a spec as shipped.
@@ -37,19 +37,19 @@ which produces the same Geometry tree, skipping the Engine.
 
 - `desktop/` is the Shell: a Tauri app with a Rust backend in `desktop/src-tauri`
   and a TypeScript frontend in `desktop/src`.
-- **ADR-0014** puts documents in tabs, each with a language decided by extension.
+- **ADR §Documents** puts documents in tabs, each with a language decided by extension.
   A `.scad` document renders by running `scad-import --to json` and handing the
   tree to the Kernel. The buffer is the source of truth for *editing*; since the
   2026-10-15 amendment the file is also re-read when its identity changes and the
   document is unedited.
-- **ADR-0012**: a Model is an `.ocad` file, edited one at a time.
-- **ADR-0015**: the Kernel backend is a seam. The Swift Shell had View ▸ Kernel to
+- **ADR §Documents**: a Model is an `.ocad` file, edited one at a time.
+- **ADR §Kernel**: the Kernel backend is a seam. The Swift Shell had View ▸ Kernel to
   pick it; the desktop app shows the backend in use but has no selector yet.
-- **ADR-0018**: OCCT is the default Kernel backend when it is compiled in; vcad
+- **ADR §Kernel**: OCCT is the default Kernel backend when it is compiled in; vcad
   stays compiled and selectable, and a vcad-only build still defaults to vcad.
-- **ADR-0005**: fidelity is explicit. A Model that renders degraded says so;
+- **ADR §Tree**: fidelity is explicit. A Model that renders degraded says so;
   nothing is silently wrong.
-- **ADR-0009** (amended): `$fn`/`$fa`/`$fs` are read for curved primitives and the
+- **ADR §Facets** (amended): `$fn`/`$fa`/`$fs` are read for curved primitives and the
   importer warns when the deferral would change the shape. Those warnings are
   plain strings on `Imported::warnings`.
 

@@ -12,7 +12,7 @@ The OpenSCAD front-end knows exactly where a problem is. `ast::Pos { line, col }
 expression, and `diag::Diag { phase, pos, message }`
 (`crates/scad-import/src/diag.rs:24-29`) carries it out of parse and evaluation,
 with `Display` rendering `"{phase} error at line {line}, column {col}: {message}"`
-(`:49-53`). ADR-0013 makes positions part of the contract: everything outside the
+(`:49-53`). ADR §OpenSCAD makes positions part of the contract: everything outside the
 declared subset is refused *by name with a source position*.
 
 None of that reaches the Shell as data. The CLI flattens the `Diag` to a string
@@ -251,7 +251,7 @@ implementation.
 
 ## Where it lives
 
-Per ADR-0011, the logic is in `OCADKit` and the drawing is AppKit.
+Per ADR §Shell, the logic is in `OCADKit` and the drawing is AppKit.
 
 `OCADKit`:
 

@@ -18,13 +18,13 @@ The checks are the `ocad` MCP tools, not scripts: `render`, `meshcheck`,
 in-process against the Kernel's realised mesh, so there is no `uv run`, no STL
 round trip, and no OpenSCAD. Build the server with
 `cargo build -p ocad-mcp`; it includes `occt-builtin` by default, as in the
-Shell (ADR-0018). The repo's `.mcp.json` registers it.
+Shell (ADR §Kernel). The repo's `.mcp.json` registers it.
 
 Every tool that takes a model accepts the same three forms:
 
 - `model`: a path to a `.ml`, `.ocad` or `.scad` file
 - `source` plus `language: "ocad" | "openscad"`: inline source
-- plus optional `defines`, `deg` (default 15) and `backend` (`vcad` | `occt`)
+- plus optional `defines`, `deg` (default 15) and `backend` (`occt`)
 
 `defines` are JSON values injected as OCaml `let` bindings for OCAD, or as
 OpenSCAD variables for `.scad`. OCaml names must start lowercase; `$PART` is

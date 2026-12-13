@@ -1,5 +1,5 @@
 ; compiler-libs.toplevel is bytecode-only, so the Engine must be bytecode
-; (the ADR-0003 constraint, made concrete).
+; (the ADR §Models constraint, made concrete).
 ;
 ; engine  - one-shot: flatten one Model
 ; worker  - a warm, isolated evaluator (one per pool slot)

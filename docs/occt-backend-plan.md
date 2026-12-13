@@ -2,8 +2,8 @@
 
 Status: **seam landed; the OCCT backend builds and passes the spike suite; the
 Shell can switch engines at runtime.** Per
-[ADR-0015](adr/0015-kernel-backend-seam.md), amended by
-[ADR-0018](adr/0018-occt-is-the-default-kernel-backend.md). A vcad-only build
+[ADR §Kernel](adr/0001-architecture.md), amended by
+[ADR §Kernel](adr/0001-architecture.md). A vcad-only build
 (`default = ["vcad"]`) still defaults to vcad and is green
 (`cargo test --workspace`, `cargo clippy --workspace -- -D warnings`). A
 two-backend build adds OCCT, passes the same spike tests plus clippy, defaults to
@@ -50,7 +50,7 @@ pub trait Kernel {
 ```
 
 `Evaluation` owns the mesh (the old lazy `solid → to_mesh` split is gone, which
-is fine because ADR-0002 sends a whole tree per request and nothing reused the
+is fine because ADR §Boundary sends a whole tree per request and nothing reused the
 intermediate `Solid`). Tessellation stays a per-request `deg`; each backend maps
 it to its own knob. `backends::available()` reports the compiled-in set and
 `backends::default_backend()` the one used when nothing is chosen; a missing
@@ -139,7 +139,7 @@ asserts the successful cut — the node that was refused now renders at 19712.71
 
 The FFI layer is no longer the wall either. The robustness knobs the earlier
 analysis reached for — `SetFuzzyValue`, `SetRunParallel`, `SetNonDestructive`,
-`SetGlue` — are now bridged by our fork of `opencascade-sys` (ADR-0016), which
+`SetGlue` — are now bridged by our fork of `opencascade-sys` (ADR §Kernel), which
 also carries the `BRepBuilderAPI_MakeEdge`-from-two-vertices binding the
 shared-vertex fix needs. They were never the cure: a fuzzy value addresses
 sub-micron coincidence, not a genuine 2 mm wall.
@@ -189,7 +189,7 @@ themselves do not, because `clone_shape` is a shallow
 - **`revolve.rs` accepts `segments` and ignores it.** `bulkhead-connector.scad`
   renders at **+25.7%** against OpenSCAD (`-v2` at **+3.8%**): the collar's hex
   body is `cyl($fn=6)` lowered to `RotateExtrude`, and the backend builds a smooth
-  analytic revolution. This is ADR-0009's deferral, now warned by name.
+  analytic revolution. This is ADR §Facets's deferral, now warned by name.
 - **A `hull()` of a sampled sphere is inscribed.** `roof-wall-clamshell` renders
   at **−0.46%**: `hull()` samples its child at a hard-coded `deg 5`, and refining
   the request's `deg` does not move it (deg 15, 5 and 2 all give 435042.292 against
@@ -274,7 +274,7 @@ so an OCCT refusal is an error rather than a hard abort.
    `Message_Report` / `BOPAlgo_Alert` detail is dropped.
 3. **The weld tolerance is a fixed 1e-6 mm.** Fine for mm-scale parts; a
    scale-relative tolerance would be more principled.
-4. **`segments` ignored.** ADR-0009 defers true faceting; OCCT stays analytic,
+4. **`segments` ignored.** ADR §Facets defers true faceting; OCCT stays analytic,
    matching vcad's behavior for the same field. `revolve.rs` takes the field as
    `_segments` and drops it; BOSL2 `offset_stroke`/`offset_sweep` is a silent
    sibling, because it lowers to `Shape::Offset` and no corpus Model sets `$fn` on
@@ -287,8 +287,8 @@ so an OCCT refusal is an error rather than a hard abort.
    a boolean can still mutate a cached operand. A deep copy on the memo's read path
    is the principled fix.
 7. **No structured diagnostic channel.** `Imported` carries `Vec<String>`, so a
-   *fidelity loss* (ADR-0009's warnings) cannot be told from a *problem* in
-   machine-readable form. ADR-0009 records the same follow-up from the importer's
+   *fidelity loss* (ADR §Facets's warnings) cannot be told from a *problem* in
+   machine-readable form. ADR §Facets records the same follow-up from the importer's
    side.
 
 ## Provisioning
@@ -307,7 +307,7 @@ Our fork of `opencascade-sys` 0.3 targets **OCCT 8.0** (`build.rs` pins
   FreeType 2.14.3 from `third_party/freetype`, which `.cargo/config.toml` names
   to the fork as `OCCT_FREETYPE_DIR`; OCCT's text is compiled out without it and
   the build refuses to configure rather than shipping glyph stubs that return
-  null shapes (ADR-0019).
+  null shapes (ADR §Text).
 
 Two traps found while standing this up, both environmental rather than ours:
 
@@ -338,7 +338,7 @@ modules, so `occt-sys` now switches modules off with
 - [x] Resolve the thin-wall boolean (`roof-wall-clamshell`): the failure was a
       face-soup B-rep of ours, not an OCCT version limitation, and both Models
       render.
-- [ ] Honour `segments` in `revolve.rs` (ADR-0009), and warn on the
+- [ ] Honour `segments` in `revolve.rs` (ADR §Facets), and warn on the
       `offset_stroke`/`offset_sweep` path that is still silent.
 - [ ] Deep-copy on `eval`'s memo read path so a boolean cannot mutate a cached
       operand (`clone_shape` is shallow).
@@ -349,7 +349,7 @@ modules, so `occt-sys` now switches modules off with
       binary path).
 - [ ] Record the backend choice in `AGENTS.md` / `CONTEXT.md`.
 - [x] Decide whether OCCT replaces vcad or ships beside it long-term: OCCT leads
-      when it is compiled in and vcad stays compiled and selectable (ADR-0018).
+      when it is compiled in and vcad stays compiled and selectable (ADR §Kernel).
 - [ ] Add the OCCT build to CI (vendored 8.0.1 with the CMake policy floor), or
       accept it stays a local-only build.
 

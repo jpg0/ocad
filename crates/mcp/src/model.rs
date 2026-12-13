@@ -304,7 +304,7 @@ impl Renderer {
             return Ok(self.backend);
         };
         let backend = Backend::parse(name)
-            .ok_or_else(|| anyhow!("unknown backend {name:?}; try vcad or occt"))?;
+            .ok_or_else(|| anyhow!("unknown backend {name:?}; try occt"))?;
         let available = kernel_host::available_backends();
         if !available.contains(&backend) {
             let names: Vec<&str> = available.iter().map(|b| b.name()).collect();

@@ -12,7 +12,7 @@ The pipeline talks and the Shell does not listen. The OpenSCAD front-end writes
 warnings to stderr (`crates/scad-import/src/main.rs:99-100`). `ScadImporter.run`
 (`shell/Sources/OCADKit/ScadImport.swift:42-74`) reads stderr only to build a
 message on non-zero exit (`:67-71`) and discards it on success, so every `ECHO`
-line — and every tessellation-deviation warning ADR-0009 added — is invisible in
+line — and every tessellation-deviation warning ADR §Facets added — is invisible in
 the app. A `.scad` that asks for a faceted cylinder can warn that the shape it
 gets is not the shape it asked for and the user sees a correct-looking render
 with nothing said. The Engine's own stderr is discarded by construction
@@ -29,7 +29,7 @@ was degraded, but not what the ten before it said, and nothing at all about a
 document you have since switched away from.
 
 A console that accumulates is what makes a warning actionable. The status line
-still carries the summary, so ADR-0011's rule that fidelity be surfaced rather
+still carries the summary, so ADR §Shell's rule that fidelity be surfaced rather
 than swallowed stays satisfied; the console is what makes it a record.
 
 ## Behaviour
@@ -85,7 +85,7 @@ and `degradations` are separate fields of the Kernel's summary
 `MeshOnly` variants beside `Analytic` (`crates/kernel-host/src/kernel.rs:18-44`)
 — so the console must carry an entry that names the fidelity alone rather than
 assuming a degradation always names the loss. That is the honest record of the
-gap ADR-0005's "names the degradation" leaves when the Kernel names nothing.
+gap ADR §Tree's "names the degradation" leaves when the Kernel names nothing.
 (`Fidelity::Empty` is not reachable through the summary: the Kernel bails on an
 empty Mesh before it prints one, `crates/kernel-host/src/main.rs:49-51`.)
 
@@ -195,12 +195,12 @@ collection at the point of emission, which is not this feature.
 ### The status line is unchanged
 
 The status line keeps every string and every colour it has today, including the
-orange-when-degraded rule of ADR-0011 (`AppDelegate.swift:558-570`). The console
+orange-when-degraded rule of ADR §Shell (`AppDelegate.swift:558-570`). The console
 is additive: it is where an entry survives the next keystroke.
 
 ## Where it lives
 
-Per ADR-0011 this is Kit logic with thin AppKit wiring.
+Per ADR §Shell this is Kit logic with thin AppKit wiring.
 
 `OCADKit`:
 
@@ -232,7 +232,7 @@ Per ADR-0011 this is Kit logic with thin AppKit wiring.
 - **No console for a dropped render.** A render that finishes after the user has
   switched away appends nothing, because nothing was reported.
 - **No persistence.** The console lives for the session and is not saved; the
-  Shell's only persisted state stays the recents list (`RecentFiles`, ADR-0012).
+  Shell's only persisted state stays the recents list (`RecentFiles`, ADR §Documents).
 - **No total-history cap and no paging.** Growth is bounded only per render.
 - **No filtering, searching, severity toggles or per-tab consoles.**
 - **Warnings collected before a failed import are not shown.** `import()` returns
@@ -245,7 +245,7 @@ Per ADR-0011 this is Kit logic with thin AppKit wiring.
   is read only to build a failure message (`Kernel.swift:73-77`) and the
   Engine's is `/dev/null` (`Engine.swift:77`). Making the Engine's stderr a
   source is a change to the Engine's process wiring, not to this feature.
-- **No structured importer warnings.** ADR-0009 records the follow-up: the
+- **No structured importer warnings.** ADR §Facets records the follow-up: the
   warning is a plain `String` on `Imported::warnings` (`eval.rs:18`), so a
   fidelity loss cannot be told from a problem in machine-readable form. The
   console treats every importer warning as `warning` and shows its text; the

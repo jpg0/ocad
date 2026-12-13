@@ -1,14 +1,14 @@
 # Spike 1 — does vcad mesh a Geometry tree behind our boundary?
 
-**Question this answers.** ADR-0004 assumes `vcad` can be consumed behind a thin
-helper crate, and ADR-0002 assumes an immutable Geometry tree can cross that
+**Question this answers.** ADR §Kernel assumes `vcad` can be consumed behind a thin
+helper crate, and ADR §Boundary assumes an immutable Geometry tree can cross that
 boundary in place of handles. Neither had ever been built. This spike builds the
 thinnest end-to-end path — hand-written Geometry tree (JSON) → helper crate →
 vcad B-rep kernel → triangle mesh → binary STL — to find out.
 
 ## Pieces
 
-- `third_party/vcad` — vcad pinned as a shallow submodule (ADR-0004).
+- `third_party/vcad` — vcad pinned as a shallow submodule (ADR §Kernel).
 - `crates/kernel-host` — our helper crate. Reads a `Request` on stdin, realizes
   the tree against `vcad_kernel::Solid`, writes STL.
 - `docs/geometry-tree.md` — provisional JSON shape of the tree + request/response.
@@ -44,7 +44,7 @@ Expect a JSON summary on stdout (vertex/triangle counts) and `out.stl` on disk.
   Two wrong fixtures in a row — one lost a quarter-cylinder in XY, the next lost
   the bottom half in Z — both from assuming a centred cube. This is the single
   most likely source of silent wrong geometry in the DSL and needs a decision.
-- **Booleans degrade silently** (addressed in ADR-0005). The infallible
+- **Booleans degrade silently** (addressed in ADR §Tree). The infallible
   `union`/`difference`/`intersection` fall back to mesh-CSG (union) or "return
   the target unchanged" (difference/intersection) on a kernel error.
   `crates/kernel-host` now evaluates booleans through `try_boolean_reported`, so
@@ -54,7 +54,7 @@ Expect a JSON summary on stdout (vertex/triangle counts) and `out.stl` on disk.
 - **`to_mesh` takes segments, not an angle.** vcad's facade tessellates by
   segment count; `geometry-tree.md`'s `deg` is converted in `segments_for`. The
   per-request quality knob (preview vs export) is real but indirect.
-- **The process is one-shot here.** ADR-0002's long-lived process is a transport
+- **The process is one-shot here.** ADR §Boundary's long-lived process is a transport
   change on top of an unchanged, data-only boundary.
 
 ## Files

@@ -40,7 +40,7 @@ fn a_hexagonal_cylinder_warns_by_name() {
             "`$fn`=6",
             "6 facets",
             "13.4% of the radius",
-            "ADR-0009",
+            "ADR §Facets",
             "different shape, not a coarser mesh",
         ],
     );

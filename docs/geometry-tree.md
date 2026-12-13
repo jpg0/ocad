@@ -1,6 +1,6 @@
 # The Geometry tree
 
-Status: **implemented** (`crates/kernel-host`), per **ADR-0005**. It is a declared
+Status: **implemented** (`crates/kernel-host`), per **ADR §Tree**. It is a declared
 subset of vcad-ir's `CsgOp` vocabulary in the same flat, `NodeId`-keyed DAG
 shape. The earlier nested-tree spike shape is gone.
 
@@ -55,7 +55,7 @@ Ops (each mirrors the identically named `vcad_ir::CsgOp` variant):
 A vector is spelled `[x, y, z]` where vcad-ir writes `{x, y, z}`; that is a
 serialization detail, not a semantic difference.
 
-## Anchoring (ADR-0006)
+## Anchoring (ADR §Placement)
 
 vcad's primitives do not share a local frame, and the tree keeps vcad's
 semantics:
@@ -65,7 +65,7 @@ semantics:
 - `Sphere` is **centred at the origin**.
 
 This is a footgun — two spike fixtures were silently wrong before it was
-understood. Per ADR-0006 the *Engine* owns the fix: it centres every primitive
+understood. Per ADR §Placement the *Engine* owns the fix: it centres every primitive
 on its own bounding-box centre (lowering a centred `cube` to `Cube` + a
 `Translate`) and expresses placement with BOSL2-style named **anchors** and
 `attach`. None of that reaches the Kernel; by the time a tree arrives here it is

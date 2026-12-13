@@ -1,14 +1,14 @@
 # Embedding the OCaml bytecode toplevel for Models
 
-**Question this answers.** Does ADR-0003 ("Models are real OCaml, evaluated by an
+**Question this answers.** Does ADR §Models ("Models are real OCaml, evaluated by an
 embedded toplevel") stand as written? We need the concrete mechanism for a
 long-lived OCaml **Engine** that (a) links the OCaml toplevel, (b) evaluates
 user-authored OCaml **Models** as bytecode on each edit, and (c) ships with no
-opam/dune on the user's machine. The Engine is OCaml (ADR-0001); the geometry
-kernel is Rust behind a subprocess (ADR-0002), so the Engine never needs native
+opam/dune on the user's machine. The Engine is OCaml (ADR §Parts); the geometry
+kernel is Rust behind a subprocess (ADR §Boundary), so the Engine never needs native
 OCaml for geometry.
 
-**Verdict: feasible, and ADR-0003 stands — with one hard constraint and two
+**Verdict: feasible, and ADR §Models stands — with one hard constraint and two
 additions.** The constraint: *the Engine must be a bytecode OCaml program*,
 because `compiler-libs.toplevel` (the `Toploop` module) exists only for the
 bytecode runtime (`ocamlnat` is experimental and not installed by default). Two
@@ -213,7 +213,7 @@ What actually breaks, and the mitigations:
   stdlib + DSL exactly once at Engine startup; never re-load per edit.
 - **`topfind` / findlib.** Not needed at all. `#use "topfind"` re-registers
   findlib directives and is a known source of "loaded twice" trouble; avoid it by
-  preloading the DSL into the toplevel. ADR-0003 rejects a toolchain, and findlib
+  preloading the DSL into the toplevel. ADR §Models rejects a toolchain, and findlib
   is part of that toolchain.
 - **Native code cannot be linked in.** Bytecode object files only. `#load` of a
   `.cmxs` (native plugin) is not supported by the bytecode `Dynlink`; the manual
@@ -262,7 +262,7 @@ So:
   worker processes, each a custom bytecode toplevel preloaded with the DSL,
   talking a phrase-in / tree-or-error-out protocol. Apply an OS time limit, an
   address-space (`RLIMIT_AS`) cap, and a fresh worker after a crash. This mirrors
-  ADR-0002's reasoning for the Rust kernel (a crash must not take the Engine
+  ADR §Boundary's reasoning for the Rust kernel (a crash must not take the Engine
   down) and is the recommendation here.
 
 **Latency budget for "evaluate on every keystroke".** Splitting the cost:
@@ -369,13 +369,13 @@ if you deliberately want the runtime in the Swift process. The OCaml-native rout
   a source tree (`make natruntop`). It uses a separate `Opttoploop` API; findlib
   does not work with it (forum, "Current state of ocamlnat"). Rejected: not
   production-grade.
-- **Compile + `dlopen` the Model as a plugin.** Rejected by ADR-0003: needs a
+- **Compile + `dlopen` the Model as a plugin.** Rejected by ADR §Models: needs a
   toolchain, slow rebuilds. Agreed — the toplevel is strictly better.
 - **Mixed native kernel + bytecode toplevel in one process.** Not supported
   upstream. `Dynlink` in bytecode cannot load `.cmxs`, and crossloading is an
   in-progress fork (OxCaml Labs 2025; David Allsopp's fork, explicitly "not
   intended to be upstreamed"). Non-starter today. Note the architecture already
-  sidesteps this: the fast kernel is Rust in another process (ADR-0002).
+  sidesteps this: the fast kernel is Rust in another process (ADR §Boundary).
 - **js_of_ocaml.** Compiles OCaml bytecode to JavaScript; the toplevel then runs
   in a JS engine (this is how `try.ocamlpro`/the OCaml Playground work). Rejected:
   you would bundle a JS engine, the DSL/kernel run in JS, and FFI becomes
@@ -386,7 +386,7 @@ if you deliberately want the runtime in the Swift process. The OCaml-native rout
   tree, and kernel interface would all have to be Wasm-clean, and you would still
   need a Wasm runtime plus the toplevel compiled to Wasm. Strictly more moving
   parts than the supported bytecode toplevel.
-- **A custom DSL interpreter.** Rejected by ADR-0003. Correct: it discards "real
+- **A custom DSL interpreter.** Rejected by ADR §Models. Correct: it discards "real
   OCaml" (modules, pattern matching, types) and re-implements a language, while
   still needing its own sandbox.
 - **OCaml 5 effects/runtime as a sandbox.** Effects are a control-flow
@@ -397,7 +397,7 @@ if you deliberately want the runtime in the Swift process. The OCaml-native rout
 
 ---
 
-## 7. What to change in ADR-0003 (and what not to)
+## 7. What to change in ADR §Models (and what not to)
 
 Keep as written:
 
@@ -414,11 +414,11 @@ Add explicitly:
    byte)`), because `compiler-libs.toplevel` is bytecode-only; native OCaml
    cannot be linked into it."** This is the single fact the current ADR omits,
    and it is a hard constraint. It is compatible with the architecture because
-   geometry runs in the Rust kernel subprocess (ADR-0002), so no
+   geometry runs in the Rust kernel subprocess (ADR §Boundary), so no
    performance-critical OCaml needs to be native.
 2. **"Models are evaluated in an isolated worker process with a time limit and a
    memory cap, pooled across edits."** Keeps a bad Model from taking down the
-   Engine (same rationale as ADR-0002), and avoids the process-spawn cost on
+   Engine (same rationale as ADR §Boundary), and avoids the process-spawn cost on
    every keystroke.
 3. **"Each Model is evaluated under a stable module/binding name so repeated
    edits replace rather than accumulate state; workers are recycled

@@ -18,7 +18,7 @@ components tree. That is the bar: a file a slicer accepts, from a Shell that
 today can only offer `exportSTL`
 (`shell/Sources/OCADShell/AppDelegate.swift:845`).
 
-**ADR-0004 defers 3MF export, so shipping this requires an amendment.** ADR-0004
+**ADR §Kernel defers 3MF export, so shipping this requires an amendment.** ADR §Kernel
 reads: "Operations vcad lacks (e.g. 2D offset, hull, minkowski, 3MF export) are
 deferred from v1 rather than reimplemented; fork only if a deferred gap becomes
 necessary." The amendment must record four things.
@@ -29,7 +29,7 @@ necessary." The amendment must record four things.
    a Mesh the Kernel has already returned. It does not reimplement a vcad
    operation, so the "fork only if a deferred gap becomes necessary" clause is
    untouched.
-3. The container is hand-rolled in Swift with no new dependency, so ADR-0004's
+3. The container is hand-rolled in Swift with no new dependency, so ADR §Kernel's
    "thin helper crate" boundary is unchanged. `shell/Package.swift` declares no
    external dependencies, and Foundation has no ZIP writer: its only compression
    is the raw codecs of `NSDataCompressionAlgorithm`, whose Zlib case is
@@ -41,7 +41,7 @@ necessary." The amendment must record four things.
    one object, one colour, no components tree, no materials. A 3MF that wants
    those is the deferred vcad gap and would need the Kernel.
 
-Without the amendment, ADR-0004 contradicts the code in the one place a future
+Without the amendment, ADR §Kernel contradicts the code in the one place a future
 reader looks before adding a Kernel-side export.
 
 The second half of the problem is fidelity. Our `Mesh` is **not welded**:
@@ -51,7 +51,7 @@ manifold test is possible. 3MF Core §4.1 requires a `type="model"` mesh to have
 manifold edges, consistent triangle orientation and outward-facing normals, so
 the export must weld before it can even ask the question. And when the answer is
 "no", the right move is neither refusal nor silence: refusing strands a user
-whose mesh the Kernel says is fine, and silence is the lie ADR-0005 exists to
+whose mesh the Kernel says is fine, and silence is the lie ADR §Tree exists to
 forbid. The export welds, tests, and — when the test fails — writes the file and
 surfaces the failure.
 
@@ -174,7 +174,7 @@ each:
 - `<build>` has no `<item transform>`, so the mesh is written in the Model's own
   coordinates even when it lies outside the positive octant. §3.3 says a model
   SHOULD be in the positive octant; translating it would silently move the
-  geometry away from what the viewport shows, which ADR-0005 forbids. The
+  geometry away from what the viewport shows, which ADR §Tree forbids. The
   coordinates are right-handed with z up, which §3.1 requires and the Shell
   already assumes.
 
@@ -317,7 +317,7 @@ degradations, the same shape as `Render.degradations`
 The render's own degradations — the Kernel's messages, which are what
 `Render.degradations` carries today (`Pipeline.swift:71-75`) — are appended after
 these, unchanged, so the list describes the whole file and not just its
-packaging. Note what is *not* in that list: the OpenSCAD front-end's ADR-0009
+packaging. Note what is *not* in that list: the OpenSCAD front-end's ADR §Facets
 warnings never reach `Render.degradations`, and the Shell drops them entirely
 (no reference to `warnings` exists under `shell/Sources`). Carrying them is not
 this feature; making them visible is the console's.
@@ -334,7 +334,7 @@ The clean line has the same shape as the STL export's status text
 (`AppDelegate.swift:874-875`), so the two exports read alike. The degraded line
 goes to the **console** as an error-severity entry, one per export, and to the
 one-line status field (`AppDelegate.swift:442-464`) in `.systemOrange` — the
-surface ADR-0005 and ADR-0011 already turn orange for a degraded render. A
+surface ADR §Tree and ADR §Shell already turn orange for a degraded render. A
 degraded export is never reported with the clean line. The file itself is always
 written; the degradation says what is wrong with it, not that it failed.
 
@@ -363,7 +363,7 @@ panel.canCreateDirectories = true
 **The two exports do not share a panel.** A panel's `allowedContentTypes` pins
 the format, and one panel whose format depended on what the user typed into the
 name field would make the bytes in the file a consequence of a text field — the
-silently-wrong pattern ADR-0005 rejects. Two commands, two panels, one shared
+silently-wrong pattern ADR §Tree rejects. Two commands, two panels, one shared
 private helper for the parts they genuinely have in common (present the sheet,
 write, report).
 
@@ -432,7 +432,7 @@ which language it shows, exactly as the STL export does not
 
 ## Where it lives
 
-Per ADR-0011, all of the logic is `OCADKit`, and the AppKit side is wiring.
+Per ADR §Shell, all of the logic is `OCADKit`, and the AppKit side is wiring.
 
 | piece | home | what |
 |---|---|---|
@@ -452,7 +452,7 @@ because `OCADShell` has no tests (`shell/README.md:122-123`).
 
 ## Not in this feature
 
-- **The Kernel writing 3MF.** `crates/kernel-host` is untouched and ADR-0004's
+- **The Kernel writing 3MF.** `crates/kernel-host` is untouched and ADR §Kernel's
   deferral stands, as amended. Nothing in the protocol changes.
 - **Thumbnails**, package or object (§6.1, optional in Table 2-1). Also the
   `jpeg`/`png`/`texture` defaults in `[Content_Types].xml` that only exist to
@@ -465,7 +465,7 @@ because `OCADShell` has no tests (`shell/README.md:122-123`).
   object, one build item, no `<item transform>`.
 - **Materials beyond one default colour**: no textures, no material extension
   namespace, no per-triangle or per-vertex properties (`p1`/`p2`/`p3`), and no
-  colour from the Model. The Geometry tree is a shape (ADR-0005 excludes the
+  colour from the Model. The Geometry tree is a shape (ADR §Tree excludes the
   materials that `vcad_ir::Document` carries), and the Mesh holds only vertices
   and triangles (`Mesh.swift:4-15`), so there is no colour to carry.
 - **The production extension and `p:UUID`**, which OpenSCAD writes and we
@@ -473,7 +473,7 @@ because `OCADShell` has no tests (`shell/README.md:122-123`).
 - **Deflate.** Stored only. §1.1 permits it and it removes a whole code path.
 - **ZIP64**, streaming archives and archive comments.
 - **Reading 3MF.** Import is a different feature, and it would need a
-  Geometry-tree op for imported meshes, which ADR-0005 excludes on purpose.
+  Geometry-tree op for imported meshes, which ADR §Tree excludes on purpose.
 - **Unit conversion.** Millimetres, declared, no scaling.
 - **The `.model.3mf` double extension** of §2.2.1.
 - **A shared panel or a toolbar format picker**, and any change to the STL

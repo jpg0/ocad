@@ -1,6 +1,6 @@
 # Shell spike — the macOS app and its headless verification
 
-**Question.** ADR-0001 names the Shell as native Swift/AppKit. Does it connect to
+**Question.** ADR §Parts names the Shell as native Swift/AppKit. Does it connect to
 the Engine and Kernel cleanly, and can the non-GUI half be *verified* rather than
 merely written?
 
@@ -39,7 +39,7 @@ on a background queue → update the SceneKit geometry and the status line.
    `read`, a perfect deadlock. `availableData` returns as soon as bytes are
    available. This was invisible in the Python smoke test (which reads
    differently) and only showed up when the real Shell drove the Engine.
-2. **A stale example.** After the centring lowering (ADR-0006), `translate
+2. **A stale example.** After the centring lowering (ADR §Placement), `translate
    ~by:(-10,-10,0)` on an already-centred cube moved it *off* centre — the
    documented fixture was producing a quarter-bore (7607 mm³) instead of a
    through-hole (6429 mm³). The Swift test caught it because it asserts the
@@ -58,7 +58,7 @@ on a background queue → update the SceneKit geometry and the status line.
   tested.
 - Rendering quality (materials, camera framing) is a visual judgement.
 
-## Deferred, consistently with ADR-0010
+## Deferred, consistently with ADR §Workers
 
 Memory and capability limits for Models; concurrent/cancellable edits (the pool
 is synchronous round-robin); STEP/GLB export from the UI; and the OpenSCAD-import

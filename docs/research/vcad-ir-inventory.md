@@ -58,7 +58,7 @@ tagged: `#[serde(tag = "type")]` (755). `NodeId = u64` (310), `Vec2` (316),
 disk), `PartInstance` (engine/library resolution + `params`). `ImportedMesh`,
 `PcbBoard`, `EmbroideryPattern` are **false** — their data is embedded, so they
 are pure functions of the serialized IR. This is why OpenVCAD excludes the three
-(ADR-0005).
+(ADR §Tree).
 
 ## DAG edges (`child_ids`, 1385)
 Binary: `Union`/`Difference`/`Intersection`. Unary child: `Translate`, `Rotate`,
@@ -86,7 +86,7 @@ Extra edge sources *outside* `child_ids`: `PartDef.root`, `PartDef.colliders`,
 ## Conventions
 Millimetres (`Vec3` "conventionally millimeters", 388; `CLAUDE.md:467`); Z-up
 (`CLAUDE.md:457-464`). Primitive frames are **inconsistent** (cube corner-at-origin;
-cylinder/cone z∈[0,height] xy-centred; sphere/torus centred — see ADR-0006).
+cylinder/cone z∈[0,height] xy-centred; sphere/torus centred — see ADR §Placement).
 Angle units are **mixed**: degrees for `Rotate`/`Revolve`/`CircularPattern`,
 radians for `Extrude.twist_angle`, `Sweep.*`, sheet-metal bend angles.
 

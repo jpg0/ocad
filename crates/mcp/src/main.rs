@@ -28,7 +28,7 @@ OPTIONS:
                        <root>/engine/_build/default/bin/serve.bc).
     --lib <DIR>        The Engine's library directory (default: $OCAD_LIB).
     --index <PATH>     Projects index JSON (default: $OCAD_PROJECT_INDEX).
-    --backend <NAME>   vcad or occt (default: whichever this build prefers).
+    --backend <NAME>   occt (the only backend).
     --deg <DEGREES>    Default tessellation tolerance (default: 15).
     --exec <TOOL> <J>  Run one tool with JSON arguments and print the result.
     -h, --help         Print this help.

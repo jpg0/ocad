@@ -14,7 +14,7 @@ name = "scad_import"
 path = "src/lib.rs"
 
 [dependencies]
-# The Geometry tree is the target of every front-end (ADR-0003/0005). We reuse
+# The Geometry tree is the target of every front-end (ADR §Models/§Tree). We reuse
 # its Rust types and STL writer rather than restate the vocabulary.
 kernel-host = { path = "../kernel-host" }
 serde.workspace = true

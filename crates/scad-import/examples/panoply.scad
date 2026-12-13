@@ -8,7 +8,7 @@ module peg(h, r, r2) {
 
 function ring_radius(i, n) = 8 + 2 * sin(i * 360 / n);
 
-$fn = 0; // faceting is deferred (ADR-0009); the importer ignores it.
+$fn = 0; // faceting is deferred (ADR §Facets); the importer ignores it.
 
 difference() {
     sphere(r = 12);

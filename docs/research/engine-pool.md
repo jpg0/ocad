@@ -2,7 +2,7 @@
 
 **Question.** The one-shot Engine re-initializes the toplevel on every run, and
 the research said the embedded toplevel has *no in-language sandbox* (`Sys.command`,
-the filesystem and `Marshal` are all reachable). ADR-0003 needs a warm edit loop
+the filesystem and `Marshal` are all reachable). ADR §Models needs a warm edit loop
 that is both fast and safe enough to run a stranger's Model.
 
 **Short answer.** Built and verified. A warm `worker` loads the DSL once and

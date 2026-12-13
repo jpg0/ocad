@@ -1348,7 +1348,7 @@ pub(crate) fn unsupported_module(name: &str, pos: Pos) -> Diag {
     let reason = match name {
         "minkowski" => "`minkowski` is a set operation the Geometry tree does not carry",
         "surface" | "import" | "import_stl" | "import_dxf" | "import_off" | "import_obj" => {
-            "file imports read external data, which cannot be content-addressed (ADR-0005)"
+            "file imports read external data, which cannot be content-addressed (ADR §Tree)"
         }
         _ => "it has no Geometry-tree equivalent",
     };

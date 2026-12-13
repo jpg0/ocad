@@ -27,7 +27,7 @@ Crucially, many of the 66 are **overrides of OpenSCAD built-ins** —
 redefines them to accept `anchor=`/`spin=`/`orient=`/`rounding=`/`edges=` and to
 return an "attachable". Our importer handles those names with plain OpenSCAD
 semantics, so before this work a BOSL2 call with `anchor=` was **silently
-ignored** — exactly the failure ADR-0006 exists to prevent. Any compatibility
+ignored** — exactly the failure ADR §Placement exists to prevent. Any compatibility
 layer must therefore either honour those arguments or refuse them by name, and
 that is what it does: `cube`, `sphere` and `cylinder` honour the three placement
 arguments, and every other override refuses them by name.
@@ -62,7 +62,7 @@ All build on `Op::Polygon`/`Op::Circle` and the 2D ops already landed.
 ### 4. Attachments — the highest-value item
 
 `anchor=`, `spin=`, `orient=` on shapes and transforms, plus `attach`, `align`,
-`position`. The Modelling DSL already models exactly this (ADR-0006/0008: anchors
+`position`. The Modelling DSL already models exactly this (ADR §Placement: anchors
 compile to transforms and never reach the Kernel). The importer needs the same
 treatment: track a shape's axis-aligned bounds and lower an anchor to a
 `translate` plus, for `orient`, a `rotate`. This is also what stops the silent
@@ -250,11 +250,11 @@ absent.
 
 `powder_doser` renders watertight (0 open edges, 1 body) at **+1.42%** volume,
 which is **not** from this feature — it is the pre-existing `$fn`/`segments`
-deferral (ADR-0009) on the analytic `Circle`/`Cylinder`, amplified by a union. The
+deferral (ADR §Facets) on the analytic `Circle`/`Cylinder`, amplified by a union. The
 partial ring alone renders at 0.0000%, and `third_ring` at `$fn=256` and `$fn=1024`
 is exact; the same gap appears in constructs containing no partial ring (a full
 ring is +0.33%, `tube()` +0.33%, `cylinder()` −0.05%). It is the same known
-ADR-0009 gap, not a new one.
+ADR §Facets gap, not a new one.
 
 ### VNF subset
 
@@ -311,8 +311,8 @@ approximating the curved geometry, so the exact mesh is the better operand
 (`occt-backend-plan.md`, "A general transform makes a solid approximate").
 
 Lowering changes what the geometry *is*: an analytic solid is the ideal shape, so
-`$fn` stops mattering for it. That is ADR-0013's rule for primitives already
-(ADR-0009 defers faceting), and it is why the two VNF Models no longer reproduce
+`$fn` stops mattering for it. That is ADR §OpenSCAD's rule for primitives already
+(ADR §Facets defers faceting), and it is why the two VNF Models no longer reproduce
 OpenSCAD's mesh exactly — `scaled-dome` reads +1.26% where it read 0.000%, because
 OpenSCAD renders BOSL2's default-`$fa`/`$fs` mesh and the Model is now the solid
 that mesh approximates (`openscad-corpus.md`).

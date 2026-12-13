@@ -1,17 +1,17 @@
-# Engine spike — does ADR-0003's embedded toplevel work end to end?
+# Engine spike — does ADR §Models's embedded toplevel work end to end?
 
-**Question.** ADR-0003 says Models are real OCaml, evaluated by an *embedded
+**Question.** ADR §Models says Models are real OCaml, evaluated by an *embedded
 toplevel*, so a user needs no dune or compiler toolchain. The research
 (`ocaml-toplevel-embedding.md`) said the mechanism is real; this spike builds it
 and runs the whole pipeline.
 
 **Short answer.** Yes. A Model written in OCaml is evaluated in-process by an
-embedded `Toploop`, turned into a Geometry-tree request (ADR-0005), and handed
+embedded `Toploop`, turned into a Geometry-tree request (ADR §Tree), and handed
 to the Kernel — which produces the STL. The vertical slice works.
 
 ```
 model.ml (OCaml)  ->  engine (embedded Toploop + DSL prelude)
-                  ->  Geometry-tree request (JSON, ADR-0005)
+                  ->  Geometry-tree request (JSON, ADR §Tree)
                   ->  kernel-host (vcad)  ->  out.stl
 ```
 
@@ -62,7 +62,7 @@ cd engine && make e2e       # Model -> request -> kernel-host -> STL
    construction order. That is fine for a DAG (ids are opaque), **but it means
    our ids are not stable across edits** — content-addressing must renumber
    structurally, exactly as vcad's `root_fingerprint` does (canonical post-order
-   + renumber). Confirms the ADR-0005 note.
+   + renumber). Confirms the ADR §Tree note.
 5. **One-shot here; the settled Engine differs only in its loop.** A warm
    toplevel that evaluates on each edit is the same code with a read-eval loop
    around steps 2–3. Sandboxing (isolated, pooled worker processes with time and
@@ -76,5 +76,5 @@ cd engine && make e2e       # Model -> request -> kernel-host -> STL
 - Model *edits* rather than whole-source evaluation; no snapshot/backtrack
   recovery around a failing edit.
 - The DSL itself: this prelude is a stub. Centred primitives and BOSL2-style
-  anchors (ADR-0006) are not implemented — Models currently carry vcad's raw
+  anchors (ADR §Placement) are not implemented — Models currently carry vcad's raw
   anchoring explicitly (see the `translate` in `model.ml`).

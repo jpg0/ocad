@@ -3,7 +3,7 @@
 **Question.** Do the DSL decisions hold up when actually built and run end to
 end? The DSL is a compiled OCaml library (`engine/lib`) with an abstract
 `shape`, evaluated by the Engine and lowered to the Geometry tree the Kernel
-consumes (ADR-0007/0008/0009).
+consumes (ADR §Models/§Placement/§Facets).
 
 **Short answer.** Yes. `Model → engine → kernel-host → STL` works, and building
 it surfaced six concrete problems — four in the DSL, two in the Kernel — all
@@ -36,7 +36,7 @@ engine/examples/*.ml         cube-minus-cylinder.ml, attached.ml
    now no-ops unless explicitly given.
 2. **`-0` was not `0`.** `Printf "%.17g" (-0.)` emits `-0`, so identical shapes
    hashed differently. Canonicalised in `num`.
-3. **Centring was never lowered.** The DSL (and ADR-0006) assumes centred
+3. **Centring was never lowered.** The DSL (and ADR §Placement) assumes centred
    primitives, but vcad's `Cube` is corner-at-origin and `Cylinder`/`Cone` are
    `z ∈ [0, height]`. The first example *passed by luck* (the cylinder happened
    to cover the cube's z range); the second exposed it, putting the base at
@@ -52,7 +52,7 @@ engine/examples/*.ml         cube-minus-cylinder.ml, attached.ml
    `triangle-soup` with a `boolean-fallback` degradation, while the volume still
    looks right. The `attached` example now sinks each post 1 mm so the model
    stays analytic. This is the single most important thing a Model author needs
-   to know, and it is invisible without ADR-0005's fidelity field.
+   to know, and it is invisible without ADR §Tree's fidelity field.
 6. **Unioning a duplicated overlapping parent degrades too.** An `attach` that
    returned `parent ∪ child` produced `union [base∪post1; base∪post2]` — two
    coincident bases — and the same fallback. So `attach` is pure placement and
@@ -69,6 +69,6 @@ engine/examples/*.ml         cube-minus-cylinder.ml, attached.ml
 
 ## Not built (as decided)
 
-`~segments` true faceting (ADR-0009); sketches/extrude/patterns/fillets;
+`~segments` true faceting (ADR §Facets); sketches/extrude/patterns/fillets;
 parameter annotations; custom anchors; `align`/`position`/`orient`; a warm
 edit loop; sandboxed pooled workers; the Shell.

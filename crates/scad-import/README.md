@@ -1,7 +1,7 @@
 # `scad-import` — the OpenSCAD front-end
 
 Converts OpenSCAD (`.scad`) source into the one thing every front-end targets:
-the **Geometry tree** (ADR-0003/0005). It can also print a **Modelling DSL**
+the **Geometry tree** (ADR §Models/§Tree). It can also print a **Modelling DSL**
 Model, for editing in the Shell, or realize an **STL** through the Kernel.
 
 ```
@@ -11,7 +11,7 @@ part.scad ──scad-import──▶ Geometry tree (JSON) ──▶ kernel-host 
 
 It is a plain converter: no Engine. The Shell runs it as a subprocess
 to render an OpenSCAD document (`.scad` → Geometry tree → Kernel) and to convert
-one to a Model (see ADR-0014), and it stands alone as a CLI.
+one to a Model (see ADR §Documents), and it stands alone as a CLI.
 
 ## Build and run
 
@@ -47,14 +47,14 @@ OpenSCAD's primitives and vcad's raw frames agree — `cube` corner at the origi
 `cylinder` riding +Z from `z = 0`, `sphere` centred — so the Geometry tree is
 emitted in exactly that frame. Nothing is moved during an import.
 
-The DSL, by contrast, is *centred* per ADR-0006. When printing a Model, each
+The DSL, by contrast, is *centred* per ADR §Placement. When printing a Model, each
 primitive is therefore emitted with an explicit `~anchor`
 (`~anchor:(dir [bottom; left; front])` for a cube, `~anchor:bottom` for a
 cylinder/cone) so the DSL evaluates to the same solid.
 
 `$fn` on a `circle()` lowers to the tree's `segments` (the Kernel then builds a
 true polygon rather than the analytic circle); unset stays `0`, the analytic
-circle. `$fn` on the 3D curved primitives is still deferred — ADR-0009 defers
+circle. `$fn` on the 3D curved primitives is still deferred — ADR §Facets defers
 true faceting there — but no longer silently. The importer reads `$fn`, `$fa` and
 `$fs` for `cylinder`/`sphere`/`rotate_extrude`/`offset` and for BOSL2's
 `cyl`/`tube`, computes the facet count OpenSCAD would use (`$fn` overrides;
@@ -87,8 +87,8 @@ itself still never reaches the Geometry tree.
 Everything else — `polygon(paths=…)`, `minkowski`, `surface`, `import*`,
 `offset(chamfer=)` (the Kernel has no chamfer join), 3D `offset`, and
 `projection(cut=false)` — is **refused by name** with a source position,
-because none has a Geometry-tree op (ADR-0005). That is deliberate: a silent drop
-is the bug ADR-0005's fidelity reporting exists to catch. The one conversion that
+because none has a Geometry-tree op (ADR §Tree). That is deliberate: a silent drop
+is the bug ADR §Tree's fidelity reporting exists to catch. The one conversion that
 turns out not to fit is a `text` whose `halign` is `center` or `right`: the
 Modelling DSL lays text out one way and exposes no alignment, so `--to ml` prints
 a `failwith` naming the alignment rather than a Model that would render elsewhere.
@@ -149,17 +149,17 @@ open path to `region()`, so the importer emits the same `Polygon` that
 
 Built-in modules reject the BOSL2-only arguments they cannot honour (`rounding`,
 `edges`, `atype`, …) rather than ignoring them — ignoring them silently
-mis-positions the shape, which is the failure ADR-0006 exists to prevent.
+mis-positions the shape, which is the failure ADR §Placement exists to prevent.
 Where a BOSL2 form cannot be honoured it is refused by name rather than
 approximated: the two-anchor `attach(parent, child)` and its `align=`/`inside=`/
 `inset=`/`shiftout=` (they need the child anchor BOSL2 reads from `$attach_to`),
 `attachable()`'s `axis=`/`offset=`/`cp=`, `thread_helix`, and any BOSL2-only
 argument the front-end cannot read.
 
-The Modelling DSL covers every Geometry-tree op (ADR-0017), so `--to ml` prints
+The Modelling DSL covers every Geometry-tree op (ADR §Models), so `--to ml` prints
 any model it can import, and the Model evaluates to the same tree — the same
 triangle count and bounds, checked across the corpus. The one thing a Model does
-not carry is the 3D `$fn` resolution, which ADR-0009 defers in both languages.
+not carry is the 3D `$fn` resolution, which ADR §Facets defers in both languages.
 
 ## Divergences from OpenSCAD worth knowing
 
@@ -168,7 +168,7 @@ not carry is the 3D `$fn` resolution, which ADR-0009 defers in both languages.
   importer uses ordinary sequential lexical scoping.
 - `undef` reads warn and evaluate to `undef` rather than erroring.
 - The resolution `$fn`/`$fa`/`$fs` asks for on a 3D curved primitive is not
-  honoured (ADR-0009): the Kernel builds the smooth analytic solid. Where that
+  honoured (ADR §Facets): the Kernel builds the smooth analytic solid. Where that
   would move the surface by more than ~1% of the radius the importer warns and
   names the primitive and the facet count, so the loss of fidelity is never
   silent.

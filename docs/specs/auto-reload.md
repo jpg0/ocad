@@ -10,15 +10,15 @@ A Model is code, and the Shell is rarely the only thing writing it. A script, a
 formatter, another editor, a `git checkout`, a code generator or an agent
 rewrites the file while the tab is open. Today the Shell never notices: nothing
 watches files — a search of `shell/` for
-`autoreload|fsevent|dispatchsource|watcher` finds nothing — and ADR-0014 makes the
+`autoreload|fsevent|dispatchsource|watcher` finds nothing — and ADR §Documents makes the
 in-memory buffer the source of truth, with the file read only on an explicit Open
-(ADR-0014:24-29, `docs/specs/README.md:39-40`). So the buffer silently diverges
+(ADR §Documents:24-29, `docs/specs/README.md:39-40`). So the buffer silently diverges
 from the file, the preview stops matching what is on disk, and nothing says so.
 The only remedy is to close the tab and reopen it, which prompts to discard work
 precisely when the user did not want to.
 
-This feature introduces the **opposite** rule to ADR-0014, so it requires an
-ADR-0014 amendment. See [The ADR amendment](#the-adr-amendment).
+This feature introduces the **opposite** rule to ADR §Documents, so it requires an
+ADR §Documents amendment. See [The ADR amendment](#the-adr-amendment).
 
 ## Behaviour
 
@@ -116,7 +116,7 @@ ADR-0014 amendment. See [The ADR amendment](#the-adr-amendment).
 - The notice never uses the status line. That line already carries render latency,
   triangle count and fidelity (`AppDelegate.swift:442-445`, `562-569`) and is
   single and window-wide; a disk notice overwriting it would hide a fidelity
-  warning (ADR-0005).
+  warning (ADR §Tree).
 
 ### Deleted, replaced, unreadable
 
@@ -143,8 +143,8 @@ ADR-0014 amendment. See [The ADR amendment](#the-adr-amendment).
 
 - Reloading **re-renders**, and rendering is already debounced 350 ms
   (`AppDelegate.swift:535-539`), so a reload costs one render at most — cheap for
-  a Model (~3 ms on the warm pool, ADR-0010) and one subprocess pair for a `.scad`
-  (ADR-0014).
+  a Model (~3 ms on the warm pool, ADR §Workers) and one subprocess pair for a `.scad`
+  (ADR §Documents).
 - Reload goes through the **same debounce as an edit**: it invalidates the
   pending timer (`AppDelegate.swift:108`) and schedules one render
   (`AppDelegate.swift:542-556`). A render that has not yet fired is therefore
@@ -166,13 +166,13 @@ ADR-0014 amendment. See [The ADR amendment](#the-adr-amendment).
 - After a reload the tab's edited dot is clear (the baseline is the file) and the
   document is eligible for the next reload.
 - Reload is not a Save and never writes to disk. A reload of a `.scad` document
-  re-reads the `.scad`; it does not convert it (ADR-0014:24-29).
+  re-reads the `.scad`; it does not convert it (ADR §Documents:24-29).
 
 ## The ADR amendment
 
 This feature reverses the sentence "The in-memory buffer is the source of truth
-and the file is not re-read" (`docs/specs/README.md:39-40`, from ADR-0014's "the
-buffer is the `.scad` itself", ADR-0014:24-29). **ADR-0014 must be amended**, in
+and the file is not re-read" (`docs/specs/README.md:39-40`, from ADR §Documents's "the
+buffer is the `.scad` itself", ADR §Documents:24-29). **ADR §Documents must be amended**, in
 the same PR as the implementation, and the amendment must record:
 
 1. The new rule: the buffer remains the source of truth **for editing**, and the
@@ -195,13 +195,13 @@ the same PR as the implementation, and the amendment must record:
 8. That the summary line at `docs/specs/README.md:39-40` needs the same
    correction, since it currently states the rule this feature reverses.
 
-ADR-0012's "A Model's identity is its file URL" (ADR-0012:52-53) is unaffected:
+ADR §Documents's "A Model's identity is its file URL" (ADR §Documents:52-53) is unaffected:
 a reload keeps the URL and replaces the contents, so the document's identity is
 still the path.
 
 ## Where it lives
 
-Per ADR-0011 the logic is `OCADKit` and the wiring is AppKit.
+Per ADR §Shell the logic is `OCADKit` and the wiring is AppKit.
 
 - **Kit.** A file-watcher value that owns the poll: given a URL and the last
   identity it returns unchanged / changed / missing / unreadable, plus the
@@ -224,7 +224,7 @@ Per ADR-0011 the logic is `OCADKit` and the wiring is AppKit.
 ## Not in this feature
 
 - **Watching directories, `include`/`use` targets, or any file but the open
-  document's own.** A `.scad` that `include`s a library (ADR-0014:26-28) is not
+  document's own.** A `.scad` that `include`s a library (ADR §Documents:26-28) is not
   reloaded when that library changes; the open document is what is watched.
 - **Watching files that are not open.** No reloading of the recents, no watching
   a directory for new Models.
@@ -239,7 +239,7 @@ Per ADR-0011 the logic is `OCADKit` and the wiring is AppKit.
 - **A preference or toggle for the feature.** It is on.
 - **Detecting a change that preserves modification date and size.**
 - **Reopening a document whose language changed.** The language is fixed when the
-  document is created and decided by extension when it is opened (ADR-0014:10-14),
+  document is created and decided by extension when it is opened (ADR §Documents:10-14),
   and a reload cannot change the URL.
 
 ## Validation

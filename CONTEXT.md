@@ -17,7 +17,7 @@ The immutable, content-hashable value a Model evaluates to; the single descripti
 _Avoid_: Scene graph, CSG tree, AST
 
 **Kernel**:
-The geometry engine (in Rust) that turns a Geometry tree into a Mesh. Two implementations are compiled in selectably — vcad and OpenCascade (ADR-0015) — and a build carrying both uses OpenCascade by default (ADR-0018).
+The geometry engine (in Rust) that turns a Geometry tree into a Mesh. It is OpenCascade, behind a backend trait (ADR §Kernel).
 _Avoid_: Backend, CAD engine
 
 **Engine**:
@@ -49,7 +49,7 @@ _Avoid_: handle, port, attachment point
   _Avoid_: bounding box, em box, advance box
 
 **Metrics table**:
-  The bundled font's per-glyph advance and ink box, generated from the font by the Kernel's `gen-text-metrics` binary and checked in as `engine/lib/text_metrics.ml` (ADR-0020). Its numbers are FreeType's 26.6 values at `ppem = 4800`, so the Engine's arithmetic reproduces the Kernel's pen positions.
+  The bundled font's per-glyph advance and ink box, generated from the font by the Kernel's `gen-text-metrics` binary and checked in as `engine/lib/text_metrics.ml` (ADR §Text). Its numbers are FreeType's 26.6 values at `ppem = 4800`, so the Engine's arithmetic reproduces the Kernel's pen positions.
   _Avoid_: font cache, glyph table
 
 **Attach**:
