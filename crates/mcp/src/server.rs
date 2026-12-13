@@ -81,7 +81,8 @@ pub fn serve_with(
                                 "version": env!("CARGO_PKG_VERSION")
                             },
                             "instructions": "Render and verify OCAD (.ml/.ocad) and OpenSCAD (.scad) models. Call dsl_guide \
-                                before writing or restructuring an OCAD model. Start with meshcheck before any boolean comparison; use geomdiff to inventory \
+                                before writing or restructuring an OCAD model, and request_feature when the \
+                                language lacks an operation the model needs. Start with meshcheck before any boolean comparison; use geomdiff to inventory \
                                 what a change did to the solid, section to see gaps and thin walls, \
                                 leaktest to find where a basin stops holding, silhouette to see \
                                 the top, front and end outlines, xsection to produce cross-section images, \

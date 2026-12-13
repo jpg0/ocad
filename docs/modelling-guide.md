@@ -75,6 +75,14 @@ Time anything else the same way before assuming it is slow or fast.
 4. A render is not a check: look at a section before calling a join or a wall
    done.
 
+## When the language lacks something
+
+If a model needs an OpenCascade operation the DSL cannot express, or you worked
+around a gap at a real cost, call `request_feature`. It opens a pre-filled GitHub
+issue for the user to review and submit. Say what is missing, the OCCT API that
+would do it, and what the workaround cost. Leave out model source and paths.
+Check `engine/lib/ocad.mli` first, so you do not ask for something that exists.
+
 ## OpenSCAD
 
 A `.scad` file is imported through `scad-import`. The vcad backend cannot realise

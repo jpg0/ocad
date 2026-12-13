@@ -1,3 +1,4 @@
+pub mod feature;
 pub mod geomdiff;
 pub mod guide;
 pub mod leaktest;
@@ -52,6 +53,7 @@ pub fn dispatch(
         "silhouette" => silhouette::run(renderer, args),
         "xsection" | "cross_section" | "x_section" => xsection::run(renderer, args),
         "view" => view::run(renderer, args),
+        "request_feature" => feature::run(args).map(ToolResult::json),
         "dsl_guide" => guide::run().map(ToolResult::json),
         "rename" => rename::run(args).map(ToolResult::json),
         "list_projects" => projects::list_projects(renderer, args).map(ToolResult::json),
@@ -69,7 +71,7 @@ pub fn dispatch(
         "orca_save_project" => orca::save_project(args).map(ToolResult::json),
         other => {
             return Err(format!(
-            "unknown tool {other:?}; try dsl_guide, render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, list_projects, read_project_file, read_chat, search_chats, or orca_*"
+            "unknown tool {other:?}; try dsl_guide, request_feature, render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, list_projects, read_project_file, read_chat, search_chats, or orca_*"
         ))
         }
     };
@@ -399,6 +401,20 @@ pub fn list(deg: f64) -> Value {
             "dsl_guide",
             "How to write an OCAD Model: the DSL's shapes, placement with anchors and attach, what is slow to build and what to build instead, and the check loop. Call it before writing or restructuring a model.",
             plain_schema(json!({}), vec![])
+        ),
+        tool(
+            "request_feature",
+            "Draft a GitHub issue asking for an operation the OCAD language lacks, and open it pre-filled in the browser for the user to review and submit. Nothing is filed by this call. Use it when a model needs something OpenCascade can do that the DSL cannot express, or you worked around a gap at a real cost. Describe the operation and the OCCT API only: never include model source, file paths or other project details.",
+            plain_schema(
+                json!({
+                    "title": { "type": "string", "description": "Short issue title naming the operation, e.g. \"Variable-radius fillet\"." },
+                    "missing": { "type": "string", "description": "What the DSL cannot do, in general terms." },
+                    "occt_api": { "type": "string", "description": "The OpenCascade class or function that would implement it, if known." },
+                    "workaround": { "type": "string", "description": "What you did instead, in general terms." },
+                    "cost": { "type": "string", "description": "What the workaround costs: render seconds, lost accuracy, extra code. Use a measured number if you have one." }
+                }),
+                vec!["title", "missing"]
+            )
         ),
         tool(
             "rename",
