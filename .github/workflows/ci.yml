@@ -166,10 +166,6 @@ jobs:
             target/freetype
           key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
 
-      - name: Test Swift shell
-        working-directory: shell
-        run: swift test
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:

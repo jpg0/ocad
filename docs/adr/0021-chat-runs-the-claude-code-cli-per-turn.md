@@ -1,5 +1,7 @@
 # The chat pane runs the Claude Code CLI, one process per turn
 
+**Amendment (2026-12-13).** The Swift Shell this describes is removed (ADR-0022). The Tauri app implements the same design in `desktop/src-tauri/src/chat.rs`: one `claude -p` process per turn, the same flags and allowed tools, and the `ocad-mcp` server started inline.
+
 The window's `TabStrip` sits at the top above the toolbar, so switching the left
 pane between the code editor and the chat with Claude (the toolbar's Code | Chat
 control, View ▸ Show Chat ⌘⇧C) keeps the model tabs visible. The chat has to run

@@ -5,6 +5,12 @@ behaviour we want and how we would know we got it — written before the code, a
 kept true afterwards. Decisions of record live in `docs/adr/`; this directory
 holds what the app should *do*.
 
+**Status (2026-12-13).** These specs were written against the Swift Shell, which
+ADR-0022 removed. Their behaviour rules still describe what we want, but their
+"Where it lives" and "Validation" sections name `OCADKit`, AppKit and
+`swift test`, and nobody has checked every feature against the Tauri app. Check
+the desktop app before treating a spec as shipped.
+
 A spec is not a plan. It describes behaviour an engineer could implement without
 having been in the conversation that produced it, and it says what the feature
 deliberately does **not** do, by name.
@@ -16,8 +22,8 @@ deliberately does **not** do, by name.
 3. **Behaviour** — the detailed rules. Prefer a rule to a description. Cover the
    edge cases: what happens when something is missing, when a document is the
    wrong language, when the user does the thing in the wrong order.
-4. **Where it lives** — which part is `OCADKit` logic and which is AppKit
-   drawing, per ADR-0011.
+4. **Where it lives** — which part is Rust backend and which is the TypeScript
+   frontend in `desktop/`.
 5. **Not in this feature** — scope exclusions, named explicitly.
 6. **Validation** — how we would know it works: the headless tests that should
    exist, plus any check that genuinely needs a human at the screen.
@@ -25,23 +31,20 @@ deliberately does **not** do, by name.
 ## The system, so a spec can be grounded
 
 OCaml **Models** (`.ocad` files) evaluate to a **Geometry tree**, the Rust
-**Kernel** tessellates it to a **Mesh**, and a macOS AppKit **Shell** shows a live
+**Kernel** tessellates it to a **Mesh**, and a Tauri desktop **Shell** shows a live
 preview. OpenSCAD `.scad` documents go through a Rust front-end (`scad-import`)
 which produces the same Geometry tree, skipping the Engine.
 
-- `shell/` is one Swift package: `OCADKit` is Foundation-only, headless and
-  covered by `swift test`; `OCADShell` is AppKit and has no tests. **ADR-0011
-  requires new behaviour to be Kit logic with thin AppKit wiring** — the whole
-  pipeline is exercised headlessly against the real binaries, which is the only
-  place a GUI can be verified.
+- `desktop/` is the Shell: a Tauri app with a Rust backend in `desktop/src-tauri`
+  and a TypeScript frontend in `desktop/src`.
 - **ADR-0014** puts documents in tabs, each with a language decided by extension.
   A `.scad` document renders by running `scad-import --to json` and handing the
   tree to the Kernel. The buffer is the source of truth for *editing*; since the
   2026-10-15 amendment the file is also re-read when its identity changes and the
   document is unedited.
-- **ADR-0012**: a Model is an `.ocad` file; the Shell is deliberately not an
-  `NSDocument` app; recents go through `RecentFiles` in the Kit.
-- **ADR-0015**: View ▸ Kernel selects the backend at runtime.
+- **ADR-0012**: a Model is an `.ocad` file, edited one at a time.
+- **ADR-0015**: the Kernel backend is a seam. The Swift Shell had View ▸ Kernel to
+  pick it; the desktop app shows the backend in use but has no selector yet.
 - **ADR-0018**: OCCT is the default Kernel backend when it is compiled in; vcad
   stays compiled and selectable, and a vcad-only build still defaults to vcad.
 - **ADR-0005**: fidelity is explicit. A Model that renders degraded says so;

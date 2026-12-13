@@ -16,14 +16,6 @@ _build/
 *.cma
 *.cmxa
 
-# Swift build products (shell/)
-shell/.build/
-.swiftpm/
-
-# The built macOS app bundle (shell/bundle.sh)
-shell/OCAD.app/
-
-# Python bytecode from the icon generator (shell/tools/)
 __pycache__/
 
 # Tauri desktop frontend build products (desktop/)

@@ -9,7 +9,7 @@ part.scad ──scad-import──▶ Geometry tree (JSON) ──▶ kernel-host 
                         └▶ Modelling DSL (OCaml) ──▶ engine ──▶ Kernel
 ```
 
-It is a plain converter: no AppKit, no Engine. The Shell runs it as a subprocess
+It is a plain converter: no Engine. The Shell runs it as a subprocess
 to render an OpenSCAD document (`.scad` → Geometry tree → Kernel) and to convert
 one to a Model (see ADR-0014), and it stands alone as a CLI.
 

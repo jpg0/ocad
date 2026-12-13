@@ -25,7 +25,7 @@ The OCaml process that evaluates Models and brokers requests to the Kernel.
 _Avoid_: Server, backend
 
 **Shell**:
-The native macOS application (editor, viewport, controls) that the user sees.
+The Tauri desktop application (editor, viewport, controls) that the user sees.
 _Avoid_: Frontend, GUI process
 
 **Mesh**:
