@@ -54,6 +54,7 @@ cp -R "$engine/lib/." "$res/Engine/lib/"
 cp "$stdlib"/*.cmi "$res/Engine/lib/stdlib/"
 cp "$scad" "$res/scad-import"
 cp "$mcp" "$res/ocad-mcp"
+chmod -R u+w "$res"
 
 CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
     npx tauri build "${tauri_flags[@]}" --config src-tauri/tauri.release.conf.json
