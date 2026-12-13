@@ -340,7 +340,8 @@ final class ChatPane: NSView {
             named Untitled (e.g. Untitled.ml or Untitled.scad) and you first design a model in it, \
             proactively call the `rename` tool with a short, descriptive filename (keeping the \
             extension) and use the returned path for subsequent edits and checks; also use `rename` \
-            whenever the user asks to rename the file. Check your work \
+            whenever the user asks to rename the file. Before writing or restructuring a model, call the \
+            `dsl_guide` tool. Check your work \
             with the ocad tools (meshcheck first, then section, view or verify as fits) \
             before saying a change is done. When the user wants to slice or prepare a print, \
             use the orca_* tools (orca_send_model, orca_plate, orca_presets, orca_config, \

@@ -753,7 +753,7 @@ pub async fn send_chat_message(
             .unwrap_or("claude");
 
         let sys_prompt = format!(
-            "You are editing the OCAD model file at `{file_path}`. Edit that file on disk directly when making changes, and use the `mcp__ocad__*` tools when helpful."
+            "You are editing the OCAD model file at `{file_path}`. Edit that file on disk directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool."
         );
 
         let mut _temp_home_guard: Option<TempDirGuard> = None;

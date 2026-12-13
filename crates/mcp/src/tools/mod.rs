@@ -1,4 +1,5 @@
 pub mod geomdiff;
+pub mod guide;
 pub mod leaktest;
 pub mod meshcheck;
 pub mod orca;
@@ -51,6 +52,7 @@ pub fn dispatch(
         "silhouette" => silhouette::run(renderer, args),
         "xsection" | "cross_section" | "x_section" => xsection::run(renderer, args),
         "view" => view::run(renderer, args),
+        "dsl_guide" => guide::run().map(ToolResult::json),
         "rename" => rename::run(args).map(ToolResult::json),
         "list_projects" => projects::list_projects(renderer, args).map(ToolResult::json),
         "read_project_file" => projects::read_project_file(renderer, args).map(ToolResult::json),
@@ -67,7 +69,7 @@ pub fn dispatch(
         "orca_save_project" => orca::save_project(args).map(ToolResult::json),
         other => {
             return Err(format!(
-            "unknown tool {other:?}; try render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, list_projects, read_project_file, read_chat, search_chats, or orca_*"
+            "unknown tool {other:?}; try dsl_guide, render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, list_projects, read_project_file, read_chat, search_chats, or orca_*"
         ))
         }
     };
@@ -392,6 +394,11 @@ pub fn list(deg: f64) -> Value {
                 true,
                 deg
             )
+        ),
+        tool(
+            "dsl_guide",
+            "How to write an OCAD Model: the DSL's shapes, placement with anchors and attach, what is slow to build and what to build instead, and the check loop. Call it before writing or restructuring a model.",
+            plain_schema(json!({}), vec![])
         ),
         tool(
             "rename",
