@@ -17,6 +17,7 @@ permissions:
 jobs:
   deploy-prod:
     name: Deploy to Prod
+    if: github.actor == github.repository_owner
     runs-on: [self-hosted, ocad]
     steps:
       - name: Wait for CI checks

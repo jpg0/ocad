@@ -20,16 +20,46 @@ concurrency:
 jobs:
   pr-agent:
     if: >-
-      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+      (github.event_name == 'pull_request_target' &&
+        !github.event.pull_request.draft &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login == github.repository_owner) ||
       (github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
         github.event.comment.user.type != 'Bot' &&
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+        github.event.comment.user.login == github.repository_owner &&
         startsWith(github.event.comment.body, '/'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Verify same-repo owner PR
+        id: verify
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        with:
+          script: |
+            const prNumber = Number(process.env.PR_NUMBER);
+            if (!prNumber) {
+              core.setOutput("allowed", "false");
+              return;
+            }
+            const { owner, repo } = context.repo;
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+            const allowed =
+              pr.head.repo?.full_name === `${owner}/${repo}` &&
+              pr.user?.login === owner;
+            core.setOutput("allowed", allowed ? "true" : "false");
+            if (!allowed) {
+              core.info(`Skipping PR #${prNumber}: not a same-repo PR opened by ${owner}.`);
+            }
+
       - name: Review pull request
+        if: steps.verify.outputs.allowed == 'true'
         uses: docker://pragent/pr-agent:0.50.0-github_action
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -56,6 +86,7 @@ jobs:
           pr_reviewer.require_risk_assessment: 'true'
 
       - name: Queue auto-merge evaluation
+        if: steps.verify.outputs.allowed == 'true'
         uses: actions/github-script@v7
         env:
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}

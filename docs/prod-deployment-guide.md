@@ -27,8 +27,8 @@ This guide details how to deploy OCAD web-only on `192.168.1.16` using the same 
               • Publishes `PR Agent - Review` check run and dispatches Auto Merge
                      │
                      ▼
-       [ Auto Merge (`[self-hosted, ocad]`) ]
-              • Squash-merges with `AUTO_MERGE_TOKEN` once CI and PR-Agent pass
+       [ Auto Merge (`ubuntu-latest`) ]
+              • Owner & same-repo PRs only; squash-merges with `AUTO_MERGE_TOKEN` once CI and PR-Agent pass
                      │
                      ▼ (push to `main` or manual `workflow_dispatch`)
        [ Deploy (`[self-hosted, ocad]` on 192.168.1.16) ]
@@ -37,6 +37,16 @@ This guide details how to deploy OCAD web-only on `192.168.1.16` using the same 
               • Copies `docker-compose.prod.yml` to `/data/docker/ocad/docker-compose.yml`
               • Runs `docker compose up -d --remove-orphans`
 ```
+
+### Public Repository Security Guardrails
+
+Because `jpg0/ocad` is a **public** repository:
+
+- **`lbv-ocad` (`[self-hosted, ocad]`) runs only `deploy.yml`**, triggered exclusively by `push` to `main` or manual `workflow_dispatch` with `github.actor == github.repository_owner`. Never attach a `pull_request` workflow to the self-hosted runner.
+- **`pr-agent.yml` runs on `ubuntu-latest`** and strictly checks that the PR is same-repo (`head.repo.full_name == github.repository`) and opened by `jpg0` before calling `OPENCODE_API_KEY`, including on `issue_comment` commands.
+- **`auto-merge.yml` runs on `ubuntu-latest`** and refuses any PR not from `jpg0/ocad` opened by `jpg0`, preventing prompt-injected fork PRs from auto-merging to `main`.
+- **Fine-grained `AUTO_MERGE_TOKEN`:** scope the PAT strictly to `jpg0/ocad` with `Contents: read & write` and `Pull requests: read & write`.
+- **GitHub Actions setting:** under **Settings → Actions → General**, keep **Require approval for all outside collaborators** enabled for fork pull requests.
 
 ### Network Exposure
 

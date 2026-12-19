@@ -25,13 +25,16 @@ permissions:
 
 jobs:
   auto-merge:
-    runs-on: [self-hosted, ocad]
+    runs-on: ubuntu-latest
     if: >-
-      github.event_name != 'check_run' || (
+      (github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'check_run' ||
+        github.actor == github.repository_owner) &&
+      (github.event_name != 'check_run' || (
         (github.event.check_run.conclusion == 'success' || github.event.check_run.name == 'PR Agent - Review') &&
         github.event.check_run.check_suite.head_branch &&
         github.event.check_run.check_suite.head_branch != 'main'
-      )
+      ))
     steps:
       - name: Evaluate and auto-merge PR
         uses: actions/github-script@v7
@@ -91,6 +94,11 @@ jobs:
 
             if (pr.draft) {
               core.info("PR is a draft; skipping.");
+              return;
+            }
+
+            if (pr.head.repo?.full_name !== `${owner}/${repo}` || pr.user?.login !== owner) {
+              core.info("External or non-owner PR; auto-merge refused.");
               return;
             }
 
