@@ -1,0 +1,150 @@
+# Production Deployment Guide: 192.168.1.16
+
+This guide details how to deploy OCAD web-only on `192.168.1.16` using the same rootless self-hosted GitHub Actions runner pattern as Hive: local Docker builds (zero GHCR storage), `1010:1010` ownership, bind-mounted state under `/data/docker/ocad`, and Traefik + Authentik `sso` forward auth.
+
+---
+
+## Environment & Paths
+
+- **Host:** `192.168.1.16`
+- **Access:** SSH (`ssh <user>@192.168.1.16`)
+- **Base Path:** `/data/docker`
+- **Application Path:** `/data/docker/ocad`
+- **Runner Labels:** `self-hosted`, `ocad`
+
+---
+
+## Architecture Overview
+
+```
+[ Pull Request ]
+       │
+       ├──▶ GitHub Actions Linux CI (`ubuntu-latest`)
+       │      • CI / Rust & Engine (OCaml dune + pool tests, cargo clippy, cargo test)
+       │      • CI / Web Frontend & Deploy Config (vite build, compose YAML, Ruby plugin syntax)
+       │
+       └──▶ PR Agent (`ubuntu-latest`, OpenCode Go `deepseek-v4.1-flash`)
+              • Publishes `PR Agent - Review` check run and dispatches Auto Merge
+                     │
+                     ▼
+       [ Auto Merge (`[self-hosted, ocad]`) ]
+              • Squash-merges with `AUTO_MERGE_TOKEN` once CI and PR-Agent pass
+                     │
+                     ▼ (push to `main` or manual `workflow_dispatch`)
+       [ Deploy (`[self-hosted, ocad]` on 192.168.1.16) ]
+              • Waits for CI checks on `push`
+              • Builds `ocad-web:latest` locally with `GIT_HASH=<sha>`
+              • Copies `docker-compose.prod.yml` to `/data/docker/ocad/docker-compose.yml`
+              • Runs `docker compose up -d --remove-orphans`
+```
+
+### Network Exposure
+
+- **`ocad-web`** publishes **no host port**. It joins the external `traefik` Docker network and Traefik routes `https://ocad.services.trillica.com` (behind Authentik `sso`) to `http://ocad-web:3000`.
+- **`ocad-pancakeslicer`** publishes **no host port** and joins only the internal Compose `default` network (`PANCAKE_URL=http://ocad-pancakeslicer:6868`).
+- **Manyfold** runs as a separate stack (like Paperless in Hive) and is referenced via `MANYFOLD_URL` in `.env.prod`.
+
+Add OCAD to `/data/docker/traefik3/config/conf.d/_gen/services.yaml`:
+
+```yaml
+  ocad:
+    url: http://ocad-web:3000
+    local_bypass: false
+```
+
+The `traefik` Docker network must exist before deploying (`docker network create traefik` on a fresh host).
+
+---
+
+## Step 1: Prepare Host Directories & `.env.prod`
+
+On `192.168.1.16`:
+
+```bash
+sudo mkdir -p \
+  /data/docker/ocad/workspace \
+  /data/docker/ocad/data/claude-home \
+  /data/docker/ocad/pancake-data
+
+sudo chown -R 1010:1010 /data/docker/ocad
+sudo chgrp -R docker-services /data/docker/ocad
+sudo chmod -R 2775 /data/docker/ocad
+```
+
+Copy `.env.example` to `/data/docker/ocad/.env.prod`, fill in your values, and lock permissions:
+
+```bash
+cp /path/to/ocad/.env.example /data/docker/ocad/.env.prod
+chmod 600 /data/docker/ocad/.env.prod
+```
+
+| Variable | Notes |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Optional if using OAuth login instead (`docker compose exec ocad-web claude login`, persisted in `/data/docker/ocad/data/claude-home`). |
+| `OCAD_AUTH_TOKEN` | Optional secondary bearer/cookie gate inside `ocad-web`. Usually left empty behind Authentik `sso`. |
+| `OCAD_MAX_CONCURRENT_EXPORTS` | Max concurrent STL/STEP exports (default `2`). |
+| `PANCAKE_TOKEN` | Optional bearer token sent by `ocad-web` and `ocad-mcp` to `ocad-pancakeslicer`. |
+| `ORCA_WEB_BEARER_TOKEN` | Optional bearer token enforced by `ocad-pancakeslicer` itself (match `PANCAKE_TOKEN` if set; leave blank for internal-only zero-login iframe UX). |
+| `MANYFOLD_URL` | Internal URL to the separate Manyfold instance (e.g. `http://manyfold:3214`). |
+| `MANYFOLD_CLIENT_ID` | Doorkeeper OAuth2 client ID from Manyfold (`read`, `write`, `upload` scopes). |
+| `MANYFOLD_CLIENT_SECRET` | Doorkeeper OAuth2 client secret. |
+| `MANYFOLD_OCAD_MIME` | MIME type registered by `deploy/manyfold-plugin` (default `text/x-ocad`). |
+
+Secret variables are loaded **only** via `env_file: .env.prod` (never duplicated in `environment:`), so empty interpolation in the deploy directory cannot override them.
+
+To enable `.ocad` and `.ml` files in your separate Manyfold stack, mount `./deploy/manyfold-plugin:/plugins/ocad:ro` into Manyfold with `PLUGINS_PATH=/plugins` and `MULTIUSER=enabled`. See [deploy/manyfold-plugin/README.md](../deploy/manyfold-plugin/README.md).
+
+---
+
+## Step 2: Install the Self-Hosted GitHub Actions Runner
+
+On `192.168.1.16`, configure a dedicated runner for `jpg0/ocad` under your non-root user (member of `docker` and `docker-services`):
+
+```bash
+mkdir -p ~/actions-runner-ocad && cd ~/actions-runner-ocad
+
+curl -o actions-runner-linux-x64.tar.gz -L https://github.com/actions/runner/releases/download/v2.322.0/actions-runner-linux-x64-2.322.0.tar.gz
+tar xzf ./actions-runner-linux-x64.tar.gz
+
+./config.sh \
+  --url https://github.com/jpg0/ocad \
+  --token <RUNNER_REGISTRATION_TOKEN> \
+  --labels ocad \
+  --unattended
+
+sudo ./svc.sh install
+sudo ./svc.sh start
+```
+
+---
+
+## Step 3: Configure Repository Secrets
+
+Set the two secrets used by `pr-agent.yml` and `auto-merge.yml`:
+
+```bash
+gh secret set OPENCODE_API_KEY -R jpg0/ocad
+gh secret set AUTO_MERGE_TOKEN -R jpg0/ocad
+```
+
+- **`OPENCODE_API_KEY`**: OpenCode Go Console API key (`deepseek-v4.1-flash`, fallback `glm-5.3-flash`). Global region must be enabled in OpenCode Console privacy settings.
+- **`AUTO_MERGE_TOKEN`**: Fine-grained PAT scoped to `jpg0/ocad` with `Contents: read & write` and `Pull requests: read & write`. Required so squash-merges trigger the `push` deploy workflow (`GITHUB_TOKEN` merges do not trigger `push` workflows).
+
+---
+
+## Step 4: First Deploy & Verification
+
+1. Trigger **Actions → Deploy → Run workflow** on `main` (or merge a PR to `main`).
+2. Confirm both containers are healthy:
+
+   ```bash
+   cd /data/docker/ocad
+   docker compose ps
+   docker exec ocad-web curl -fsS http://127.0.0.1:3000/api/health
+   ```
+
+3. Open `https://ocad.services.trillica.com`, confirm Authentik redirects and loads the studio, verify the **Slice** tab loads `/slicer/`, and optionally sign in Claude once if not using `ANTHROPIC_API_KEY`:
+
+   ```bash
+   docker compose exec ocad-web claude login
+   ```

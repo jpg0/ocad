@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 env:
@@ -12,101 +11,9 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    env:
-      CARGO_TARGET_DIR: C:\t
-    steps:
-      - name: Enable Git long paths
-        run: git config --system core.longpaths true
-
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up OCaml
-        uses: ocaml/setup-ocaml@v3
-        with:
-          ocaml-compiler: 5.x
-          dune-cache: true
-
-      - name: Install Dune
-        run: opam install -y dune
-
-      - name: Build and test OCaml Engine
-        working-directory: engine
-        timeout-minutes: 2
-        shell: bash
-        run: |
-          opam exec -- dune build
-          opam exec -- dune test
-          python scripts/pool_smoke.py _build/default/lib
-
-      - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Prefer MSVC link.exe over Cygwin link
-        run: |
-          $msvcLink = (Get-Command link.exe -All | Where-Object { $_.Source -match 'MSVC' } | Select-Object -First 1).Source
-          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$msvcLink" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          (Split-Path $msvcLink) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Restore OCCT and FreeType cache
-        id: occt-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            C:\t\debug\OCCT
-            C:\t\debug\freetype
-          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
-          restore-keys: windows-occt-
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: windows-ci-v1
-          save-if: true
-
-      - name: Build auxiliary Rust binaries
-        env:
-          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
-        run: cargo build -p scad-import -p ocad-mcp
-
-      - name: Save OCCT and FreeType cache
-        if: always() && steps.occt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            C:\t\debug\OCCT
-            C:\t\debug\freetype
-          key: windows-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
-
-      - name: Test Rust crates
-        env:
-          OCCT_FREETYPE_DIR: ${{ github.workspace }}\third_party\freetype
-        run: cargo test -p scad-import -p ocad-mcp -p ocad-desktop
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-
-      - name: Install frontend dependencies
-        working-directory: desktop
-        run: npm ci
-
-      - name: Typecheck and build frontend
-        working-directory: desktop
-        run: npm run build
-
-  macos:
-    runs-on: macos-latest
+  rust-engine:
+    name: CI / Rust & Engine
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -130,6 +37,17 @@ jobs:
           python3 scripts/pool_smoke.py _build/default/lib
           python3 scripts/pool_orphans.py _build/default/lib
 
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            g++ \
+            ninja-build \
+            pkg-config \
+            clang \
+            libclang-dev
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -140,21 +58,20 @@ jobs:
           path: |
             target/OCCT
             target/freetype
-          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
-          restore-keys: macos-occt-
+          key: linux-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+          restore-keys: linux-occt-
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: macos-ci-v1
+          prefix-key: linux-ci-v1
           save-if: true
 
-      - name: Build, lint, and test Rust crates
+      - name: Lint and test Rust workspace
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
         run: |
           cargo clippy --workspace -- -D warnings
-          cargo build -p scad-import -p kernel-host
           cargo test --workspace
 
       - name: Save OCCT and FreeType cache
@@ -164,7 +81,14 @@ jobs:
           path: |
             target/OCCT
             target/freetype
-          key: macos-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+          key: linux-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+
+  web-config:
+    name: CI / Web Frontend & Deploy Config
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -180,3 +104,9 @@ jobs:
       - name: Typecheck and build frontend
         working-directory: desktop
         run: npm run build
+
+      - name: Validate Compose YAML and Manyfold plugin Ruby syntax
+        run: |
+          ruby -ryaml -e 'YAML.load_file("docker-compose.yml")'
+          ruby -ryaml -e 'YAML.load_file("docker-compose.prod.yml")'
+          find deploy/manyfold-plugin -name '*.rb' -exec ruby -c {} +

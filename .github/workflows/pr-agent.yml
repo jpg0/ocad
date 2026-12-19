@@ -1,0 +1,75 @@
+name: PR Agent
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  checks: write
+  actions: write
+
+concurrency:
+  group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  pr-agent:
+    if: >-
+      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        github.event.comment.user.type != 'Bot' &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+        startsWith(github.event.comment.body, '/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Review pull request
+        uses: docker://pragent/pr-agent:0.50.0-github_action
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI__KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENAI__API_BASE: https://opencode.ai/inference/go/openai/v1
+          LITELLM.EXTRA_HEADERS: '{"x-opencode-session": "pr-agent-ocad-${{ github.event.pull_request.number || github.event.issue.number }}"}'
+          config.model: openai/deepseek-v4.1-flash
+          config.fallback_models: '["openai/glm-5.3-flash"]'
+          config.custom_model_max_tokens: '200000'
+          config.max_model_tokens: '100000'
+          config.ai_timeout: '180'
+          config.num_retries: '1'
+          pr_reviewer.enable_large_pr_chunking: 'true'
+          pr_reviewer.max_number_of_calls: '3'
+          config.patch_extra_lines_before: '8'
+          config.patch_extra_lines_after: '4'
+          github.publish_as_check_run: 'true'
+          github.ignore_bot_pr: 'false'
+          github_action_config.auto_review: 'true'
+          github_action_config.auto_describe: 'false'
+          github_action_config.auto_improve: 'false'
+          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'
+          pr_reviewer.require_merge_recommendation: 'true'
+          pr_reviewer.require_risk_assessment: 'true'
+
+      - name: Queue auto-merge evaluation
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        with:
+          script: |
+            if (!process.env.PR_NUMBER) {
+              core.info("No pull request number in the event; skipping.");
+              return;
+            }
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: "auto-merge.yml",
+              ref: "main",
+              inputs: { pr_number: String(process.env.PR_NUMBER) },
+            });
+            core.info(`Queued Auto Merge for PR #${process.env.PR_NUMBER}.`);

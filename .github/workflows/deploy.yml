@@ -1,0 +1,114 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  checks: read
+  statuses: read
+
+jobs:
+  deploy-prod:
+    name: Deploy to Prod
+    runs-on: [self-hosted, ocad]
+    steps:
+      - name: Wait for CI checks
+        if: github.event_name == 'push'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const required = [
+              "CI / Rust & Engine",
+              "CI / Web Frontend & Deploy Config",
+            ];
+            const maxAttempts = 150;
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+              const { data: checks } = await github.rest.checks.listForRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: context.sha,
+                per_page: 100,
+              });
+
+              const results = required.map((name) => {
+                const matching = checks.check_runs
+                  .filter((r) => r.name === name)
+                  .sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
+                const run = matching.at(-1);
+                if (!run) {
+                  return { name, state: "missing" };
+                }
+                if (run.status !== "completed") {
+                  return { name, state: "pending" };
+                }
+                return {
+                  name,
+                  state: run.conclusion === "success" ? "success" : run.conclusion || "failure",
+                };
+              });
+
+              const failed = results.filter(
+                (r) =>
+                  r.state === "failure" ||
+                  r.state === "cancelled" ||
+                  r.state === "timed_out" ||
+                  r.state === "action_required"
+              );
+              if (failed.length > 0) {
+                core.setFailed(
+                  `CI checks failed on ${context.sha}: ${failed.map((f) => `${f.name} (${f.state})`).join(", ")}`
+                );
+                return;
+              }
+
+              if (results.every((r) => r.state === "success")) {
+                core.info(
+                  `All CI checks passed on ${context.sha}: ${results.map((r) => r.name).join(", ")}`
+                );
+                return;
+              }
+
+              core.info(
+                `Waiting for CI checks (${attempt}/${maxAttempts}): ${results.map((r) => `${r.name}=${r.state}`).join(", ")}`
+              );
+              await new Promise((resolve) => setTimeout(resolve, 10000));
+            }
+
+            core.setFailed(
+              `Timed out after 25 minutes waiting for CI checks on ${context.sha}`
+            );
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Ensure Host Directory Structure
+        run: |
+          mkdir -p /data/docker/ocad/workspace /data/docker/ocad/data /data/docker/ocad/data/claude-home /data/docker/ocad/pancake-data
+          chgrp docker-services /data/docker/ocad/workspace && chmod 2775 /data/docker/ocad/workspace \
+            || echo "::warning::Could not make /data/docker/ocad/workspace group-writable: see docs/prod-deployment-guide.md"
+          chgrp docker-services /data/docker/ocad/data && chmod 2775 /data/docker/ocad/data \
+            || echo "::warning::Could not make /data/docker/ocad/data group-writable: see docs/prod-deployment-guide.md"
+          chgrp docker-services /data/docker/ocad/data/claude-home && chmod 2775 /data/docker/ocad/data/claude-home \
+            || echo "::warning::Could not make /data/docker/ocad/data/claude-home group-writable: see docs/prod-deployment-guide.md"
+          chgrp docker-services /data/docker/ocad/pancake-data && chmod 2775 /data/docker/ocad/pancake-data \
+            || echo "::warning::Could not make /data/docker/ocad/pancake-data group-writable: see docs/prod-deployment-guide.md"
+
+      - name: Deploy Production Containers (Local Build, Zero GHCR Storage)
+        env:
+          GIT_HASH: ${{ github.sha }}
+          UID: '1010'
+          GID: '1010'
+        run: |
+          docker compose -f docker-compose.prod.yml build
+          cp docker-compose.prod.yml /data/docker/ocad/docker-compose.yml
+          cd /data/docker/ocad
+          docker compose up -d --remove-orphans

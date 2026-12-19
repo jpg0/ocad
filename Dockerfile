@@ -56,6 +56,10 @@ RUN npm run build
 
 FROM debian:bookworm-slim AS runtime
 
+ARG OCAD_UID=1010
+ARG OCAD_GID=1010
+ARG GIT_HASH=""
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -71,15 +75,16 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && npm install -g @anthropic-ai/claude-code \
     && npm cache clean --force
 
-RUN groupadd --gid 1000 ocad \
-    && useradd --uid 1000 --gid 1000 --create-home --home-dir /data/claude-home --shell /bin/sh ocad
+RUN groupadd --gid "${OCAD_GID}" ocad \
+    && useradd --uid "${OCAD_UID}" --gid "${OCAD_GID}" --create-home --home-dir /data/claude-home --shell /bin/sh ocad
 
 COPY --from=rust-builder /out/bin/ /app/bin/
 COPY --from=engine-builder /home/opam/out/engine /app/engine
 COPY --from=web-builder /src/desktop/dist /app/web
 
 RUN mkdir -p /workspace /data/claude-home \
-    && chown -R ocad:ocad /workspace /data /app
+    && chown -R ocad:ocad /workspace /data /app \
+    && chmod -R a+rX /app
 
 ENV OCAD_LISTEN=0.0.0.0:3000 \
     OCAD_WORKSPACE_DIR=/workspace \
@@ -88,7 +93,8 @@ ENV OCAD_LISTEN=0.0.0.0:3000 \
     OCAD_ENGINE=/app/engine/serve.bc.exe \
     OCAD_LIB=/app/engine/lib \
     OCAD_MCP=/app/bin/ocad-mcp \
-    HOME=/data/claude-home
+    HOME=/data/claude-home \
+    GIT_HASH=${GIT_HASH}
 
 USER ocad
 

@@ -1,0 +1,22 @@
+[pr_reviewer]
+require_risk_assessment = true
+require_tests_review = true
+require_security_review = true
+num_max_findings = 8
+extra_instructions = """
+OCAD is a code-first web CAD studio powered by an OCaml Modelling DSL, a Rust OpenCascade kernel,
+an Axum web server, a Vite/CodeMirror/Three.js frontend, PancakeSlicer proxy integration, and
+optional Manyfold sync. Read AGENTS.md before judging a change: it specifies CONTEXT.md for domain
+terms, docs/adr/0001-architecture.md for architecture decisions, and the strict rule of zero code
+comments in source files we own. Flag only defects a maintainer must fix before merge: incorrect
+geometry or fidelity reporting, workspace path-traversal or secret-leak bugs, broken
+PancakeSlicer/Manyfold sync or auth behavior, code comments added to owned source files, and
+behaviour changes without tests. Do not flag formatting or naming preferences; CI enforces clippy
+and tests.
+
+Merge recommendation: answer "No concerns found" unless you found a defect a maintainer must fix
+before merge. The size of the change, the review effort and a Medium risk level are not reasons for
+"Needs review" on their own. Use "Needs review" only when something you could not verify makes a
+maintainer's look necessary, and "Changes required" when you found a defect. Never answer
+"No concerns found" for a change you rate High risk.
+"""
