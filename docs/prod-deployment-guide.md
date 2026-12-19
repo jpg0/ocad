@@ -23,12 +23,12 @@ This guide details how to deploy OCAD web-only on `192.168.1.16` using the same 
        │      • CI / Rust & Engine (OCaml dune + pool tests, cargo clippy, cargo test)
        │      • CI / Web Frontend & Deploy Config (vite build, compose YAML, Ruby plugin syntax)
        │
-       └──▶ PR Agent (`ubuntu-latest`, OpenCode Go `deepseek-v4.1-flash`)
-              • Publishes `PR Agent - Review` check run and dispatches Auto Merge
+       └──▶ PR Agent (`ubuntu-latest`, OpenCode Go via GitHub OIDC)
+              • Publishes `PR Agent - Review` and `PR Agent - Gate` check runs
                      │
                      ▼
-       [ Auto Merge (`ubuntu-latest`) ]
-              • Owner & same-repo PRs only; squash-merges with `AUTO_MERGE_TOKEN` once CI and PR-Agent pass
+       [ GitHub Native Auto-merge (`main-ci-and-pr-agent-gate` ruleset) ]
+              • Squash-merges as your user when CI + `PR Agent - Gate` pass (no PAT needed)
                      │
                      ▼ (push to `main` or manual `workflow_dispatch`)
        [ Deploy (`[self-hosted, ocad]` on 192.168.1.16) ]
@@ -43,9 +43,9 @@ This guide details how to deploy OCAD web-only on `192.168.1.16` using the same 
 Because `jpg0/ocad` is a **public** repository:
 
 - **`lbv-ocad` (`[self-hosted, ocad]`) runs only `deploy.yml`**, triggered exclusively by `push` to `main` or manual `workflow_dispatch` with `github.actor == github.repository_owner`. Never attach a `pull_request` workflow to the self-hosted runner.
-- **`pr-agent.yml` runs on `ubuntu-latest`** and strictly checks that the PR is same-repo (`head.repo.full_name == github.repository`) and opened by `jpg0` before calling `OPENCODE_API_KEY`, including on `issue_comment` commands.
-- **`auto-merge.yml` runs on `ubuntu-latest`** and refuses any PR not from `jpg0/ocad` opened by `jpg0`, preventing prompt-injected fork PRs from auto-merging to `main`.
-- **Fine-grained `AUTO_MERGE_TOKEN`:** scope the PAT strictly to `jpg0/ocad` with `Contents: read & write` and `Pull requests: read & write`.
+- **`pr-agent.yml` runs on `ubuntu-latest`** and strictly checks that the PR is same-repo (`head.repo.full_name == github.repository`) and opened by `jpg0` before performing OpenCode OIDC token exchange or publishing `PR Agent - Gate`, including on `issue_comment` commands.
+- **Native GitHub Auto-merge:** replaces any PAT-based merge workflow. Enable auto-merge on a PR in the UI or via `gh pr merge --auto --squash`; because your user enabled it, GitHub triggers `deploy.yml` on merge to `main` and deletes the branch automatically.
+- **Branch ruleset (`main-ci-and-pr-agent-gate`):** requires `CI / Rust & Engine`, `CI / Web Frontend & Deploy Config`, and `PR Agent - Gate` before merging (with repository admin bypass).
 - **GitHub Actions setting:** under **Settings → Actions → General**, keep **Require approval for all outside collaborators** enabled for fork pull requests.
 
 ### Network Exposure
@@ -145,17 +145,15 @@ systemctl --user enable --now actions-runner-ocad.service
 
 ---
 
-## Step 3: Configure Repository Secrets
+## Step 3: Repository Secrets & GitHub Settings
 
-`pr-agent.yml` authenticates to OpenCode Go using **GitHub OIDC token exchange** (`id-token: write`), so **no static `OPENCODE_API_KEY` secret is stored in GitHub**. Global region must still be enabled in OpenCode Console privacy settings.
+**Zero repository secrets are required:**
 
-Only one repository secret is needed (for `auto-merge.yml`):
-
-```bash
-gh secret set AUTO_MERGE_TOKEN -R jpg0/ocad
-```
-
-- **`AUTO_MERGE_TOKEN`**: Fine-grained PAT scoped to `jpg0/ocad` with `Contents: read & write` and `Pull requests: read & write`. Required so squash-merges trigger the `push` deploy workflow (`GITHUB_TOKEN` merges do not trigger `push` workflows).
+- `pr-agent.yml` authenticates to OpenCode Go using **GitHub OIDC token exchange** (`id-token: write`). Global region must still be enabled in OpenCode Console privacy settings.
+- Merging uses **GitHub's native Auto-merge** instead of a PAT. On `jpg0/ocad`:
+  - `allow_auto_merge: true` and `delete_branch_on_merge: true`
+  - Branch ruleset **`main-ci-and-pr-agent-gate`** requiring `CI / Rust & Engine`, `CI / Web Frontend & Deploy Config`, and `PR Agent - Gate`
+- When opening a PR, click **Enable auto-merge** (or run `gh pr merge --auto --squash`). GitHub merges it as your user once all three checks pass, which triggers `deploy.yml`.
 
 ---
 

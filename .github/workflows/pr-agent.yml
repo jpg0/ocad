@@ -12,7 +12,6 @@ permissions:
   issues: write
   pull-requests: write
   checks: write
-  actions: write
 
 concurrency:
   group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
@@ -55,6 +54,7 @@ jobs:
               pr.head.repo?.full_name === `${owner}/${repo}` &&
               pr.user?.login === owner;
             core.setOutput("allowed", allowed ? "true" : "false");
+            core.setOutput("head_sha", pr.head.sha);
             if (!allowed) {
               core.info(`Skipping PR #${prNumber}: not a same-repo PR opened by ${owner}.`);
             }
@@ -102,22 +102,110 @@ jobs:
           pr_reviewer.require_merge_recommendation: 'true'
           pr_reviewer.require_risk_assessment: 'true'
 
-      - name: Queue auto-merge evaluation
+      - name: Publish PR Agent gate
         if: steps.verify.outputs.allowed == 'true'
         uses: actions/github-script@v7
         env:
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
         with:
           script: |
-            if (!process.env.PR_NUMBER) {
-              core.info("No pull request number in the event; skipping.");
+            const prNumber = Number(process.env.PR_NUMBER);
+            const { owner, repo } = context.repo;
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+            const headSha = pr.head.sha;
+
+            async function publish(cleared, title, summary) {
+              await github.rest.checks.create({
+                owner,
+                repo,
+                name: "PR Agent - Gate",
+                head_sha: headSha,
+                status: "completed",
+                conclusion: cleared ? "success" : "failure",
+                output: { title, summary },
+              });
+            }
+
+            if ((pr.labels ?? []).some((l) => l.name === "Possible security concern")) {
+              await publish(
+                false,
+                "Blocked by security label",
+                "PR Agent applied the 'Possible security concern' label; human review required."
+              );
               return;
             }
-            await github.rest.actions.createWorkflowDispatch({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: "auto-merge.yml",
-              ref: "main",
-              inputs: { pr_number: String(process.env.PR_NUMBER) },
-            });
-            core.info(`Queued Auto Merge for PR #${process.env.PR_NUMBER}.`);
+
+            let agentRun = null;
+            for (let i = 1; i <= 6; i++) {
+              const { data: checks } = await github.rest.checks.listForRef({
+                owner,
+                repo,
+                ref: headSha,
+                per_page: 100,
+              });
+              const runs = checks.check_runs
+                .filter((r) => r.name === "PR Agent - Review")
+                .sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
+              const latest = runs.at(-1);
+              if (latest && latest.status === "completed") {
+                agentRun = latest;
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 2000));
+            }
+
+            if (!agentRun) {
+              await publish(
+                false,
+                "Review check missing",
+                "No completed 'PR Agent - Review' check run was found on this commit."
+              );
+              return;
+            }
+
+            if (
+              ["failure", "cancelled", "timed_out", "action_required", "stale"].includes(
+                agentRun.conclusion
+              )
+            ) {
+              await publish(
+                false,
+                `Review ${agentRun.conclusion}`,
+                `PR Agent - Review ended with conclusion '${agentRun.conclusion}'.`
+              );
+              return;
+            }
+
+            function mergeDecision(text) {
+              const verdict = text
+                .match(
+                  /Merge recommendation\s*(?:<\/strong>)?\s*:\s*(?:<[^>]+>\s*)*(No concerns found|Needs review|Changes required)/i
+                )?.[1]
+                ?.toLowerCase();
+              if (!verdict) return { merge: false, reason: "no merge recommendation" };
+              if (verdict === "changes required") return { merge: false, reason: "PR Agent requires changes" };
+              const risk = text
+                .match(/Risk level\s*(?:<\/strong>)?\s*:\s*(?:<[^>]+>\s*)*(Low|Medium|High)/i)?.[1]
+                ?.toLowerCase();
+              if (risk === "high") return { merge: false, reason: `PR Agent rates the risk High (recommendation '${verdict}')` };
+              if (verdict === "no concerns found") return { merge: true, reason: "PR Agent found no concerns" };
+              const noIssues = /<strong>\s*No major issues detected\s*<\/strong>/.test(text) && !/Recommended focus areas/i.test(text);
+              const noSecurityConcerns = /<strong>\s*No security concerns identified\s*<\/strong>/.test(text) && !/Security concerns(?!\s+identified)/.test(text);
+              if (risk && noIssues && noSecurityConcerns) {
+                return { merge: true, reason: `PR Agent asked for a look but found no issues or security concerns (risk ${risk})` };
+              }
+              return { merge: false, reason: `PR Agent recommends '${verdict}'${risk ? ` (risk ${risk})` : ""} and its review names an issue or a security concern, or does not say it found none` };
+            }
+
+            const reviewText = `${agentRun.output?.summary ?? ""}\n${agentRun.output?.text ?? ""}`;
+            const decision = mergeDecision(reviewText);
+            await publish(
+              decision.merge,
+              decision.merge ? "PR Agent cleared" : "Human review required",
+              decision.reason
+            );
+            core.info(`PR Agent - Gate: ${decision.merge ? "success" : "failure"} (${decision.reason})`);
