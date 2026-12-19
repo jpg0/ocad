@@ -1,0 +1,336 @@
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Map, Value};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::model::{spec_from_tool_args, Renderer};
+use crate::pancake::client::{slice_id, PancakeClient};
+use crate::pancake::http::url_encode;
+use crate::tools::{backend, boolean, integer, optional_number, RenderedImage, ToolResult};
+
+const DEFAULT_SLICE_DEG: f64 = 2.0;
+const DEFAULT_SLICE_TIMEOUT: usize = 300;
+
+fn required_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("missing required string `{key}`"))
+}
+
+fn optional_str<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn safe_stem(label: &str) -> String {
+    let base = Path::new(label)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "model".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn unique_stamp() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn slice_deg(args: &Map<String, Value>) -> Result<f64> {
+    let value = optional_number(args, "deg")?.unwrap_or(DEFAULT_SLICE_DEG);
+    if !value.is_finite() || value <= 0.0 {
+        bail!("deg must be positive");
+    }
+    Ok(value)
+}
+
+fn export_model_bytes(
+    renderer: &mut Renderer,
+    args: &Map<String, Value>,
+    format: &str,
+) -> Result<(String, Vec<u8>)> {
+    let spec = spec_from_tool_args(args)?;
+    let deg = slice_deg(args)?;
+    let bk = backend(renderer, args)?;
+    match format {
+        "stl" => {
+            let rendered = renderer.render(&spec, deg, bk)?;
+            let mesh = &rendered.evaluation.mesh;
+            if mesh.triangles.is_empty() {
+                bail!("model {} produced an empty mesh", spec.label);
+            }
+            Ok((spec.label, kernel_host::stl::binary_stl(mesh)))
+        }
+        "step" => {
+            let prepared = renderer.prepare(&spec, deg)?;
+            let temp_path = std::env::temp_dir().join(format!(
+                "ocad-pancake-{}-{}.step",
+                std::process::id(),
+                unique_stamp()
+            ));
+            let path_str = temp_path.to_string_lossy().to_string();
+            let export_result = kernel_host::export_step(bk, &prepared.tree, &path_str);
+            if let Err(err) = export_result {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(err).context("exporting model to STEP");
+            }
+            let read_result = std::fs::read(&temp_path)
+                .with_context(|| format!("reading exported STEP {}", temp_path.display()));
+            let _ = std::fs::remove_file(&temp_path);
+            let bytes = read_result?;
+            Ok((spec.label, bytes))
+        }
+        other => bail!("unsupported format {other:?}; expected \"stl\" or \"step\""),
+    }
+}
+
+pub fn status(args: &Map<String, Value>) -> Result<Value> {
+    let client = PancakeClient::connect()?;
+    let printer = optional_str(args, "printer");
+    let health = client.healthz()?;
+    let mut warnings = Vec::new();
+
+    let printers = match client.printers() {
+        Ok(v) => v,
+        Err(err) => {
+            warnings.push(format!("printers: {err:#}"));
+            Value::Null
+        }
+    };
+    let processes = match client.processes() {
+        Ok(v) => v,
+        Err(err) => {
+            warnings.push(format!("processes: {err:#}"));
+            Value::Null
+        }
+    };
+    let filaments = match client.filaments() {
+        Ok(v) => v,
+        Err(err) => {
+            warnings.push(format!("filaments: {err:#}"));
+            Value::Null
+        }
+    };
+    let methods = match client.methods(printer) {
+        Ok(v) => v,
+        Err(err) => {
+            warnings.push(format!("methods: {err:#}"));
+            Value::Null
+        }
+    };
+
+    Ok(json!({
+        "ok": true,
+        "health": health,
+        "printers": printers,
+        "processes": processes,
+        "filaments": filaments,
+        "methods": methods,
+        "warnings": warnings,
+    }))
+}
+
+pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value> {
+    let client = PancakeClient::connect()?;
+    let sha256 = if let Some(existing) = optional_str(args, "sha256") {
+        existing.to_string()
+    } else {
+        let format = optional_str(args, "format")
+            .unwrap_or("stl")
+            .to_ascii_lowercase();
+        let (_label, bytes) = export_model_bytes(renderer, args, &format)?;
+        let uploaded = client.upload_file(&bytes)?;
+        uploaded
+            .get("sha256")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .context("PancakeSlicer upload response missing `sha256`")?
+    };
+
+    let mut spec = Map::new();
+    spec.insert("files".to_string(), json!([sha256]));
+    for key in ["printer", "process", "filaments", "method", "output", "settings"] {
+        if let Some(value) = args.get(key) {
+            if !value.is_null() {
+                spec.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+
+    let timeout = integer(args, "timeout", DEFAULT_SLICE_TIMEOUT)? as u64;
+    let result = client.slice_and_wait(&Value::Object(spec), timeout)?;
+    let job_id = slice_id(&result).map(str::to_string);
+
+    Ok(json!({
+        "ok": true,
+        "job_id": job_id,
+        "sha256": sha256,
+        "result": result,
+    }))
+}
+
+pub fn inspect(args: &Map<String, Value>) -> Result<Value> {
+    let client = PancakeClient::connect()?;
+    let job_id = required_str(args, "job_id")?;
+    let compare_to = optional_str(args, "compare_to");
+    client.inspect_slice(job_id, compare_to)
+}
+
+pub fn render(args: &Map<String, Value>) -> Result<ToolResult> {
+    let client = PancakeClient::connect()?;
+    let job_id = required_str(args, "job_id")?;
+    let mut query_parts = Vec::new();
+    for key in [
+        "mode",
+        "layer",
+        "z",
+        "color_by",
+        "show_travels",
+        "zoom",
+        "compare_to",
+    ] {
+        if let Some(value) = args.get(key) {
+            let encoded = match value {
+                Value::Null => continue,
+                Value::String(s) if !s.trim().is_empty() => url_encode(s.trim()),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => continue,
+            };
+            query_parts.push(format!("{key}={encoded}"));
+        }
+    }
+    let query = query_parts.join("&");
+    let png = client.render_slice(job_id, &query)?;
+
+    Ok(ToolResult {
+        value: json!({
+            "ok": true,
+            "job_id": job_id,
+            "query": query,
+            "bytes": png.len(),
+        }),
+        images: vec![RenderedImage {
+            mime: "image/png",
+            data: png,
+        }],
+    })
+}
+
+pub fn printers(args: &Map<String, Value>) -> Result<Value> {
+    let action = required_str(args, "action")?;
+    let client = PancakeClient::connect()?;
+    match action {
+        "list" => client.api_passthrough("GET", "/api/v1/printers", None),
+        "status" => {
+            let path = match optional_str(args, "printer_id") {
+                Some(id) => format!("/api/v1/printers/{}/status", url_encode(id)),
+                None => "/api/v1/printers/status".to_string(),
+            };
+            client.api_passthrough("GET", &path, None)
+        }
+        "preflight" => {
+            let path = match optional_str(args, "printer_id") {
+                Some(id) => format!("/api/v1/printers/{}/preflight", url_encode(id)),
+                None => "/api/v1/printers/preflight".to_string(),
+            };
+            let body = args.get("body");
+            client.api_passthrough("POST", &path, body)
+        }
+        "send" => {
+            if !boolean(args, "confirm", false)? {
+                bail!("action \"send\" requires `confirm: true`");
+            }
+            let path = match optional_str(args, "printer_id") {
+                Some(id) => format!("/api/v1/printers/{}/send", url_encode(id)),
+                None => "/api/v1/printers/send".to_string(),
+            };
+            let body = args.get("body");
+            client.api_passthrough("POST", &path, body)
+        }
+        "control" => {
+            if !boolean(args, "confirm", false)? {
+                bail!("action \"control\" requires `confirm: true`");
+            }
+            let path = match optional_str(args, "printer_id") {
+                Some(id) => format!("/api/v1/printers/{}/control", url_encode(id)),
+                None => "/api/v1/printers/control".to_string(),
+            };
+            let body = args.get("body");
+            client.api_passthrough("POST", &path, body)
+        }
+        other => bail!(
+            "unknown slicer_printers action {other:?}; expected list, status, preflight, send or control"
+        ),
+    }
+}
+
+pub fn send_to_plate(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value> {
+    let (label, bytes) = export_model_bytes(renderer, args, "stl")?;
+    let stem = safe_stem(&label);
+    let stamp = unique_stamp();
+    let asset_key = optional_str(args, "asset_key")
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{stem}-{stamp}.stl"));
+    let project_id = optional_str(args, "project_id")
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{stem}-{stamp}"));
+    let session_id = optional_str(args, "session_id")
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("ocad-mcp-{stamp}"));
+
+    let client = PancakeClient::connect()?;
+    let _ = client.put_asset(&asset_key, &bytes)?;
+
+    let project_body = json!({
+        "id": project_id,
+        "name": stem,
+        "assets": [{ "key": asset_key, "name": format!("{stem}.stl"), "bytes": bytes.len() }],
+    });
+
+    let lease_warning = match client.take_lease(&project_id, &session_id) {
+        Ok(_) => None,
+        Err(err) => Some(format!("take_lease failed: {err:#}")),
+    };
+
+    let put_warning = match client.put_project(&project_id, &project_body, &session_id) {
+        Ok(_) => None,
+        Err(err) => Some(format!(
+            "model bytes were uploaded as asset {asset_key:?}, but creating/updating project {project_id:?} failed: {err:#}"
+        )),
+    };
+
+    let mut response = json!({
+        "ok": true,
+        "project_id": project_id,
+        "slicer_url": format!("/slicer/p/{project_id}"),
+        "asset_key": asset_key,
+        "bytes": bytes.len(),
+    });
+
+    if let Some(warning) = put_warning.or(lease_warning) {
+        response["warning"] = json!(warning);
+    }
+
+    Ok(response)
+}

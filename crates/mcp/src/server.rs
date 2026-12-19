@@ -86,10 +86,10 @@ pub fn serve_with(
                                 what a change did to the solid, section to see gaps and thin walls, \
                                 leaktest to find where a basin stops holding, silhouette to see \
                                 the top, front and end outlines, xsection to produce cross-section images, \
-                                and view to produce shaded images from any direction, and rename to rename a model file in place. Use the orca_* tools \
-                                (orca_send_model, orca_plate, orca_presets, orca_config, orca_slice, \
-                                orca_preview, orca_printer, orca_save_project, orca_status) to hand models \
-                                off to a running OrcaSlicer MCP build, slice them, and inspect printer status."
+                                and view to produce shaded images from any direction, and rename to rename a model file in place. Use the slicer_* tools \
+                                (slicer_status, slicer_slice, slicer_inspect, slicer_render, \
+                                slicer_printers, slicer_send_to_plate) to slice models, inspect and \
+                                render toolpaths, manage printers, and upload models to PancakeSlicer."
                         }),
                     )
                 }

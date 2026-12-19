@@ -1,5 +1,5 @@
 use anyhow::{anyhow, bail, Context, Result};
-use kernel_host::geometry::{Request, Tessellation, Tree};
+use kernel_host::geometry::{Op, Request, Tessellation, Tree};
 use kernel_host::kernel::Evaluation;
 use kernel_host::Backend;
 use serde_json::{Map, Value};
@@ -364,6 +364,7 @@ impl Renderer {
         }
         let start = Instant::now();
         let mut prepared = self.prepare(spec, deg)?;
+        resolve_step_imports(&mut prepared.tree, &spec.base_dir)?;
         let hulls = crate::treeops::hulls_over_spheres(&prepared.tree);
         if hulls > 0 {
             prepared.warnings.push(format!(
@@ -470,6 +471,47 @@ impl Renderer {
             ),
         }
     }
+}
+
+fn resolve_step_imports(tree: &mut Tree, base_dir: &Path) -> Result<()> {
+    let workspace_canon = std::env::var_os("OCAD_WORKSPACE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .map(|ws| {
+            ws.canonicalize()
+                .with_context(|| format!("canonicalizing workspace {}", ws.display()))
+        })
+        .transpose()?;
+
+    for op in tree.nodes.values_mut() {
+        if let Op::StepImport { path } = op {
+            let candidate = {
+                let raw = Path::new(path.as_str());
+                if raw.is_absolute() {
+                    raw.to_path_buf()
+                } else {
+                    base_dir.join(raw)
+                }
+            };
+            let resolved = if let Some(ref ws_canon) = workspace_canon {
+                let canon = candidate
+                    .canonicalize()
+                    .with_context(|| format!("cannot resolve STEP import {}", candidate.display()))?;
+                if !canon.starts_with(ws_canon) {
+                    bail!(
+                        "STEP import {} escapes workspace {}",
+                        candidate.display(),
+                        ws_canon.display()
+                    );
+                }
+                canon
+            } else {
+                candidate.canonicalize().unwrap_or(candidate)
+            };
+            *path = resolved.to_string_lossy().to_string();
+        }
+    }
+    Ok(())
 }
 
 fn cache_key(spec: &ModelSpec, deg: f64, backend: Backend) -> u64 {

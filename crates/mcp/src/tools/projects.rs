@@ -117,10 +117,12 @@ pub fn list_projects(renderer: &Renderer, args: &Map<String, Value>) -> Result<V
     }
 
     if include_default_dir {
-        if let Some(home) = home_dir() {
-            let default_dir = home.join("Documents").join("OCAD").join("projects");
-            if default_dir.is_dir() {
-                scan_directory(&default_dir, &mut seen, &mut items);
+        let default_dir = workspace_dir().or_else(|| {
+            home_dir().map(|home| home.join("Documents").join("OCAD").join("projects"))
+        });
+        if let Some(dir) = default_dir {
+            if dir.is_dir() {
+                scan_directory(&dir, &mut seen, &mut items);
             }
         }
     }
@@ -153,6 +155,17 @@ pub fn read_project_file(renderer: &Renderer, args: &Map<String, Value>) -> Resu
         bail!(
             "refusing to read {path_str}: only indexed projects or .ocad/.ml/.scad files may be read"
         );
+    }
+
+    if let Some(ws) = workspace_dir() {
+        let ws_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| canonical_key(&ws));
+        let target_canon = std::fs::canonicalize(path).unwrap_or_else(|_| canonical_key(path));
+        if !target_canon.starts_with(&ws_canon) {
+            bail!(
+                "refusing to read {path_str}: path is outside workspace {}",
+                ws_canon.display()
+            );
+        }
     }
 
     let disk_exists = path.exists();
@@ -702,6 +715,12 @@ fn format_iso8601(epoch_secs: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn workspace_dir() -> Option<PathBuf> {
+    std::env::var_os("OCAD_WORKSPACE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 fn home_dir() -> Option<PathBuf> {

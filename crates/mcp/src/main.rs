@@ -2,7 +2,7 @@ mod engine;
 mod image;
 mod mesh;
 mod model;
-mod orca;
+mod pancake;
 mod server;
 mod silhouette;
 mod tools;
@@ -37,8 +37,8 @@ OPTIONS:
 Without --exec this speaks the Model Context Protocol on stdin/stdout.
 
 The tools are: render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view,
-rename, list_projects, read_project_file, read_chat, search_chats, orca_status, orca_send_model,
-orca_plate, orca_presets, orca_config, orca_slice, orca_preview, orca_printer, orca_save_project.
+rename, list_projects, read_project_file, read_chat, search_chats, slicer_status, slicer_slice,
+slicer_inspect, slicer_render, slicer_printers, slicer_send_to_plate.
 ";
 
 fn main() -> ExitCode {

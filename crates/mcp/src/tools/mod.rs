@@ -3,7 +3,7 @@ pub mod geomdiff;
 pub mod guide;
 pub mod leaktest;
 pub mod meshcheck;
-pub mod orca;
+pub mod pancake;
 pub mod projects;
 pub mod rename;
 pub mod render;
@@ -60,18 +60,15 @@ pub fn dispatch(
         "read_project_file" => projects::read_project_file(renderer, args).map(ToolResult::json),
         "read_chat" => projects::read_chat(renderer, args).map(ToolResult::json),
         "search_chats" => projects::search_chats(renderer, args).map(ToolResult::json),
-        "orca_status" => orca::status(args).map(ToolResult::json),
-        "orca_send_model" => orca::send_model(renderer, args).map(ToolResult::json),
-        "orca_plate" => orca::plate(args).map(ToolResult::json),
-        "orca_presets" => orca::presets(args).map(ToolResult::json),
-        "orca_config" => orca::config(args).map(ToolResult::json),
-        "orca_slice" => orca::slice(args).map(ToolResult::json),
-        "orca_preview" => orca::preview(args),
-        "orca_printer" => orca::printer(args).map(ToolResult::json),
-        "orca_save_project" => orca::save_project(args).map(ToolResult::json),
+        "slicer_status" => pancake::status(args).map(ToolResult::json),
+        "slicer_slice" => pancake::slice(renderer, args).map(ToolResult::json),
+        "slicer_inspect" => pancake::inspect(args).map(ToolResult::json),
+        "slicer_render" => pancake::render(args),
+        "slicer_printers" => pancake::printers(args).map(ToolResult::json),
+        "slicer_send_to_plate" => pancake::send_to_plate(renderer, args).map(ToolResult::json),
         other => {
             return Err(format!(
-            "unknown tool {other:?}; try dsl_guide, request_feature, render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, list_projects, read_project_file, read_chat, search_chats, or orca_*"
+            "unknown tool {other:?}; try dsl_guide, request_feature, render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, list_projects, read_project_file, read_chat, search_chats, or slicer_*"
         ))
         }
     };
@@ -428,112 +425,92 @@ pub fn list(deg: f64) -> Value {
             )
         ),
         tool(
-            "orca_status",
-            "Check the running OrcaSlicer MCP build status, active project, presets, and capabilities.",
-            plain_schema(json!({}), vec![])
+            "slicer_status",
+            "Check PancakeSlicer health and available printers, processes, filaments, and slicing methods.",
+            plain_schema(
+                json!({
+                    "printer": { "type": "string", "description": "Optional printer profile filter for methods." }
+                }),
+                vec![]
+            )
         ),
         tool(
-            "orca_send_model",
-            "Export the OCAD or OpenSCAD model to a binary STL and load it onto the plate in OrcaSlicer.",
+            "slicer_slice",
+            "Slice an OCAD/OpenSCAD model (rendered to binary STL or STEP) or an already-uploaded sha256 using PancakeSlicer and wait for the job to finish.",
             schema(
                 json!({
-                    "out": { "type": "string", "description": "Optional path to write the exported STL (defaults to a temporary file)." },
-                    "clear_plate": { "type": "boolean", "description": "Delete existing objects on the plate before loading (default false)." },
-                    "arrange": { "type": "boolean", "description": "Run auto-arrange after loading the model (default false)." }
+                    "sha256": { "type": "string", "description": "Existing uploaded file sha256 instead of rendering a model." },
+                    "format": { "type": "string", "enum": ["stl", "step"], "description": "Export format when rendering a model (default stl)." },
+                    "printer": { "type": "string", "description": "Printer profile name." },
+                    "process": { "type": "string", "description": "Process profile name." },
+                    "filaments": { "type": "array", "items": { "type": "string" }, "description": "Filament profiles." },
+                    "method": { "type": "string", "description": "Slicing method identifier." },
+                    "output": { "type": "object", "description": "Optional output specification." },
+                    "settings": { "type": "object", "description": "Optional slicer setting overrides." },
+                    "timeout": { "type": "integer", "description": "Maximum seconds to wait for slicing (default 300)." }
                 }),
                 vec![],
-                true,
+                false,
                 deg
             )
         ),
         tool(
-            "orca_plate",
-            "Inspect or manipulate plates and objects in OrcaSlicer: list objects/plates, arrange, orient, select plate, delete or transform objects, or check background job status.",
+            "slicer_inspect",
+            "Inspect a completed PancakeSlicer job, or compare it against another job with `compare_to`.",
+            plain_schema(
+                json!({
+                    "job_id": { "type": "string", "description": "Slice job ID." },
+                    "compare_to": { "type": "string", "description": "Optional baseline job ID to compare against." }
+                }),
+                vec!["job_id"]
+            )
+        ),
+        tool(
+            "slicer_render",
+            "Render a PNG image of a PancakeSlicer job toolpath or layer preview.",
+            plain_schema(
+                json!({
+                    "job_id": { "type": "string", "description": "Slice job ID." },
+                    "mode": { "type": "string", "description": "Render mode." },
+                    "layer": { "type": "integer", "description": "Layer index to render." },
+                    "z": { "type": "number", "description": "Z height in mm to render." },
+                    "color_by": { "type": "string", "description": "Coloring scheme." },
+                    "show_travels": { "type": "boolean", "description": "Show travel moves." },
+                    "zoom": { "type": "number", "description": "Zoom factor." },
+                    "compare_to": { "type": "string", "description": "Optional baseline job ID to compare against." }
+                }),
+                vec!["job_id"]
+            )
+        ),
+        tool(
+            "slicer_printers",
+            "Interact with PancakeSlicer printers: list, status, preflight, send, or control. Actions `send` and `control` require `confirm: true`.",
             plain_schema(
                 json!({
                     "action": {
                         "type": "string",
-                        "enum": ["objects", "plates", "arrange", "orient", "select_plate", "delete_object", "transform_object", "job_status"],
-                        "description": "Plate or object operation to perform."
+                        "enum": ["list", "status", "preflight", "send", "control"],
+                        "description": "Printer action to perform."
                     },
-                    "index": { "type": "integer", "description": "Plate index for select_plate." },
-                    "object_id": { "type": "integer", "description": "Object id for delete_object or transform_object." },
-                    "translate": { "type": "array", "items": { "type": "number" }, "description": "[x, y, z] translation in mm for transform_object." },
-                    "rotate": { "type": "array", "items": { "type": "number" }, "description": "[rx, ry, rz] rotation in degrees for transform_object." },
-                    "scale": { "type": "array", "items": { "type": "number" }, "description": "[sx, sy, sz] scale factors for transform_object." }
+                    "printer_id": { "type": "string", "description": "Optional target printer ID." },
+                    "body": { "type": "object", "description": "Optional JSON request body for preflight, send, or control." },
+                    "confirm": { "type": "boolean", "description": "Must be true for `send` and `control`." }
                 }),
                 vec!["action"]
             )
         ),
         tool(
-            "orca_presets",
-            "List available OrcaSlicer presets or filaments, or select a printer/print/filament preset.",
-            plain_schema(
+            "slicer_send_to_plate",
+            "Render an OCAD or OpenSCAD model to binary STL, upload it as a PancakeSlicer asset, and create or update a project plate.",
+            schema(
                 json!({
-                    "action": { "type": "string", "enum": ["list", "filaments", "select"], "description": "Preset action." },
-                    "type": { "type": "string", "enum": ["printer", "print", "filament"], "description": "Preset type for select." },
-                    "name": { "type": "string", "description": "Preset name for select." },
-                    "slot": { "type": "integer", "description": "Optional 0-based filament slot for select." }
+                    "project_id": { "type": "string", "description": "Optional target PancakeSlicer project ID." },
+                    "asset_key": { "type": "string", "description": "Optional asset key override." },
+                    "session_id": { "type": "string", "description": "Optional X-Orca-Session identifier." }
                 }),
-                vec!["action"]
-            )
-        ),
-        tool(
-            "orca_config",
-            "Read or update OrcaSlicer print/filament settings. Omit `changes` to read (`keys` optional); pass `changes` to update.",
-            plain_schema(
-                json!({
-                    "keys": { "type": "array", "items": { "type": "string" }, "description": "Config keys to read (omit for all)." },
-                    "changes": { "type": "object", "description": "Map of OrcaSlicer config keys to new values." },
-                    "slot": { "type": "integer", "description": "Optional 0-based filament slot." }
-                }),
-                vec![]
-            )
-        ),
-        tool(
-            "orca_slice",
-            "Slice the current plate in OrcaSlicer and wait for time, filament, and warnings (or start, poll status, or cancel).",
-            plain_schema(
-                json!({
-                    "action": { "type": "string", "enum": ["slice_and_wait", "start", "status", "cancel"], "description": "Slice action (default slice_and_wait)." },
-                    "timeout": { "type": "integer", "description": "Maximum seconds to wait for slice_and_wait (default 300)." }
-                }),
-                vec![]
-            )
-        ),
-        tool(
-            "orca_preview",
-            "Render a PNG preview image of the current OrcaSlicer plate (editor or sliced preview).",
-            plain_schema(
-                json!({
-                    "view": { "type": "string", "enum": ["editor", "preview"], "description": "Plate view mode (default preview)." },
-                    "angle": { "type": "string", "enum": ["iso", "top", "front", "back", "left", "right"], "description": "Camera angle (default iso)." },
-                    "width": { "type": "integer", "description": "Image width in pixels (default 800)." },
-                    "height": { "type": "integer", "description": "Image height in pixels (default 600)." }
-                }),
-                vec![]
-            )
-        ),
-        tool(
-            "orca_printer",
-            "Inspect OrcaSlicer printer devices (such as a Bambuddy virtual printer or Bambu printer), select a device, or check live printer/AMS status and slot mapping.",
-            plain_schema(
-                json!({
-                    "action": { "type": "string", "enum": ["devices", "select_device", "status", "slots", "slot_mapping"], "description": "Printer action." },
-                    "device_id": { "type": "string", "description": "Device id for select_device." }
-                }),
-                vec!["action"]
-            )
-        ),
-        tool(
-            "orca_save_project",
-            "Save the current OrcaSlicer project as a .3mf file.",
-            plain_schema(
-                json!({
-                    "path": { "type": "string", "description": "Destination .3mf path (omit to save to the current project path)." },
-                    "overwrite": { "type": "boolean", "description": "Overwrite an existing file at `path` (default false)." }
-                }),
-                vec![]
+                vec![],
+                true,
+                deg
             )
         ),
         tool(

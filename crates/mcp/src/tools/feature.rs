@@ -1,6 +1,5 @@
 use anyhow::{bail, Result};
 use serde_json::{json, Map, Value};
-use std::process::Command;
 
 const REPO: &str = "jpg0/ocad";
 const LABEL: &str = "feature-request";
@@ -8,17 +7,12 @@ const FIELD_LIMIT: usize = 1500;
 
 pub fn run(args: &Map<String, Value>) -> Result<Value> {
     let (url, title, body) = draft(args)?;
-    let opened = open(&url);
     Ok(json!({
-        "opened": opened,
+        "opened": false,
         "url": url,
         "title": title,
         "body": body,
-        "next": if opened {
-            "A pre-filled GitHub issue is open in the browser. Tell the user to review it and press Submit; nothing has been filed."
-        } else {
-            "The browser could not be opened. Show the user the title and body, and the URL to open themselves; nothing has been filed."
-        },
+        "next": "Show the user the clickable GitHub issue link along with the drafted title and body so they can review and submit it; nothing has been filed.",
     }))
 }
 
@@ -68,20 +62,6 @@ fn encode(text: &str) -> String {
         }
     }
     out
-}
-
-fn open(url: &str) -> bool {
-    #[cfg(target_os = "macos")]
-    let mut command = Command::new("open");
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = Command::new("rundll32");
-        command.arg("url.dll,FileProtocolHandler");
-        command
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mut command = Command::new("xdg-open");
-    command.arg(url).status().map(|status| status.success()).unwrap_or(false)
 }
 
 #[cfg(test)]

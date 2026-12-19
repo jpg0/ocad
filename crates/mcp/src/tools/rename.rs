@@ -14,6 +14,25 @@ pub fn run(args: &Map<String, Value>) -> Result<Value> {
         bail!("{} is not a file", old_path.display());
     }
 
+    if let Some(ws) = std::env::var_os("OCAD_WORKSPACE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+    {
+        let ws_canon = ws
+            .canonicalize()
+            .with_context(|| format!("canonicalizing workspace {}", ws.display()))?;
+        let old_canon = old_path
+            .canonicalize()
+            .with_context(|| format!("canonicalizing {}", old_path.display()))?;
+        if !old_canon.starts_with(&ws_canon) {
+            bail!(
+                "refusing to rename {}: path is outside workspace {}",
+                old_path.display(),
+                ws_canon.display()
+            );
+        }
+    }
+
     let file_name = resolved_file_name(raw_name, old_path)?;
     let new_path = match old_path.parent() {
         Some(parent) => parent.join(&file_name),

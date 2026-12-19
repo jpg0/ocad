@@ -136,7 +136,7 @@ pub fn request(
         None => {
             let err = last_err.unwrap_or_else(|| std::io::Error::other("connection failed"));
             return Err(err).with_context(|| {
-                format!("connecting to OrcaSlicer at {base_url} (is OrcaSlicer running with Remote API enabled?)")
+                format!("connecting to PancakeSlicer at {base_url}")
             });
         }
     };
@@ -149,14 +149,20 @@ pub fn request(
         "{method} {target} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
         endpoint.host_header()
     );
+    let mut has_content_type = false;
     for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-type") {
+            has_content_type = true;
+        }
         raw.push_str(name);
         raw.push_str(": ");
         raw.push_str(value);
         raw.push_str("\r\n");
     }
     if let Some(payload) = body {
-        raw.push_str("Content-Type: application/json\r\n");
+        if !has_content_type {
+            raw.push_str("Content-Type: application/json\r\n");
+        }
         raw.push_str(&format!("Content-Length: {}\r\n", payload.len()));
     }
     raw.push_str("\r\n");
@@ -192,17 +198,34 @@ fn parse_response(bytes: &[u8]) -> Result<HttpResponse> {
         .and_then(|code| code.parse::<u16>().ok())
         .with_context(|| format!("invalid HTTP status line: {status_line:?}"))?;
 
-    let is_chunked = lines.any(|line| {
+    let mut is_chunked = false;
+    let mut content_length: Option<usize> = None;
+    for line in lines {
         if let Some((name, value)) = line.split_once(':') {
-            name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().contains("chunked")
-        } else {
-            false
+            let trimmed_name = name.trim();
+            let trimmed_value = value.trim();
+            if trimmed_name.eq_ignore_ascii_case("transfer-encoding")
+                && trimmed_value.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            } else if trimmed_name.eq_ignore_ascii_case("content-length") {
+                if let Ok(len) = trimmed_value.parse::<usize>() {
+                    content_length = Some(len);
+                }
+            }
         }
-    });
+    }
 
     let body = if is_chunked {
         decode_chunked(body_bytes)?
+    } else if let Some(len) = content_length {
+        if body_bytes.len() < len {
+            bail!(
+                "truncated HTTP response body: expected {len} bytes, got {}",
+                body_bytes.len()
+            );
+        }
+        body_bytes[..len].to_vec()
     } else {
         body_bytes.to_vec()
     };
@@ -262,11 +285,11 @@ mod tests {
 
     #[test]
     fn parses_http_urls_and_rejects_https() {
-        let ep = parse_http_url("http://127.0.0.1:13130/").unwrap();
+        let ep = parse_http_url("http://127.0.0.1:8080/").unwrap();
         assert_eq!(ep.host, "127.0.0.1");
-        assert_eq!(ep.port, 13130);
+        assert_eq!(ep.port, 8080);
         assert_eq!(ep.base_path, "");
-        assert_eq!(ep.full_path("/api/v1/status"), "/api/v1/status");
+        assert_eq!(ep.full_path("/api/healthz"), "/api/healthz");
 
         let ipv6 = parse_http_url("http://[::1]:8080/prefix").unwrap();
         assert_eq!(ipv6.host, "::1");
@@ -274,19 +297,26 @@ mod tests {
         assert_eq!(ipv6.host_header(), "[::1]:8080");
         assert_eq!(ipv6.full_path("/status"), "/prefix/status");
 
-        assert!(parse_http_url("https://127.0.0.1:13130").is_err());
+        assert!(parse_http_url("https://127.0.0.1:8080").is_err());
     }
 
     #[test]
-    fn decodes_chunked_response() {
+    fn decodes_chunked_and_content_length_responses() {
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
         let resp = parse_response(raw).unwrap();
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, b"hello world");
+
+        let cl = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloextra";
+        let resp_cl = parse_response(cl).unwrap();
+        assert_eq!(resp_cl.body, b"hello");
+
+        let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort";
+        assert!(parse_response(truncated).is_err());
     }
 
     #[test]
-    fn performs_round_trip_against_local_listener() {
+    fn respects_custom_content_type_and_headers() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
@@ -320,7 +350,6 @@ mod tests {
                     }
                 }
             }
-            let req = String::from_utf8_lossy(&data).to_string();
             let body = r#"{"ok":true}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -329,16 +358,21 @@ mod tests {
             sock.write_all(resp.as_bytes()).unwrap();
             sock.flush().unwrap();
             let _ = sock.shutdown(std::net::Shutdown::Write);
-            req
+            data
         });
 
+        let payload = [0u8, 1, 2, 255];
         let url = format!("http://127.0.0.1:{}", addr.port());
         let resp = request(
             &url,
             "POST",
-            "/api/v1/test",
-            &[("X-Api-Token", "secret")],
-            Some(br#"{"a":1}"#),
+            "/api/v1/files",
+            &[
+                ("Authorization", "Bearer tok123"),
+                ("Content-Type", "application/octet-stream"),
+                ("Prefer", "wait=10"),
+            ],
+            Some(&payload),
             Duration::from_secs(2),
             Duration::from_secs(2),
         )
@@ -346,9 +380,14 @@ mod tests {
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, br#"{"ok":true}"#);
 
-        let received = handle.join().unwrap();
-        assert!(received.starts_with("POST /api/v1/test HTTP/1.1\r\n"));
-        assert!(received.contains("X-Api-Token: secret\r\n"));
-        assert!(received.ends_with(r#"{"a":1}"#));
+        let raw = handle.join().unwrap();
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let hdr = String::from_utf8_lossy(&raw[..split]);
+        assert!(hdr.starts_with("POST /api/v1/files HTTP/1.1\r\n"));
+        assert!(hdr.contains("Authorization: Bearer tok123\r\n"));
+        assert!(hdr.contains("Content-Type: application/octet-stream\r\n"));
+        assert!(!hdr.contains("Content-Type: application/json\r\n"));
+        assert!(hdr.contains("Prefer: wait=10\r\n"));
+        assert_eq!(&raw[split + 4..], &payload);
     }
 }
