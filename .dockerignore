@@ -1,0 +1,9 @@
+target/
+desktop/node_modules/
+desktop/.vite/
+desktop/dist/
+engine/_build/
+.git/
+out.stl
+.ocad-data/
+workspace/

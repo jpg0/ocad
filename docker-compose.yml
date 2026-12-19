@@ -1,0 +1,60 @@
+services:
+  ocad-web:
+    build:
+      context: .
+    ports:
+      - "3000:3000"
+    volumes:
+      - ocad_workspace:/workspace
+      - ocad_data:/data
+    environment:
+      PANCAKE_URL: http://pancakeslicer:6868
+      PANCAKE_TOKEN: ${PANCAKE_TOKEN:-}
+      OCAD_AUTH_TOKEN: ${OCAD_AUTH_TOKEN:-}
+      OCAD_MAX_CONCURRENT_EXPORTS: ${OCAD_MAX_CONCURRENT_EXPORTS:-2}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      MANYFOLD_URL: ${MANYFOLD_URL:-}
+      MANYFOLD_CLIENT_ID: ${MANYFOLD_CLIENT_ID:-}
+      MANYFOLD_CLIENT_SECRET: ${MANYFOLD_CLIENT_SECRET:-}
+      MANYFOLD_OCAD_MIME: ${MANYFOLD_OCAD_MIME:-text/x-ocad}
+    depends_on:
+      - pancakeslicer
+    restart: unless-stopped
+
+  pancakeslicer:
+    image: zimengxiong/pancakeslicer:latest
+    volumes:
+      - pancake_data:/data
+    environment:
+      ORCA_WEB_BASE_PATH: /slicer
+      ORCA_WEB_TRUSTED_PROXIES: 172.16.0.0/12
+      ORCA_WEB_PRINTER_NETWORK: lan
+      ORCA_WEB_BEARER_TOKEN: ${PANCAKE_TOKEN:-}
+    restart: unless-stopped
+
+  manyfold:
+    profiles:
+      - manyfold
+    image: ghcr.io/manyfold3d/manyfold-solo:latest
+    ports:
+      - "3214:3214"
+    volumes:
+      - manyfold_config:/config
+      - manyfold_libraries:/libraries
+      - ./deploy/manyfold-plugin:/plugins/ocad:ro
+    environment:
+      MULTIUSER: enabled
+      PLUGINS_PATH: /plugins
+      SECRET_KEY_BASE: ${MANYFOLD_SECRET_KEY_BASE:-change-me-in-production}
+      OCAD_API_URL: http://ocad-web:3000
+      OCAD_WEB_URL: ${OCAD_WEB_URL:-http://localhost:3000}
+      OCAD_AUTH_TOKEN: ${OCAD_AUTH_TOKEN:-}
+      OCAD_TESSELLATION_DEG: ${OCAD_TESSELLATION_DEG:-5.0}
+    restart: unless-stopped
+
+volumes:
+  ocad_workspace:
+  ocad_data:
+  pancake_data:
+  manyfold_config:
+  manyfold_libraries:

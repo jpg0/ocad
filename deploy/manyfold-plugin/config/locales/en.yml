@@ -1,0 +1,5 @@
+en:
+  model_files:
+    download:
+      ocad: "OCAD"
+      ocad_editor: "Open in OCAD"
