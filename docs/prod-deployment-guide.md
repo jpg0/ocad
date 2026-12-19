@@ -147,14 +147,14 @@ systemctl --user enable --now actions-runner-ocad.service
 
 ## Step 3: Configure Repository Secrets
 
-Set the two secrets used by `pr-agent.yml` and `auto-merge.yml`:
+`pr-agent.yml` authenticates to OpenCode Go using **GitHub OIDC token exchange** (`id-token: write`), so **no static `OPENCODE_API_KEY` secret is stored in GitHub**. Global region must still be enabled in OpenCode Console privacy settings.
+
+Only one repository secret is needed (for `auto-merge.yml`):
 
 ```bash
-gh secret set OPENCODE_API_KEY -R jpg0/ocad
 gh secret set AUTO_MERGE_TOKEN -R jpg0/ocad
 ```
 
-- **`OPENCODE_API_KEY`**: OpenCode Go Console API key (`deepseek-v4.1-flash`, fallback `glm-5.3-flash`). Global region must be enabled in OpenCode Console privacy settings.
 - **`AUTO_MERGE_TOKEN`**: Fine-grained PAT scoped to `jpg0/ocad` with `Contents: read & write` and `Pull requests: read & write`. Required so squash-merges trigger the `push` deploy workflow (`GITHUB_TOKEN` merges do not trigger `push` workflows).
 
 ---

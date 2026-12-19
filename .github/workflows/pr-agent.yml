@@ -7,6 +7,7 @@ on:
     types: [created]
 
 permissions:
+  id-token: write
   contents: read
   issues: write
   pull-requests: write
@@ -58,12 +59,28 @@ jobs:
               core.info(`Skipping PR #${prNumber}: not a same-repo PR opened by ${owner}.`);
             }
 
+      - name: Sign in to OpenCode
+        if: steps.verify.outputs.allowed == 'true'
+        env:
+          AUDIENCE: https://opencode.ai/console
+        run: |
+          oidc=$(curl -sSf --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r .value)
+          token=$(curl -sSf https://opencode.ai/console/auth/oauth/token \
+            -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+            -d client_id=sk_5f72f549-ab89-4cab-9d1c-7d6b3bfd60f1 \
+            -d subject_token="$oidc" | jq -r .access_token)
+          test -n "$token" && [ "$token" != "null" ]
+          echo "::add-mask::$token"
+          echo "OPENCODE_API_KEY=$token" >> "$GITHUB_ENV"
+
       - name: Review pull request
         if: steps.verify.outputs.allowed == 'true'
         uses: docker://pragent/pr-agent:0.50.0-github_action
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OPENAI__KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENAI__KEY: ${{ env.OPENCODE_API_KEY }}
           OPENAI__API_BASE: https://opencode.ai/inference/go/openai/v1
           LITELLM.EXTRA_HEADERS: '{"x-opencode-session": "pr-agent-ocad-${{ github.event.pull_request.number || github.event.issue.number }}"}'
           config.model: openai/deepseek-v4.1-flash
