@@ -1,58 +1,66 @@
 import "./styles.css";
-import { listen } from "@tauri-apps/api/event";
-import { open, save } from "@tauri-apps/plugin-dialog";
 import { CodeEditor } from "./editor";
 import {
-  checkFileMtime,
+  ApiError,
   convertScadToOcad,
+  createProject,
+  deleteProject,
+  deleteProjectFile,
   exportStep,
   exportStl,
-  getChatHarnesses,
-  getRecentFiles,
-  loadChatThread,
-  normalizeChatEvent,
-  openInOrcaSlicer,
-  readDocument,
-  recordRecentFile,
+  getChatInfo,
+  getHealth,
+  getProjectChat,
+  listManyfoldModels,
+  listProjects,
+  login,
+  openManyfoldModel,
+  readProjectFile,
+  renameProjectFile,
   renderModel,
-  sendChatMessage,
-  writeDocument,
+  resetProjectChat,
+  sendProjectChat,
+  sendToSlicer,
+  setUnauthorizedHandler,
+  stopProjectChat,
+  subscribeEvents,
+  syncPull,
+  syncPush,
+  uploadProjectFile,
+  writeProjectFile,
 } from "./ipc";
 import { renderMarkdown } from "./markdown";
 import type {
-  ChatHarnessInfo,
+  ChatInfo,
   ChatMessage,
+  DecodedRender,
   DocumentLanguage,
-  DocumentTab,
+  HealthInfo,
+  ManyfoldModel,
+  ProjectSummary,
+  ServerEvent,
+  StudioMode,
+  SyncStatus,
   ViewPreset,
 } from "./types";
 import { CadViewport } from "./viewport";
 
+const STORAGE_PROJECT_KEY = "ocad.web.project";
+const STORAGE_FILE_KEY = "ocad.web.file";
+const STORAGE_CHAT_MODEL_KEY = "ocad.web.chat.model";
+const STORAGE_SIDEBAR_OPEN_KEY = "ocad.web.sidebar.open";
+const STORAGE_CHAT_OPEN_KEY = "ocad.web.chat.open";
+
 const DEFAULT_OCAD_SOURCE = `cube ~size:(v 20. 20. 20.) ()
--- cylinder ~radius:5. ~height:40. ()
 `;
 
-const DEFAULT_SCAD_SOURCE = `difference() {
-  union() {
-    cube([30, 20, 6], center = true);
-    translate([0, 0, 7])
-      cylinder(h = 14, r = 6, center = true, $fn = 48);
-  }
-  cylinder(h = 24, r = 3, center = true, $fn = 36);
+interface ProjectChatState {
+  sessionId: string | null;
+  messages: ChatMessage[];
+  streaming: boolean;
+  activeRequestId: string | null;
+  loaded: boolean;
 }
-`;
-
-function languageForPath(path: string): DocumentLanguage {
-  return path.toLowerCase().endsWith(".scad") ? "openscad" : "ocad";
-}
-
-function basename(path: string): string {
-  const parts = path.split(/[/\\]/);
-  return parts[parts.length - 1] || path;
-}
-
-const CHAT_HARNESS_STORAGE_KEY = "ocad.chat.harness";
-const CHAT_MODEL_STORAGE_PREFIX = "ocad.chat.model.";
 
 function readStorage(key: string): string | null {
   try {
@@ -69,251 +77,453 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
-class OcadApp {
-  private tabs: DocumentTab[] = [];
-  private activeTabId = "";
-  private nextUntitled = 1;
+function languageForPath(path: string): DocumentLanguage {
+  return path.toLowerCase().endsWith(".scad") ? "openscad" : "ocad";
+}
+
+function isEditableCadFile(path: string): boolean {
+  const lower = path.toLowerCase();
+  return (
+    lower.endsWith(".ocad") ||
+    lower.endsWith(".ml") ||
+    lower.endsWith(".scad")
+  );
+}
+
+function fileExtLabel(path: string): string {
+  const idx = path.lastIndexOf(".");
+  return idx >= 0 ? path.slice(idx).toLowerCase() : "";
+}
+
+function pickInitialFile(files: string[]): string | null {
+  if (files.length === 0) return null;
+  const preferred = files.find((f) => isEditableCadFile(f));
+  return preferred ?? files[0];
+}
+
+function escapeHtml(text: string): string {
+  const div = document.createElement("div");
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+class OcadWebApp {
+  private health: HealthInfo = {
+    ok: true,
+    manyfold_configured: false,
+    pancake_configured: false,
+    auth_required: false,
+  };
+  private projects: ProjectSummary[] = [];
+  private activeProjectId: string | null = null;
+  private activeFilePath: string | null = null;
+  private source = DEFAULT_OCAD_SOURCE;
+  private savedSource = DEFAULT_OCAD_SOURCE;
+  private lastMtimeMs: number | null = null;
+  private dirty = false;
+  private mode: StudioMode = "design";
+  private sidebarOpen = true;
+  private chatOpen = true;
+  private consoleOpen = false;
   private tessellationDeg = 15;
   private axesVisible = true;
   private compassVisible = true;
-  private consoleOpen = false;
-  private leftMode: "code" | "chat" = "code";
-  private chatHarnesses: ChatHarnessInfo[] = [];
-  private chatStateByTab = new Map<
-    string,
-    {
-      sessionId: string | null;
-      harnessId: string | null;
-      messages: ChatMessage[];
-      streaming: boolean;
-    }
-  >();
-  private consoleLogs: Array<{ level: "info" | "warn" | "error"; text: string }> =
-    [];
+  private sseConnected = true;
+  private lastSentSourceByProject = new Map<string, string>();
+  private lastRenderByFile = new Map<string, DecodedRender>();
+  private slicerUrlByProject = new Map<string, string>();
+  private currentSlicerUrl = "";
   private renderSeq = 0;
-  private debounceTimer: number | null = null;
+  private renderDebounceTimer: number | null = null;
+  private autoSaveTimer: number | null = null;
+  private saveInFlight: Promise<void> | null = null;
   private indicatorTimer: number | null = null;
   private isRendering = false;
+  private unsubscribeEvents: (() => void) | null = null;
+  private authModalOpen = false;
+  private chatInfo: ChatInfo = { available: false, models: [] };
+  private chatStateByProject = new Map<string, ProjectChatState>();
 
   private editor!: CodeEditor;
   private viewport!: CadViewport;
 
-  private tabsBar!: HTMLElement;
-  private langBadge!: HTMLElement;
+  private sidebarBtn!: HTMLButtonElement;
+  private modeDesignBtn!: HTMLButtonElement;
+  private modeSliceBtn!: HTMLButtonElement;
+  private headerTitle!: HTMLElement;
+  private newFileBtn!: HTMLButtonElement;
+  private uploadStepBtn!: HTMLButtonElement;
+  private saveBtn!: HTMLButtonElement;
+  private exportBtn!: HTMLButtonElement;
+  private exportMenu!: HTMLElement;
+  private exportStlBtn!: HTMLButtonElement;
+  private exportStepBtn!: HTMLButtonElement;
+  private convertBtn!: HTMLButtonElement;
+  private tessSelect!: HTMLSelectElement;
+  private slicerBtn!: HTMLButtonElement;
+  private slicerStaleDot!: HTMLElement;
+  private syncBadge!: HTMLElement;
+  private manyfoldBtn!: HTMLButtonElement;
+  private consoleBtn!: HTMLButtonElement;
+  private chatToggleBtn!: HTMLButtonElement;
+
+  private sidebar!: HTMLElement;
+  private projectListEl!: HTMLElement;
+  private fileListEl!: HTMLElement;
+  private sidebarNewProjectBtn!: HTMLButtonElement;
+  private sidebarManyfoldBtn!: HTMLButtonElement;
+  private sidebarNewFileBtn!: HTMLButtonElement;
+  private sidebarUploadBtn!: HTMLButtonElement;
+  private uploadInput!: HTMLInputElement;
+
+  private designPane!: HTMLElement;
+  private editorPane!: HTMLElement;
   private editorHost!: HTMLElement;
-  private chatPane!: HTMLElement;
-  private chatHarnessSelect!: HTMLSelectElement;
+  private langBadge!: HTMLElement;
+  private viewportPane!: HTMLElement;
+  private measurementsBadge!: HTMLElement;
+  private orthoBtn!: HTMLButtonElement;
+  private axesBtn!: HTMLButtonElement;
+  private compassBtn!: HTMLButtonElement;
+
+  private slicePane!: HTMLElement;
+  private sliceStrip!: HTMLElement;
+  private sliceStripText!: HTMLElement;
+  private sliceResyncBtn!: HTMLButtonElement;
+  private sliceReloadBtn!: HTMLButtonElement;
+  private sliceOpenTabLink!: HTMLAnchorElement;
+  private slicerFrame!: HTMLIFrameElement;
+
+  private chatSplitter!: HTMLElement;
+  private chatDock!: HTMLElement;
   private chatModelSelect!: HTMLSelectElement;
+  private chatNewBtn!: HTMLButtonElement;
+  private chatStopBtn!: HTMLButtonElement;
   private chatNotice!: HTMLElement;
   private chatMessagesEl!: HTMLElement;
   private chatInput!: HTMLTextAreaElement;
   private chatSendBtn!: HTMLButtonElement;
-  private modeCodeBtn!: HTMLButtonElement;
-  private modeChatBtn!: HTMLButtonElement;
-  private statusBar!: HTMLElement;
+
   private consolePane!: HTMLElement;
   private consoleBody!: HTMLElement;
-  private tessSelect!: HTMLSelectElement;
-  private orcaslicerBtn!: HTMLButtonElement;
-  private orthoBtn!: HTMLButtonElement;
-  private axesBtn!: HTMLButtonElement;
-  private compassBtn!: HTMLButtonElement;
-  private consoleBtn!: HTMLButtonElement;
-  private measurementsBadge!: HTMLElement;
+  private statusBar!: HTMLElement;
+  private modalRoot!: HTMLElement;
 
   async init(): Promise<void> {
-    this.buildDOM();
+    this.sidebarOpen = readStorage(STORAGE_SIDEBAR_OPEN_KEY) !== "0";
+    this.chatOpen = readStorage(STORAGE_CHAT_OPEN_KEY) !== "0";
 
-    const first = this.createTab("ocad");
-    this.tabs.push(first);
-    this.activeTabId = first.id;
+    this.buildDOM();
 
     this.editor = new CodeEditor(
       this.editorHost,
-      first.source,
-      first.language,
-      (source) => this.onSourceChanged(source)
+      this.source,
+      "ocad",
+      (nextSource) => this.onSourceChanged(nextSource)
     );
+    this.viewport = new CadViewport(this.viewportPane);
 
-    const viewportHost = document.getElementById("viewport-pane")!;
-    this.viewport = new CadViewport(viewportHost);
-
-    void listen<string>("menu-action", (event) => {
-      this.handleMenuAction(event.payload);
-    });
-
-    void listen<string>("open-recent-file", (event) => {
-      void this.openPath(event.payload);
-    });
-
-    void listen<unknown>("chat-event", (event) => {
-      this.handleChatEvent(event.payload);
-    });
-
-    this.setupSplitter();
+    this.setupDesignSplitter();
+    this.setupChatSplitter();
     this.setupKeyboardShortcuts();
-    this.renderTabs();
-    this.updateToolbarState();
-    this.updateChatUI();
-    void this.loadChatHarnesses();
-    await this.resumeMostRecent();
-    this.scheduleRender(0);
-    window.setInterval(() => void this.pollAutoReload(), 1000);
-  }
+    this.setupGlobalDismiss();
+    this.applySidebarVisibility();
+    this.applyChatVisibility();
+    this.applyModeVisibility();
 
-  private async resumeMostRecent(): Promise<void> {
-    try {
-      const recent = await getRecentFiles();
-      for (const path of recent) {
-        try {
-          const contents = await readDocument(path);
-          const mtime = await checkFileMtime(path);
-          const tab = this.createTab(
-            languageForPath(path),
-            path,
-            contents,
-            mtime
-          );
-          if (
-            this.tabs.length === 1 &&
-            this.tabs[0].filePath === null &&
-            !this.tabs[0].dirty
-          ) {
-            this.tabs[0] = tab;
-          } else {
-            this.tabs.push(tab);
-          }
-          this.switchTab(tab.id);
-          return;
-        } catch {
-        }
+    setUnauthorizedHandler(() => {
+      if (!this.authModalOpen) {
+        this.showAuthModal();
       }
-    } catch {
-    }
+    });
+
+    await this.bootstrapSession();
   }
 
   private buildDOM(): void {
     const root = document.getElementById("app")!;
     root.innerHTML = `
       <div class="shell">
-        <div class="toolbar">
-          <div class="segmented-control">
-            <button id="btn-mode-code" class="active">Code</button>
-            <button id="btn-mode-chat" title="Toggle Chat (Cmd/Ctrl+Shift+C)">Chat</button>
+        <header class="header">
+          <div class="header-group">
+            <button id="btn-sidebar" title="Toggle Projects & Files (Cmd/Ctrl+O)">Projects</button>
+            <div class="segmented-control">
+              <button id="btn-mode-design" class="active">Design</button>
+              <button id="btn-mode-slice">Slice</button>
+            </div>
           </div>
-          <div class="toolbar-spacer"></div>
-          <div class="toolbar-group">
-            <label>Tessellation <select id="select-tess">
-              <option value="30">Coarse (30°)</option>
-              <option value="15" selected>Preview (15°)</option>
-              <option value="5">Fine (5°)</option>
-              <option value="2">Exact (2°)</option>
-            </select></label>
-            <button id="btn-orcaslicer" title="Open in OrcaSlicer">OrcaSlicer</button>
+          <div class="header-sep"></div>
+          <div class="header-title" id="header-title">No project selected</div>
+          <div class="header-spacer"></div>
+          <div class="header-group">
+            <button id="btn-new-file" title="New file in active project">New File</button>
+            <button id="btn-upload-step" title="Upload STEP / CAD file">Upload STEP</button>
+            <button id="btn-save" title="Save & sync (Cmd/Ctrl+S)">Save</button>
+            <div class="dropdown">
+              <button id="btn-export">Export ▾</button>
+              <div class="dropdown-menu hidden" id="export-menu">
+                <button id="btn-export-stl">Export STL</button>
+                <button id="btn-export-step">Export STEP</button>
+              </div>
+            </div>
+            <button id="btn-convert" class="hidden" title="Convert OpenSCAD to OCAD">Convert to OCAD</button>
+          </div>
+          <div class="header-sep"></div>
+          <div class="header-group">
+            <select id="select-tess" title="Tessellation angle">
+              <option value="30">30°</option>
+              <option value="15" selected>15°</option>
+              <option value="5">5°</option>
+              <option value="2">2°</option>
+            </select>
+            <button id="btn-slicer" class="slicer-btn" title="Export and send active file to PancakeSlicer">
+              <span class="stale-dot hidden" id="slicer-stale-dot"></span>
+              <span>Send to Slicer</span>
+            </button>
+          </div>
+          <div class="header-sep"></div>
+          <div class="header-group">
+            <span class="sync-badge hidden" id="sync-badge">
+              <span class="sync-badge-dot"></span>
+              <span id="sync-badge-text">idle</span>
+            </span>
+            <button id="btn-manyfold" class="hidden" title="Manyfold library & sync">Manyfold</button>
             <button id="btn-console">Console</button>
+            <button id="btn-chat-toggle" title="Toggle AI Chat (Cmd/Ctrl+L)">Chat</button>
           </div>
-        </div>
-        <div class="tabs-bar" id="tabs-bar"></div>
-        <div class="workspace">
-          <div class="editor-pane" id="editor-pane">
-            <div class="lang-badge" id="lang-badge">.ocad</div>
-            <div class="editor-host" id="editor-host"></div>
-            <div class="chat-pane hidden" id="chat-pane">
-              <div class="chat-header">
-                <label class="chat-header-field">
-                  <span>Harness</span>
-                  <select id="select-chat-harness"></select>
-                </label>
-                <label class="chat-header-field">
-                  <span>Model</span>
-                  <select id="select-chat-model"></select>
-                </label>
+        </header>
+
+        <div class="body-row">
+          <aside class="sidebar" id="sidebar">
+            <div class="sidebar-section projects">
+              <div class="sidebar-section-header">
+                <span>Projects</span>
+                <div class="sidebar-actions">
+                  <button id="btn-sidebar-new-project" title="Create new project">+ New</button>
+                </div>
               </div>
-              <div class="chat-notice hidden" id="chat-notice">
-                Save this file first to chat about it.
-              </div>
-              <div class="chat-messages" id="chat-messages"></div>
-              <div class="chat-input-row">
-                <textarea
-                  class="chat-input"
-                  id="chat-input"
-                  rows="2"
-                  placeholder="Ask AI to modify this model... (Enter to send, Shift/Option+Enter for newline)"
-                ></textarea>
-                <button id="btn-chat-send">Send</button>
+              <div class="sidebar-list" id="project-list"></div>
+              <div class="sidebar-footer hidden" id="sidebar-manyfold-footer">
+                <button id="btn-sidebar-manyfold">Open from Manyfold</button>
               </div>
             </div>
-          </div>
-          <div class="splitter" id="splitter"></div>
-          <div class="viewport-pane" id="viewport-pane">
-            <div class="viewport-measurements hidden" id="viewport-measurements"></div>
-            <div class="viewport-controls">
-              <button data-preset="iso">Iso</button>
-              <button data-preset="top">Top</button>
-              <button data-preset="front">Front</button>
-              <button data-preset="right">Right</button>
-              <button id="btn-fit" title="View All (Cmd/Ctrl+Shift+A)">Fit</button>
-              <button id="btn-ortho">Ortho</button>
-              <button id="btn-axes" class="active">Axes</button>
-              <button id="btn-compass" class="active">Compass</button>
+            <div class="sidebar-section files">
+              <div class="sidebar-section-header">
+                <span>Files</span>
+                <div class="sidebar-actions">
+                  <button id="btn-sidebar-new-file" title="New file">+ File</button>
+                  <button id="btn-sidebar-upload" title="Upload file">Upload</button>
+                </div>
+              </div>
+              <div class="sidebar-list" id="file-list"></div>
             </div>
+          </aside>
+
+          <div class="main-area">
+            <div class="workspace-row">
+              <div class="stage">
+                <div class="design-pane" id="design-pane">
+                  <div class="editor-pane" id="editor-pane">
+                    <div class="lang-badge" id="lang-badge">.ocad</div>
+                    <div class="editor-host" id="editor-host"></div>
+                  </div>
+                  <div class="splitter" id="design-splitter"></div>
+                  <div class="viewport-pane" id="viewport-pane">
+                    <div class="viewport-measurements hidden" id="viewport-measurements"></div>
+                    <div class="viewport-controls">
+                      <button data-preset="iso">Iso</button>
+                      <button data-preset="top">Top</button>
+                      <button data-preset="front">Front</button>
+                      <button data-preset="right">Right</button>
+                      <button id="btn-fit" title="View All (Cmd/Ctrl+Shift+A)">Fit</button>
+                      <button id="btn-ortho">Ortho</button>
+                      <button id="btn-axes" class="active">Axes</button>
+                      <button id="btn-compass" class="active">Compass</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="slice-pane hidden" id="slice-pane">
+                  <div class="slice-strip" id="slice-strip">
+                    <span class="slice-strip-text" id="slice-strip-text">PancakeSlicer workspace</span>
+                    <button id="btn-slice-resync" class="hidden primary">Re-sync to Slicer</button>
+                    <button id="btn-slice-reload">Reload</button>
+                    <a id="link-slice-open" href="/slicer/" target="_blank" rel="noopener">Open in tab</a>
+                  </div>
+                  <iframe class="slicer-frame" id="slicer-frame" src="/slicer/"></iframe>
+                </div>
+              </div>
+
+              <div class="splitter" id="chat-splitter"></div>
+
+              <aside class="chat-dock" id="chat-dock">
+                <div class="chat-header">
+                  <span class="chat-header-title">Chat</span>
+                  <select id="select-chat-model" title="Claude model"></select>
+                  <button id="btn-chat-new" title="Reset conversation for this project">New Chat</button>
+                  <button id="btn-chat-stop" class="danger hidden">Stop</button>
+                </div>
+                <div class="chat-notice hidden" id="chat-notice"></div>
+                <div class="chat-messages" id="chat-messages"></div>
+                <div class="chat-input-row">
+                  <textarea
+                    class="chat-input"
+                    id="chat-input"
+                    rows="2"
+                    placeholder="Ask Claude to inspect or edit this project... (Enter to send)"
+                  ></textarea>
+                  <button id="btn-chat-send" class="primary">Send</button>
+                </div>
+              </aside>
+            </div>
+
+            <div class="console-pane hidden" id="console-pane">
+              <div class="console-header">
+                <span>Console &amp; Diagnostics</span>
+                <button id="btn-console-clear">Clear</button>
+              </div>
+              <div class="console-body" id="console-body"></div>
+            </div>
+
+            <div class="statusbar" id="statusbar">Ready</div>
           </div>
         </div>
-        <div class="console-pane hidden" id="console-pane">
-          <div class="console-header">
-            <span>Console &amp; Diagnostics</span>
-            <button id="btn-console-clear">Clear</button>
-          </div>
-          <div class="console-body" id="console-body"></div>
-        </div>
-        <div class="statusbar" id="statusbar">Ready</div>
+
+        <input type="file" id="upload-input" class="hidden" accept=".step,.stp,.stl,.obj,.ocad,.ml,.scad" />
+        <div id="modal-root"></div>
       </div>
     `;
 
-    this.tabsBar = document.getElementById("tabs-bar")!;
-    this.langBadge = document.getElementById("lang-badge")!;
+    this.sidebarBtn = document.getElementById("btn-sidebar") as HTMLButtonElement;
+    this.modeDesignBtn = document.getElementById("btn-mode-design") as HTMLButtonElement;
+    this.modeSliceBtn = document.getElementById("btn-mode-slice") as HTMLButtonElement;
+    this.headerTitle = document.getElementById("header-title")!;
+    this.newFileBtn = document.getElementById("btn-new-file") as HTMLButtonElement;
+    this.uploadStepBtn = document.getElementById("btn-upload-step") as HTMLButtonElement;
+    this.saveBtn = document.getElementById("btn-save") as HTMLButtonElement;
+    this.exportBtn = document.getElementById("btn-export") as HTMLButtonElement;
+    this.exportMenu = document.getElementById("export-menu")!;
+    this.exportStlBtn = document.getElementById("btn-export-stl") as HTMLButtonElement;
+    this.exportStepBtn = document.getElementById("btn-export-step") as HTMLButtonElement;
+    this.convertBtn = document.getElementById("btn-convert") as HTMLButtonElement;
+    this.tessSelect = document.getElementById("select-tess") as HTMLSelectElement;
+    this.slicerBtn = document.getElementById("btn-slicer") as HTMLButtonElement;
+    this.slicerStaleDot = document.getElementById("slicer-stale-dot")!;
+    this.syncBadge = document.getElementById("sync-badge")!;
+    this.manyfoldBtn = document.getElementById("btn-manyfold") as HTMLButtonElement;
+    this.consoleBtn = document.getElementById("btn-console") as HTMLButtonElement;
+    this.chatToggleBtn = document.getElementById("btn-chat-toggle") as HTMLButtonElement;
+
+    this.sidebar = document.getElementById("sidebar")!;
+    this.projectListEl = document.getElementById("project-list")!;
+    this.fileListEl = document.getElementById("file-list")!;
+    this.sidebarNewProjectBtn = document.getElementById("btn-sidebar-new-project") as HTMLButtonElement;
+    this.sidebarManyfoldBtn = document.getElementById("btn-sidebar-manyfold") as HTMLButtonElement;
+    this.sidebarNewFileBtn = document.getElementById("btn-sidebar-new-file") as HTMLButtonElement;
+    this.sidebarUploadBtn = document.getElementById("btn-sidebar-upload") as HTMLButtonElement;
+    this.uploadInput = document.getElementById("upload-input") as HTMLInputElement;
+
+    this.designPane = document.getElementById("design-pane")!;
+    this.editorPane = document.getElementById("editor-pane")!;
     this.editorHost = document.getElementById("editor-host")!;
-    this.chatPane = document.getElementById("chat-pane")!;
-    this.chatHarnessSelect = document.getElementById(
-      "select-chat-harness"
-    ) as HTMLSelectElement;
-    this.chatModelSelect = document.getElementById(
-      "select-chat-model"
-    ) as HTMLSelectElement;
+    this.langBadge = document.getElementById("lang-badge")!;
+    this.viewportPane = document.getElementById("viewport-pane")!;
+    this.measurementsBadge = document.getElementById("viewport-measurements")!;
+    this.orthoBtn = document.getElementById("btn-ortho") as HTMLButtonElement;
+    this.axesBtn = document.getElementById("btn-axes") as HTMLButtonElement;
+    this.compassBtn = document.getElementById("btn-compass") as HTMLButtonElement;
+
+    this.slicePane = document.getElementById("slice-pane")!;
+    this.sliceStrip = document.getElementById("slice-strip")!;
+    this.sliceStripText = document.getElementById("slice-strip-text")!;
+    this.sliceResyncBtn = document.getElementById("btn-slice-resync") as HTMLButtonElement;
+    this.sliceReloadBtn = document.getElementById("btn-slice-reload") as HTMLButtonElement;
+    this.sliceOpenTabLink = document.getElementById("link-slice-open") as HTMLAnchorElement;
+    this.slicerFrame = document.getElementById("slicer-frame") as HTMLIFrameElement;
+
+    this.chatSplitter = document.getElementById("chat-splitter")!;
+    this.chatDock = document.getElementById("chat-dock")!;
+    this.chatModelSelect = document.getElementById("select-chat-model") as HTMLSelectElement;
+    this.chatNewBtn = document.getElementById("btn-chat-new") as HTMLButtonElement;
+    this.chatStopBtn = document.getElementById("btn-chat-stop") as HTMLButtonElement;
     this.chatNotice = document.getElementById("chat-notice")!;
     this.chatMessagesEl = document.getElementById("chat-messages")!;
     this.chatInput = document.getElementById("chat-input") as HTMLTextAreaElement;
-    this.chatSendBtn = document.getElementById(
-      "btn-chat-send"
-    ) as HTMLButtonElement;
-    this.modeCodeBtn = document.getElementById(
-      "btn-mode-code"
-    ) as HTMLButtonElement;
-    this.modeChatBtn = document.getElementById(
-      "btn-mode-chat"
-    ) as HTMLButtonElement;
-    this.statusBar = document.getElementById("statusbar")!;
+    this.chatSendBtn = document.getElementById("btn-chat-send") as HTMLButtonElement;
+
     this.consolePane = document.getElementById("console-pane")!;
     this.consoleBody = document.getElementById("console-body")!;
-    this.tessSelect = document.getElementById(
-      "select-tess"
-    ) as HTMLSelectElement;
-    this.orcaslicerBtn = document.getElementById(
-      "btn-orcaslicer"
-    ) as HTMLButtonElement;
-    this.orthoBtn = document.getElementById("btn-ortho") as HTMLButtonElement;
-    this.axesBtn = document.getElementById("btn-axes") as HTMLButtonElement;
-    this.compassBtn = document.getElementById(
-      "btn-compass"
-    ) as HTMLButtonElement;
-    this.consoleBtn = document.getElementById(
-      "btn-console"
-    ) as HTMLButtonElement;
-    this.measurementsBadge = document.getElementById("viewport-measurements")!;
+    this.statusBar = document.getElementById("statusbar")!;
+    this.modalRoot = document.getElementById("modal-root")!;
 
-    this.modeCodeBtn.addEventListener("click", () => this.setLeftMode("code"));
-    this.modeChatBtn.addEventListener("click", () => this.setLeftMode("chat"));
+    this.sidebarBtn.addEventListener("click", () => this.toggleSidebar());
+    this.modeDesignBtn.addEventListener("click", () => this.setMode("design"));
+    this.modeSliceBtn.addEventListener("click", () => this.setMode("slice"));
+    this.newFileBtn.addEventListener("click", () => this.showNewFileModal());
+    this.uploadStepBtn.addEventListener("click", () => this.triggerFileUpload());
+    this.saveBtn.addEventListener("click", () => void this.flushAutoSave(true));
 
+    this.exportBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.exportMenu.classList.toggle("hidden");
+    });
+    this.exportStlBtn.addEventListener("click", () => {
+      this.exportMenu.classList.add("hidden");
+      void this.handleExport("stl");
+    });
+    this.exportStepBtn.addEventListener("click", () => {
+      this.exportMenu.classList.add("hidden");
+      void this.handleExport("step");
+    });
+    this.convertBtn.addEventListener("click", () => void this.handleConvertToOcad());
+
+    this.tessSelect.addEventListener("change", () => {
+      this.tessellationDeg = Number(this.tessSelect.value);
+      this.scheduleRender(0);
+    });
+    this.slicerBtn.addEventListener("click", () => void this.handleSendToSlicer());
+    this.manyfoldBtn.addEventListener("click", () => this.showManyfoldModal());
+    this.consoleBtn.addEventListener("click", () => this.toggleConsole());
+    this.chatToggleBtn.addEventListener("click", () => this.toggleChat());
+
+    this.sidebarNewProjectBtn.addEventListener("click", () => this.showNewProjectModal());
+    this.sidebarManyfoldBtn.addEventListener("click", () => this.showManyfoldModal());
+    this.sidebarNewFileBtn.addEventListener("click", () => this.showNewFileModal());
+    this.sidebarUploadBtn.addEventListener("click", () => this.triggerFileUpload());
+    this.uploadInput.addEventListener("change", () => void this.handleUploadInputChange());
+
+    document.querySelectorAll("[data-preset]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const preset = (el as HTMLElement).dataset.preset as ViewPreset;
+        this.viewport.applyPreset(preset);
+      });
+    });
+    document.getElementById("btn-fit")!.addEventListener("click", () => {
+      this.viewport.fitToMesh();
+    });
+    this.orthoBtn.addEventListener("click", () => {
+      const ortho = this.viewport.toggleProjection();
+      this.orthoBtn.classList.toggle("active", ortho);
+    });
+    this.axesBtn.addEventListener("click", () => {
+      this.axesVisible = !this.axesVisible;
+      this.viewport.setAxesVisible(this.axesVisible);
+      this.axesBtn.classList.toggle("active", this.axesVisible);
+    });
+    this.compassBtn.addEventListener("click", () => {
+      this.compassVisible = !this.compassVisible;
+      this.viewport.setCompassVisible(this.compassVisible);
+      this.compassBtn.classList.toggle("active", this.compassVisible);
+    });
+
+    this.sliceResyncBtn.addEventListener("click", () => void this.handleSendToSlicer());
+    this.sliceReloadBtn.addEventListener("click", () => this.reloadSlicerFrame());
+
+    this.chatModelSelect.addEventListener("change", () => {
+      writeStorage(STORAGE_CHAT_MODEL_KEY, this.chatModelSelect.value);
+    });
+    this.chatNewBtn.addEventListener("click", () => void this.handleChatReset());
+    this.chatStopBtn.addEventListener("click", () => void this.handleChatStop());
     this.chatSendBtn.addEventListener("click", () => void this.handleChatSend());
     this.chatInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
@@ -322,181 +532,57 @@ class OcadApp {
       }
     });
 
-    this.chatHarnessSelect.addEventListener("change", () => {
-      const harnessId = this.chatHarnessSelect.value;
-      writeStorage(CHAT_HARNESS_STORAGE_KEY, harnessId);
-      this.populateModelSelect(harnessId);
-      this.updateChatUI();
-      void this.restoreChatThreadForTab(this.activeTabId);
+    document.getElementById("btn-console-clear")!.addEventListener("click", () => {
+      this.consoleBody.innerHTML = "";
     });
+  }
 
-    this.chatModelSelect.addEventListener("change", () => {
-      const harnessId = this.chatHarnessSelect.value;
-      if (harnessId) {
-        writeStorage(
-          CHAT_MODEL_STORAGE_PREFIX + harnessId,
-          this.chatModelSelect.value
-        );
-      }
+  private setupGlobalDismiss(): void {
+    window.addEventListener("click", () => {
+      this.exportMenu.classList.add("hidden");
     });
-
-    this.orcaslicerBtn.addEventListener(
-      "click",
-      () => void this.handleOpenInOrcaSlicer()
-    );
-
-    this.tessSelect.addEventListener("change", () => {
-      this.tessellationDeg = Number(this.tessSelect.value);
-      this.scheduleRender(0);
-    });
-
-    document.querySelectorAll("[data-preset]").forEach((el) => {
-      el.addEventListener("click", () => {
-        const preset = (el as HTMLElement).dataset.preset as ViewPreset;
-        this.viewport.applyPreset(preset);
-      });
-    });
-
-    document
-      .getElementById("btn-fit")!
-      .addEventListener("click", () => this.viewport.fitToMesh());
-
-    this.orthoBtn.addEventListener("click", () => this.toggleOrtho());
-    this.axesBtn.addEventListener("click", () => this.toggleAxes());
-    this.compassBtn.addEventListener("click", () => this.toggleCompass());
-    this.consoleBtn.addEventListener("click", () => this.toggleConsole());
-
-    document
-      .getElementById("btn-console-clear")!
-      .addEventListener("click", () => {
-        this.consoleLogs = [];
-        this.consoleBody.innerHTML = "";
-      });
   }
 
-  private toggleOrtho(): void {
-    const ortho = this.viewport.toggleProjection();
-    this.orthoBtn.classList.toggle("active", ortho);
-  }
-
-  private toggleAxes(): void {
-    this.axesVisible = !this.axesVisible;
-    this.viewport.setAxesVisible(this.axesVisible);
-    this.axesBtn.classList.toggle("active", this.axesVisible);
-  }
-
-  private toggleCompass(): void {
-    this.compassVisible = !this.compassVisible;
-    this.viewport.setCompassVisible(this.compassVisible);
-    this.compassBtn.classList.toggle("active", this.compassVisible);
-  }
-
-  private toggleConsole(): void {
-    this.consoleOpen = !this.consoleOpen;
-    this.consolePane.classList.toggle("hidden", !this.consoleOpen);
-    this.consoleBtn.classList.toggle("active", this.consoleOpen);
-  }
-
-  private setLeftMode(mode: "code" | "chat"): void {
-    this.leftMode = mode;
-    const isChat = mode === "chat";
-    this.editorHost.classList.toggle("hidden", isChat);
-    this.langBadge.classList.toggle("hidden", isChat);
-    this.chatPane.classList.toggle("hidden", !isChat);
-    this.modeCodeBtn.classList.toggle("active", !isChat);
-    this.modeChatBtn.classList.toggle("active", isChat);
-    if (isChat) {
-      this.updateChatUI();
-      if (!this.chatInput.disabled) {
-        this.chatInput.focus();
-      }
-    }
-  }
-
-  private toggleChat(): void {
-    this.setLeftMode(this.leftMode === "chat" ? "code" : "chat");
-  }
-
-  private handleMenuAction(action: string): void {
-    switch (action) {
-      case "file-new-ocad":
-        this.openNewTab("ocad");
-        break;
-      case "file-new-scad":
-        this.openNewTab("openscad");
-        break;
-      case "file-open":
-        void this.openFileDialog();
-        break;
-      case "file-save":
-        void this.saveActiveTab(false);
-        break;
-      case "file-save-as":
-        void this.saveActiveTab(true);
-        break;
-      case "file-export-stl":
-        void this.handleExportStl();
-        break;
-      case "file-export-step":
-        void this.handleExportStep();
-        break;
-      case "file-convert-ocad":
-        void this.handleConvertToOcad();
-        break;
-      case "file-orcaslicer":
-        void this.handleOpenInOrcaSlicer();
-        break;
-      case "file-close-tab":
-        this.closeTab(this.activeTabId);
-        break;
-      case "view-iso":
-        this.viewport.applyPreset("iso");
-        break;
-      case "view-top":
-        this.viewport.applyPreset("top");
-        break;
-      case "view-front":
-        this.viewport.applyPreset("front");
-        break;
-      case "view-right":
-        this.viewport.applyPreset("right");
-        break;
-      case "view-fit":
-        this.viewport.fitToMesh();
-        break;
-      case "view-ortho":
-        this.toggleOrtho();
-        break;
-      case "view-axes":
-        this.toggleAxes();
-        break;
-      case "view-compass":
-        this.toggleCompass();
-        break;
-      case "view-console":
-        this.toggleConsole();
-        break;
-      case "view-chat":
-        this.toggleChat();
-        break;
-    }
-  }
-
-  private setupSplitter(): void {
-    const splitter = document.getElementById("splitter")!;
-    const editorPane = document.getElementById("editor-pane")!;
+  private setupDesignSplitter(): void {
+    const splitter = document.getElementById("design-splitter")!;
     let dragging = false;
 
-    splitter.addEventListener("mousedown", () => {
+    splitter.addEventListener("mousedown", (e) => {
+      e.preventDefault();
       dragging = true;
       document.body.style.cursor = "col-resize";
     });
 
     window.addEventListener("mousemove", (e) => {
       if (!dragging) return;
-      const total = splitter.parentElement!.clientWidth;
-      const clamped = Math.max(240, Math.min(total - 240, e.clientX));
-      editorPane.style.width = `${(clamped / total) * 100}%`;
+      const parentRect = this.designPane.getBoundingClientRect();
+      const offset = e.clientX - parentRect.left;
+      const clamped = Math.max(220, Math.min(parentRect.width - 220, offset));
+      this.editorPane.style.width = `${(clamped / Math.max(parentRect.width, 1)) * 100}%`;
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      document.body.style.cursor = "";
+    });
+  }
+
+  private setupChatSplitter(): void {
+    let dragging = false;
+
+    this.chatSplitter.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      dragging = true;
+      document.body.style.cursor = "col-resize";
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      const rowRect = this.chatDock.parentElement!.getBoundingClientRect();
+      const nextWidth = rowRect.right - e.clientX;
+      const clamped = Math.max(260, Math.min(640, nextWidth));
+      this.chatDock.style.width = `${clamped}px`;
     });
 
     window.addEventListener("mouseup", () => {
@@ -511,156 +597,634 @@ class OcadApp {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
-      if (key === "s" && e.shiftKey) {
+      if (key === "s") {
         e.preventDefault();
-        void this.saveActiveTab(true);
-      } else if (key === "s") {
-        e.preventDefault();
-        void this.saveActiveTab(false);
+        void this.flushAutoSave(true);
       } else if (key === "o") {
         e.preventDefault();
-        void this.openFileDialog();
-      } else if (key === "t") {
-        e.preventDefault();
-        this.openNewTab(e.shiftKey ? "openscad" : "ocad");
-      } else if (key === "w") {
-        e.preventDefault();
-        this.closeTab(this.activeTabId);
+        this.toggleSidebar();
       } else if (key === "a" && e.shiftKey) {
         e.preventDefault();
         this.viewport.fitToMesh();
-      } else if (key === "c" && e.shiftKey) {
+      } else if (key === "l") {
         e.preventDefault();
         this.toggleChat();
       }
     });
   }
 
-  private activeTab(): DocumentTab {
-    return this.tabs.find((t) => t.id === this.activeTabId) ?? this.tabs[0];
+  private async bootstrapSession(): Promise<void> {
+    try {
+      this.health = await getHealth();
+    } catch (err) {
+      this.log("error", `Failed to reach backend: ${String(err)}`);
+    }
+
+    this.updateManyfoldVisibility();
+
+    try {
+      this.projects = await listProjects();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        this.showAuthModal();
+        return;
+      }
+      this.log("error", `Failed to load projects: ${String(err)}`);
+      this.projects = [];
+    }
+
+    this.startEventStream();
+    void this.loadChatInfo();
+    this.renderSidebar();
+
+    const params = new URLSearchParams(window.location.search);
+    const urlManyfold = params.get("manyfold");
+    const urlProject = params.get("project");
+    const urlFile = params.get("file");
+    const storedProject = readStorage(STORAGE_PROJECT_KEY);
+    const storedFile = readStorage(STORAGE_FILE_KEY);
+
+    let manyfoldProject: ProjectSummary | null = null;
+    if (urlManyfold && urlManyfold.length > 0) {
+      manyfoldProject =
+        this.projects.find((p) => p.manyfold_id === urlManyfold) ?? null;
+      if (!manyfoldProject && this.health.manyfold_configured) {
+        try {
+          const opened = await openManyfoldModel(urlManyfold);
+          await this.refreshProjects();
+          manyfoldProject =
+            this.projects.find((p) => p.id === opened.id) ?? opened;
+        } catch (err) {
+          this.log(
+            "error",
+            `Failed to open Manyfold model ${urlManyfold}: ${String(err)}`
+          );
+        }
+      }
+    }
+
+    const targetProject =
+      manyfoldProject ??
+      this.projects.find((p) => p.id === urlProject) ??
+      this.projects.find((p) => p.id === storedProject) ??
+      this.projects[0] ??
+      null;
+
+    if (targetProject) {
+      const desiredFile =
+        manyfoldProject && targetProject.id === manyfoldProject.id
+          ? urlFile
+          : targetProject.id === urlProject
+          ? urlFile
+          : targetProject.id === storedProject
+          ? storedFile
+          : null;
+      const targetFile =
+        desiredFile && targetProject.files.includes(desiredFile)
+          ? desiredFile
+          : pickInitialFile(targetProject.files);
+      await this.selectProject(targetProject.id, targetFile);
+    } else {
+      this.updateHeaderState();
+      this.updateChatUI();
+    }
   }
 
-  private createTab(
-    language: DocumentLanguage,
-    filePath: string | null = null,
-    source?: string,
-    mtimeMs: number | null = null
-  ): DocumentTab {
-    const ext = language === "openscad" ? ".scad" : ".ocad";
-    const initialSource =
-      source ?? (language === "openscad" ? DEFAULT_SCAD_SOURCE : DEFAULT_OCAD_SOURCE);
-    const title = filePath
-      ? basename(filePath)
-      : `Untitled-${this.nextUntitled++}${ext}`;
-    return {
-      id: crypto.randomUUID(),
-      title,
-      language,
-      filePath,
-      source: initialSource,
-      savedSource: filePath ? initialSource : "",
-      dirty: filePath === null,
-      lastMtimeMs: mtimeMs,
-      lastRender: null,
-      lastError: null,
-    };
+  private updateManyfoldVisibility(): void {
+    const show = this.health.manyfold_configured;
+    this.manyfoldBtn.classList.toggle("hidden", !show);
+    this.syncBadge.classList.toggle("hidden", !show);
+    document
+      .getElementById("sidebar-manyfold-footer")!
+      .classList.toggle("hidden", !show);
   }
 
-  private openNewTab(language: DocumentLanguage): void {
-    const tab = this.createTab(language);
-    this.tabs.push(tab);
-    this.switchTab(tab.id);
+  private startEventStream(): void {
+    if (this.unsubscribeEvents) {
+      this.unsubscribeEvents();
+    }
+    this.unsubscribeEvents = subscribeEvents(
+      (event) => this.handleServerEvent(event),
+      (connected) => {
+        this.sseConnected = connected;
+        this.updateSyncBadge();
+      }
+    );
   }
 
-  private switchTab(id: string): void {
-    this.activeTabId = id;
-    const tab = this.activeTab();
-    this.editor.setDocument(tab.source, tab.language);
-    this.renderTabs();
-    this.updateToolbarState();
+  private async loadChatInfo(): Promise<void> {
+    try {
+      this.chatInfo = await getChatInfo();
+    } catch (err) {
+      this.log("warn", `Failed to load chat info: ${String(err)}`);
+      this.chatInfo = { available: false, models: [] };
+    }
+
+    this.chatModelSelect.innerHTML = "";
+    if (this.chatInfo.models.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Default";
+      this.chatModelSelect.appendChild(opt);
+      this.chatModelSelect.disabled = true;
+    } else {
+      this.chatModelSelect.disabled = false;
+      for (const m of this.chatInfo.models) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.display_name;
+        this.chatModelSelect.appendChild(opt);
+      }
+      const savedModel = readStorage(STORAGE_CHAT_MODEL_KEY);
+      const valid = this.chatInfo.models.some((m) => m.id === savedModel);
+      this.chatModelSelect.value = valid
+        ? savedModel!
+        : this.chatInfo.models[0].id;
+    }
+
     this.updateChatUI();
-    void this.restoreChatThreadForTab(tab.id);
-    if (tab.lastRender) {
-      this.viewport.setMesh(tab.lastRender.positions, tab.lastRender.indices);
-      this.updateMeasurements();
-      this.updateStatusSuccess(tab);
+  }
+
+  private activeProject(): ProjectSummary | null {
+    if (!this.activeProjectId) return null;
+    return this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+  }
+
+  private persistSelection(): void {
+    const url = new URL(window.location.href);
+    if (this.activeProjectId) {
+      writeStorage(STORAGE_PROJECT_KEY, this.activeProjectId);
+      url.searchParams.set("project", this.activeProjectId);
     } else {
+      url.searchParams.delete("project");
+    }
+    if (this.activeFilePath) {
+      writeStorage(STORAGE_FILE_KEY, this.activeFilePath);
+      url.searchParams.set("file", this.activeFilePath);
+    } else {
+      url.searchParams.delete("file");
+    }
+    window.history.replaceState(null, "", url.toString());
+  }
+
+  private toggleSidebar(): void {
+    this.sidebarOpen = !this.sidebarOpen;
+    writeStorage(STORAGE_SIDEBAR_OPEN_KEY, this.sidebarOpen ? "1" : "0");
+    this.applySidebarVisibility();
+  }
+
+  private applySidebarVisibility(): void {
+    this.sidebar.classList.toggle("hidden", !this.sidebarOpen);
+    this.sidebarBtn.classList.toggle("active", this.sidebarOpen);
+  }
+
+  private toggleChat(): void {
+    this.chatOpen = !this.chatOpen;
+    writeStorage(STORAGE_CHAT_OPEN_KEY, this.chatOpen ? "1" : "0");
+    this.applyChatVisibility();
+    if (this.chatOpen && !this.chatInput.disabled) {
+      this.chatInput.focus();
+    }
+  }
+
+  private applyChatVisibility(): void {
+    this.chatDock.classList.toggle("hidden", !this.chatOpen);
+    this.chatSplitter.classList.toggle("hidden", !this.chatOpen);
+    this.chatToggleBtn.classList.toggle("active", this.chatOpen);
+  }
+
+  private toggleConsole(): void {
+    this.consoleOpen = !this.consoleOpen;
+    this.consolePane.classList.toggle("hidden", !this.consoleOpen);
+    this.consoleBtn.classList.toggle("active", this.consoleOpen);
+  }
+
+  private setMode(nextMode: StudioMode): void {
+    this.mode = nextMode;
+    this.applyModeVisibility();
+    if (nextMode === "slice") {
+      this.syncSlicerFrameForActiveProject();
+    }
+  }
+
+  private applyModeVisibility(): void {
+    const isSlice = this.mode === "slice";
+    this.designPane.classList.toggle("hidden", isSlice);
+    this.slicePane.classList.toggle("hidden", !isSlice);
+    this.modeDesignBtn.classList.toggle("active", !isSlice);
+    this.modeSliceBtn.classList.toggle("active", isSlice);
+  }
+
+  private getChatState(projectId: string): ProjectChatState {
+    let state = this.chatStateByProject.get(projectId);
+    if (!state) {
+      state = {
+        sessionId: null,
+        messages: [],
+        streaming: false,
+        activeRequestId: null,
+        loaded: false,
+      };
+      this.chatStateByProject.set(projectId, state);
+    }
+    return state;
+  }
+
+  private async selectProject(
+    projectId: string,
+    filePath: string | null
+  ): Promise<void> {
+    if (this.activeProjectId && this.activeProjectId !== projectId && this.dirty) {
+      await this.flushAutoSave(false);
+    }
+
+    this.activeProjectId = projectId;
+    const project = this.activeProject();
+    const nextFile =
+      filePath && project?.files.includes(filePath)
+        ? filePath
+        : pickInitialFile(project?.files ?? []);
+
+    this.activeFilePath = null;
+    this.persistSelection();
+    this.renderSidebar();
+    this.updateHeaderState();
+    this.updateSyncBadge();
+    this.updateSlicerStaleUI();
+    this.syncSlicerFrameForActiveProject();
+
+    void this.restoreChatForProject(projectId);
+    this.updateChatUI();
+
+    if (nextFile) {
+      await this.openFile(projectId, nextFile);
+    } else {
+      this.source = "";
+      this.savedSource = "";
+      this.dirty = false;
+      this.editor.setDocument("", "ocad");
       this.measurementsBadge.classList.add("hidden");
-      this.scheduleRender(0);
+      this.updateHeaderState();
     }
   }
 
-  private closeTab(id: string): void {
-    if (this.tabs.length <= 1) return;
-    const idx = this.tabs.findIndex((t) => t.id === id);
-    if (idx < 0) return;
-    this.tabs.splice(idx, 1);
-    this.chatStateByTab.delete(id);
-    if (this.activeTabId === id) {
-      const next = this.tabs[Math.min(idx, this.tabs.length - 1)];
-      this.switchTab(next.id);
+  private async openFile(projectId: string, filePath: string): Promise<void> {
+    if (
+      this.activeProjectId === projectId &&
+      this.activeFilePath &&
+      this.activeFilePath !== filePath &&
+      this.dirty
+    ) {
+      await this.flushAutoSave(false);
+    }
+
+    try {
+      const content = await readProjectFile(projectId, filePath);
+      if (this.activeProjectId !== projectId) return;
+
+      this.activeFilePath = content.path;
+      this.source = content.contents;
+      this.savedSource = content.contents;
+      this.lastMtimeMs = content.mtime_ms;
+      this.dirty = false;
+
+      if (isEditableCadFile(content.path)) {
+        const lang = languageForPath(content.path);
+        this.editor.setDocument(content.contents, lang);
+        this.langBadge.textContent = lang === "openscad" ? ".scad" : ".ocad";
+        this.langBadge.classList.remove("hidden");
+      } else {
+        this.editor.setDocument(content.contents, "ocad");
+        this.langBadge.textContent = fileExtLabel(content.path) || "file";
+        this.langBadge.classList.remove("hidden");
+      }
+
+      this.persistSelection();
+      this.renderSidebar();
+      this.updateHeaderState();
+      this.updateSlicerStaleUI();
+
+      const cacheKey = `${projectId}:${content.path}`;
+      const cached = this.lastRenderByFile.get(cacheKey);
+      if (cached && isEditableCadFile(content.path)) {
+        this.viewport.setMesh(cached.positions, cached.indices);
+        this.updateMeasurements();
+        this.updateStatusSuccess(cached);
+      } else if (isEditableCadFile(content.path)) {
+        this.measurementsBadge.classList.add("hidden");
+        this.scheduleRender(0);
+      } else {
+        this.measurementsBadge.classList.add("hidden");
+        this.statusBar.className = "statusbar";
+        this.statusBar.textContent = `Viewing ${content.path}`;
+      }
+    } catch (err) {
+      this.log("error", `Failed to open ${filePath}: ${String(err)}`);
+    }
+  }
+
+  private renderSidebar(): void {
+    this.projectListEl.innerHTML = "";
+    if (this.projects.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "sidebar-empty";
+      empty.textContent = "No projects yet.";
+      this.projectListEl.appendChild(empty);
     } else {
-      this.renderTabs();
-    }
-  }
-
-  private renderTabs(): void {
-    this.tabsBar.innerHTML = "";
-    for (const tab of this.tabs) {
-      const el = document.createElement("div");
-      el.className = `tab${tab.id === this.activeTabId ? " active" : ""}`;
-      el.addEventListener("click", () => this.switchTab(tab.id));
-
-      if (tab.dirty) {
-        const dot = document.createElement("span");
-        dot.className = "tab-dirty";
-        el.appendChild(dot);
-      }
-
-      const label = document.createElement("span");
-      label.textContent = tab.title;
-      el.appendChild(label);
-
-      if (this.tabs.length > 1) {
-        const closeBtn = document.createElement("button");
-        closeBtn.className = "tab-close";
-        closeBtn.textContent = "×";
-        closeBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          this.closeTab(tab.id);
+      for (const proj of this.projects) {
+        const row = document.createElement("div");
+        row.className = `sidebar-item${proj.id === this.activeProjectId ? " active" : ""}`;
+        row.addEventListener("click", () => {
+          if (proj.id !== this.activeProjectId) {
+            void this.selectProject(proj.id, null);
+          }
         });
-        el.appendChild(closeBtn);
-      }
 
-      this.tabsBar.appendChild(el);
+        const name = document.createElement("span");
+        name.className = "sidebar-item-name";
+        name.textContent = proj.name;
+        name.title = proj.id;
+        row.appendChild(name);
+
+        const actions = document.createElement("div");
+        actions.className = "sidebar-item-actions";
+
+        const delBtn = document.createElement("button");
+        delBtn.textContent = "×";
+        delBtn.title = "Delete project";
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.showConfirmDeleteProject(proj);
+        });
+        actions.appendChild(delBtn);
+
+        row.appendChild(actions);
+        this.projectListEl.appendChild(row);
+      }
+    }
+
+    this.fileListEl.innerHTML = "";
+    const activeProj = this.activeProject();
+    if (!activeProj) {
+      const empty = document.createElement("div");
+      empty.className = "sidebar-empty";
+      empty.textContent = "Select a project to view files.";
+      this.fileListEl.appendChild(empty);
+      return;
+    }
+
+    if (activeProj.files.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "sidebar-empty";
+      empty.textContent = "No files in this project.";
+      this.fileListEl.appendChild(empty);
+      return;
+    }
+
+    for (const file of activeProj.files) {
+      const row = document.createElement("div");
+      row.className = `sidebar-item${file === this.activeFilePath ? " active" : ""}`;
+      row.addEventListener("click", () => {
+        void this.openFile(activeProj.id, file);
+      });
+
+      const name = document.createElement("span");
+      name.className = "sidebar-item-name";
+      name.textContent = file;
+      name.title = file;
+      row.appendChild(name);
+
+      const actions = document.createElement("div");
+      actions.className = "sidebar-item-actions";
+
+      const renameBtn = document.createElement("button");
+      renameBtn.textContent = "✎";
+      renameBtn.title = "Rename file";
+      renameBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.showRenameFileModal(activeProj.id, file);
+      });
+      actions.appendChild(renameBtn);
+
+      const delBtn = document.createElement("button");
+      delBtn.textContent = "×";
+      delBtn.title = "Delete file";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.showConfirmDeleteFile(activeProj.id, file);
+      });
+      actions.appendChild(delBtn);
+
+      row.appendChild(actions);
+      this.fileListEl.appendChild(row);
     }
   }
 
-  private updateToolbarState(): void {
-    const tab = this.activeTab();
-    this.langBadge.textContent = tab.language === "openscad" ? ".scad" : ".ocad";
+  private updateHeaderState(): void {
+    const project = this.activeProject();
+    if (!project) {
+      this.headerTitle.textContent = "No project selected";
+      this.newFileBtn.disabled = true;
+      this.uploadStepBtn.disabled = true;
+      this.saveBtn.disabled = true;
+      this.exportBtn.disabled = true;
+      this.slicerBtn.disabled = true;
+      this.convertBtn.classList.add("hidden");
+      this.sidebarNewFileBtn.disabled = true;
+      this.sidebarUploadBtn.disabled = true;
+      return;
+    }
+
+    this.newFileBtn.disabled = false;
+    this.uploadStepBtn.disabled = false;
+    this.sidebarNewFileBtn.disabled = false;
+    this.sidebarUploadBtn.disabled = false;
+
+    const hasFile = Boolean(this.activeFilePath);
+    const editable = hasFile && isEditableCadFile(this.activeFilePath!);
+    const isScad =
+      hasFile && languageForPath(this.activeFilePath!) === "openscad";
+
+    this.saveBtn.disabled = !hasFile;
+    this.exportBtn.disabled = !editable;
+    this.slicerBtn.disabled = !editable;
+    this.convertBtn.classList.toggle("hidden", !isScad);
+
+    this.headerTitle.innerHTML = "";
+    const projSpan = document.createElement("span");
+    projSpan.textContent = project.name;
+    this.headerTitle.appendChild(projSpan);
+
+    if (this.activeFilePath) {
+      const sep = document.createElement("span");
+      sep.textContent = "/";
+      this.headerTitle.appendChild(sep);
+
+      const fileStrong = document.createElement("strong");
+      fileStrong.textContent = this.activeFilePath;
+      this.headerTitle.appendChild(fileStrong);
+
+      if (this.dirty) {
+        const dot = document.createElement("span");
+        dot.className = "dirty-dot";
+        dot.title = "Unsaved changes";
+        this.headerTitle.appendChild(dot);
+      }
+    }
   }
 
-  private onSourceChanged(source: string): void {
-    const tab = this.activeTab();
-    tab.source = source;
-    tab.dirty = tab.filePath === null || source !== tab.savedSource;
-    this.renderTabs();
-    this.scheduleRender(350);
+  private updateSyncBadge(): void {
+    if (!this.health.manyfold_configured) {
+      this.syncBadge.classList.add("hidden");
+      return;
+    }
+    this.syncBadge.classList.remove("hidden");
+    const project = this.activeProject();
+    let status: SyncStatus | "offline" = project?.sync_status ?? "idle";
+    if (!this.sseConnected) {
+      status = "offline";
+    }
+    this.syncBadge.className = `sync-badge ${status}`;
+    const textEl = document.getElementById("sync-badge-text")!;
+    textEl.textContent = status;
+    this.syncBadge.title = project?.sync_error ?? `Sync status: ${status}`;
+  }
+
+  private isSliceStale(): boolean {
+    if (!this.activeProjectId || !this.activeFilePath) return false;
+    if (!isEditableCadFile(this.activeFilePath)) return false;
+    const lastSent = this.lastSentSourceByProject.get(this.activeProjectId);
+    if (lastSent === undefined) return false;
+    return lastSent !== this.source;
+  }
+
+  private updateSlicerStaleUI(): void {
+    const stale = this.isSliceStale();
+    this.slicerStaleDot.classList.toggle("hidden", !stale);
+    this.sliceStrip.classList.toggle("stale", stale);
+    this.sliceResyncBtn.classList.toggle("hidden", !stale);
+    const project = this.activeProject();
+    if (stale) {
+      this.sliceStripText.textContent = "Design changed — Re-sync to Slicer";
+    } else if (project?.pancake_project_id) {
+      this.sliceStripText.textContent = `Slicer project: ${project.pancake_project_id}`;
+    } else {
+      this.sliceStripText.textContent = "PancakeSlicer workspace";
+    }
+  }
+
+  private syncSlicerFrameForActiveProject(): void {
+    const project = this.activeProject();
+    const cachedUrl = project
+      ? this.slicerUrlByProject.get(project.id)
+      : undefined;
+    const targetUrl =
+      cachedUrl ??
+      (project?.pancake_project_id
+        ? `/slicer/p/${encodeURIComponent(project.pancake_project_id)}`
+        : "/slicer/");
+
+    this.sliceOpenTabLink.href = targetUrl;
+    if (this.currentSlicerUrl !== targetUrl) {
+      this.currentSlicerUrl = targetUrl;
+      this.slicerFrame.src = targetUrl;
+    }
+  }
+
+  private reloadSlicerFrame(): void {
+    const url = this.currentSlicerUrl || "/slicer/";
+    this.slicerFrame.src = url;
+  }
+
+  private onSourceChanged(nextSource: string): void {
+    if (!this.activeProjectId || !this.activeFilePath) return;
+    if (nextSource === this.source) return;
+
+    this.source = nextSource;
+    this.dirty = nextSource !== this.savedSource;
+    this.updateHeaderState();
+    this.updateSlicerStaleUI();
+
+    if (isEditableCadFile(this.activeFilePath)) {
+      this.scheduleRender(350);
+    }
+    this.scheduleAutoSave(500);
+  }
+
+  private scheduleAutoSave(delayMs: number): void {
+    if (this.autoSaveTimer !== null) {
+      window.clearTimeout(this.autoSaveTimer);
+    }
+    this.autoSaveTimer = window.setTimeout(() => {
+      this.autoSaveTimer = null;
+      void this.flushAutoSave(false);
+    }, delayMs);
+  }
+
+  private async flushAutoSave(syncNow: boolean): Promise<void> {
+    if (this.autoSaveTimer !== null) {
+      window.clearTimeout(this.autoSaveTimer);
+      this.autoSaveTimer = null;
+    }
+
+    const projectId = this.activeProjectId;
+    const filePath = this.activeFilePath;
+    if (!projectId || !filePath) return;
+    if (!this.dirty && !syncNow) return;
+
+    const contents = this.source;
+    const runSave = async (): Promise<void> => {
+      try {
+        const res = await writeProjectFile(projectId, filePath, contents, syncNow);
+        if (
+          this.activeProjectId === projectId &&
+          this.activeFilePath === filePath
+        ) {
+          this.lastMtimeMs = res.mtime_ms;
+          if (this.source === contents) {
+            this.savedSource = contents;
+            this.dirty = false;
+            this.updateHeaderState();
+          }
+        }
+        const project = this.projects.find((p) => p.id === projectId);
+        if (project) {
+          project.sync_status = res.sync_status;
+          this.updateSyncBadge();
+        }
+        if (syncNow) {
+          this.log("info", `Saved ${filePath} (sync: ${res.sync_status})`);
+        }
+      } catch (err) {
+        this.log("error", `Save failed for ${filePath}: ${String(err)}`);
+      }
+    };
+
+    const previous = this.saveInFlight;
+    const current = (previous ?? Promise.resolve()).then(runSave);
+    this.saveInFlight = current;
+    await current;
+    if (this.saveInFlight === current) {
+      this.saveInFlight = null;
+    }
   }
 
   private scheduleRender(delayMs: number): void {
-    if (this.debounceTimer !== null) {
-      window.clearTimeout(this.debounceTimer);
+    if (this.renderDebounceTimer !== null) {
+      window.clearTimeout(this.renderDebounceTimer);
     }
-    this.debounceTimer = window.setTimeout(() => {
-      this.debounceTimer = null;
+    this.renderDebounceTimer = window.setTimeout(() => {
+      this.renderDebounceTimer = null;
       void this.executeRender();
     }, delayMs);
   }
 
   private async executeRender(): Promise<void> {
-    const tab = this.activeTab();
+    const projectId = this.activeProjectId;
+    const filePath = this.activeFilePath;
+    if (!projectId || !filePath || !isEditableCadFile(filePath)) return;
+
+    const language = languageForPath(filePath);
     const seq = ++this.renderSeq;
     this.isRendering = true;
 
@@ -677,27 +1241,38 @@ class OcadApp {
 
     try {
       const decoded = await renderModel({
-        source: tab.source,
-        language: tab.language,
-        filePath: tab.filePath,
+        project: projectId,
+        file: filePath,
+        source: this.source,
+        language,
         tessellationDeg: this.tessellationDeg,
       });
-      if (seq !== this.renderSeq || tab.id !== this.activeTabId) return;
+      if (
+        seq !== this.renderSeq ||
+        projectId !== this.activeProjectId ||
+        filePath !== this.activeFilePath
+      ) {
+        return;
+      }
 
-      tab.lastRender = decoded;
-      tab.lastError = null;
+      this.lastRenderByFile.set(`${projectId}:${filePath}`, decoded);
       this.viewport.setMesh(decoded.positions, decoded.indices);
       this.updateMeasurements();
       this.editor.setDiagnostics(decoded.meta.diagnostics);
-      this.updateStatusSuccess(tab);
+      this.updateStatusSuccess(decoded);
 
       for (const deg of decoded.meta.degradations) {
         this.log("warn", `[${deg.op}] ${deg.message}`);
       }
     } catch (err) {
-      if (seq !== this.renderSeq || tab.id !== this.activeTabId) return;
+      if (
+        seq !== this.renderSeq ||
+        projectId !== this.activeProjectId ||
+        filePath !== this.activeFilePath
+      ) {
+        return;
+      }
       const message = String(err);
-      tab.lastError = message;
       this.updateStatusError(message);
       this.log("error", message);
     } finally {
@@ -711,20 +1286,18 @@ class OcadApp {
     }
   }
 
-  private updateStatusSuccess(tab: DocumentTab): void {
-    const render = tab.lastRender;
-    if (!render) return;
+  private updateStatusSuccess(render: DecodedRender): void {
     const { meta } = render;
     const degraded = meta.fidelity !== "analytic" || meta.degradations.length > 0;
     this.statusBar.className = `statusbar${degraded ? " degraded" : ""}`;
     const pillClass = degraded ? "degraded" : "analytic";
     const degSummary =
       meta.degradations.length > 0
-        ? ` · ${meta.degradations[0].message}`
+        ? ` · ${escapeHtml(meta.degradations[0].message)}`
         : "";
     this.statusBar.innerHTML = `
-      <span class="fidelity-pill ${pillClass}">${meta.fidelity}</span>
-      <span>${meta.backend}</span>
+      <span class="fidelity-pill ${pillClass}">${escapeHtml(meta.fidelity)}</span>
+      <span>${escapeHtml(meta.backend)}</span>
       <span>${meta.triangles.toLocaleString()} tris (${meta.vertices.toLocaleString()} verts)</span>
       <span>${meta.elapsed_ms.toFixed(1)} ms</span>
       <span>${degSummary}</span>
@@ -735,197 +1308,8 @@ class OcadApp {
     this.statusBar.className = "statusbar error";
     this.statusBar.innerHTML = `
       <span class="fidelity-pill error">error</span>
-      <span>${this.escapeHtml(message)}</span>
+      <span>${escapeHtml(message)}</span>
     `;
-  }
-
-  private escapeHtml(text: string): string {
-    const div = document.createElement("div");
-    div.textContent = text;
-    return div.innerHTML;
-  }
-
-  private log(level: "info" | "warn" | "error", text: string): void {
-    this.consoleLogs.push({ level, text });
-    const row = document.createElement("div");
-    row.className = `console-line ${level}`;
-    row.textContent = text;
-    this.consoleBody.appendChild(row);
-    this.consoleBody.scrollTop = this.consoleBody.scrollHeight;
-  }
-
-  private async openFileDialog(): Promise<void> {
-    const selected = await open({
-      multiple: false,
-      filters: [
-        { name: "OCAD / OpenSCAD", extensions: ["ocad", "ml", "scad"] },
-      ],
-    });
-    if (!selected || typeof selected !== "string") return;
-    await this.openPath(selected);
-  }
-
-  private async openPath(path: string): Promise<void> {
-    const existing = this.tabs.find((t) => t.filePath === path);
-    if (existing) {
-      this.switchTab(existing.id);
-      void recordRecentFile(path);
-      return;
-    }
-
-    try {
-      const contents = await readDocument(path);
-      const mtime = await checkFileMtime(path);
-      const tab = this.createTab(
-        languageForPath(path),
-        path,
-        contents,
-        mtime
-      );
-      this.tabs.push(tab);
-      this.switchTab(tab.id);
-      void recordRecentFile(path);
-    } catch (err) {
-      this.log("error", `Failed to open ${path}: ${String(err)}`);
-    }
-  }
-
-  private async saveActiveTab(forceSaveAs: boolean): Promise<void> {
-    const tab = this.activeTab();
-    let targetPath = forceSaveAs ? null : tab.filePath;
-    if (!targetPath) {
-      const ext = tab.language === "openscad" ? "scad" : "ocad";
-      const chosen = await save({
-        defaultPath: tab.title,
-        filters: [{ name: "Model", extensions: [ext] }],
-      });
-      if (!chosen) return;
-      targetPath = chosen;
-    }
-
-    const previousPath = tab.filePath;
-    await writeDocument(targetPath, tab.source);
-    tab.filePath = targetPath;
-    tab.title = basename(targetPath);
-    tab.language = languageForPath(targetPath);
-    tab.savedSource = tab.source;
-    tab.dirty = false;
-    tab.lastMtimeMs = await checkFileMtime(targetPath);
-    this.editor.setLanguage(tab.language);
-    this.renderTabs();
-    this.updateToolbarState();
-    if (previousPath !== targetPath) {
-      const state = this.getChatState(tab.id);
-      if (!state.streaming) {
-        state.sessionId = null;
-        state.harnessId = null;
-        state.messages = [];
-      }
-      void this.restoreChatThreadForTab(tab.id);
-    }
-    this.updateChatUI();
-    void recordRecentFile(targetPath);
-    this.log("info", `Saved ${targetPath}`);
-  }
-
-  private async handleExportStl(): Promise<void> {
-    const tab = this.activeTab();
-    const outPath = await save({
-      defaultPath: tab.title.replace(/\.(ocad|ml|scad)$/i, "") + ".stl",
-      filters: [{ name: "Binary STL", extensions: ["stl"] }],
-    });
-    if (!outPath) return;
-
-    try {
-      const res = await exportStl({
-        source: tab.source,
-        language: tab.language,
-        filePath: tab.filePath,
-        outPath,
-      });
-      this.log(
-        "info",
-        `Exported STL (${res.triangles.toLocaleString()} tris via ${res.backend}) to ${outPath}`
-      );
-    } catch (err) {
-      this.log("error", `STL export failed: ${String(err)}`);
-    }
-  }
-
-  private async handleExportStep(): Promise<void> {
-    const tab = this.activeTab();
-    const outPath = await save({
-      defaultPath: tab.title.replace(/\.(ocad|ml|scad)$/i, "") + ".step",
-      filters: [{ name: "STEP", extensions: ["step", "stp"] }],
-    });
-    if (!outPath) return;
-
-    try {
-      const res = await exportStep({
-        source: tab.source,
-        language: tab.language,
-        filePath: tab.filePath,
-        outPath,
-      });
-      this.log("info", `Exported STEP via ${res.backend} to ${outPath}`);
-    } catch (err) {
-      this.log("error", `STEP export failed: ${String(err)}`);
-    }
-  }
-
-  private async handleOpenInOrcaSlicer(): Promise<void> {
-    const tab = this.activeTab();
-    this.orcaslicerBtn.disabled = true;
-    try {
-      const outPath = await openInOrcaSlicer({
-        source: tab.source,
-        language: tab.language,
-        filePath: tab.filePath,
-        documentName: tab.title,
-      });
-      this.log("info", `Opened in OrcaSlicer (${outPath})`);
-    } catch (err) {
-      this.log("error", `Open in OrcaSlicer failed: ${String(err)}`);
-    } finally {
-      this.orcaslicerBtn.disabled = false;
-    }
-  }
-
-  private async handleConvertToOcad(): Promise<void> {
-    const tab = this.activeTab();
-    if (tab.language !== "openscad") return;
-    try {
-      const ml = await convertScadToOcad({
-        source: tab.source,
-        filePath: tab.filePath,
-      });
-      const converted = this.createTab("ocad", null, ml, null);
-      converted.title = tab.title.replace(/\.scad$/i, "") + ".ocad";
-      this.tabs.push(converted);
-      this.switchTab(converted.id);
-    } catch (err) {
-      this.log("error", `Convert to OCAD failed: ${String(err)}`);
-    }
-  }
-
-  private async pollAutoReload(): Promise<void> {
-    const tab = this.activeTab();
-    if (!tab.filePath || tab.dirty) return;
-    try {
-      const mtime = await checkFileMtime(tab.filePath);
-      if (mtime !== null && tab.lastMtimeMs !== null && mtime > tab.lastMtimeMs) {
-        const fresh = await readDocument(tab.filePath);
-        tab.lastMtimeMs = mtime;
-        if (fresh !== tab.source) {
-          tab.source = fresh;
-          tab.savedSource = fresh;
-          this.editor.setDocument(fresh, tab.language);
-          this.scheduleRender(0);
-          this.log("info", `Reloaded ${tab.title} from disk`);
-        }
-      }
-    } catch {
-    }
   }
 
   private updateMeasurements(): void {
@@ -939,152 +1323,191 @@ class OcadApp {
     this.measurementsBadge.classList.remove("hidden");
   }
 
-  private async loadChatHarnesses(): Promise<void> {
+  private log(level: "info" | "warn" | "error", text: string): void {
+    const row = document.createElement("div");
+    row.className = `console-line ${level}`;
+    const stamp = new Date().toLocaleTimeString();
+    row.textContent = `[${stamp}] ${text}`;
+    this.consoleBody.appendChild(row);
+    this.consoleBody.scrollTop = this.consoleBody.scrollHeight;
+  }
+
+  private async handleExport(format: "stl" | "step"): Promise<void> {
+    if (!this.activeProjectId || !this.activeFilePath) return;
+    if (!isEditableCadFile(this.activeFilePath)) return;
+    const language = languageForPath(this.activeFilePath);
     try {
-      this.chatHarnesses = await getChatHarnesses();
+      const filename =
+        format === "stl"
+          ? await exportStl({
+              project: this.activeProjectId,
+              file: this.activeFilePath,
+              source: this.source,
+              language,
+            })
+          : await exportStep({
+              project: this.activeProjectId,
+              file: this.activeFilePath,
+              source: this.source,
+              language,
+            });
+      this.log("info", `Downloaded ${filename}`);
     } catch (err) {
-      this.log("error", `Failed to load chat harnesses: ${String(err)}`);
-      this.chatHarnesses = [];
+      this.log("error", `${format.toUpperCase()} export failed: ${String(err)}`);
     }
-
-    this.chatHarnessSelect.innerHTML = "";
-    for (const h of this.chatHarnesses) {
-      const opt = document.createElement("option");
-      opt.value = h.id;
-      opt.disabled = !h.available;
-      opt.textContent = h.available
-        ? h.display_name
-        : `${h.display_name} (not installed)`;
-      this.chatHarnessSelect.appendChild(opt);
-    }
-
-    const savedHarness = readStorage(CHAT_HARNESS_STORAGE_KEY);
-    const chosen =
-      this.chatHarnesses.find((h) => h.id === savedHarness && h.available) ??
-      this.chatHarnesses.find((h) => h.available) ??
-      this.chatHarnesses[0];
-
-    if (chosen) {
-      this.chatHarnessSelect.value = chosen.id;
-      this.populateModelSelect(chosen.id);
-    } else {
-      this.chatModelSelect.innerHTML = "";
-    }
-
-    this.updateChatUI();
-    void this.restoreChatThreadForTab(this.activeTabId);
   }
 
-  private populateModelSelect(harnessId: string): void {
-    const harness = this.chatHarnesses.find((h) => h.id === harnessId);
-    this.chatModelSelect.innerHTML = "";
-    if (!harness || harness.models.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "Default";
-      this.chatModelSelect.appendChild(opt);
-      this.chatModelSelect.disabled = true;
-      return;
+  private async handleConvertToOcad(): Promise<void> {
+    if (!this.activeProjectId || !this.activeFilePath) return;
+    if (languageForPath(this.activeFilePath) !== "openscad") return;
+    try {
+      const convertedSource = await convertScadToOcad({
+        project: this.activeProjectId,
+        file: this.activeFilePath,
+        source: this.source,
+      });
+      const targetName = this.activeFilePath.replace(/\.scad$/i, "") + ".ocad";
+      await writeProjectFile(
+        this.activeProjectId,
+        targetName,
+        convertedSource,
+        false
+      );
+      await this.refreshProjects();
+      await this.openFile(this.activeProjectId, targetName);
+      this.log("info", `Converted ${this.activeFilePath} to ${targetName}`);
+    } catch (err) {
+      this.log("error", `Convert to OCAD failed: ${String(err)}`);
     }
-
-    this.chatModelSelect.disabled = false;
-    for (const m of harness.models) {
-      const opt = document.createElement("option");
-      opt.value = m.id;
-      opt.textContent = m.display_name;
-      this.chatModelSelect.appendChild(opt);
-    }
-
-    const savedModel = readStorage(CHAT_MODEL_STORAGE_PREFIX + harnessId);
-    const validSaved = harness.models.some((m) => m.id === savedModel);
-    this.chatModelSelect.value = validSaved
-      ? savedModel!
-      : harness.models[0].id;
   }
 
-  private async restoreChatThreadForTab(tabId: string): Promise<void> {
-    const tab = this.tabs.find((t) => t.id === tabId);
-    if (!tab || tab.filePath === null) return;
-    const harnessId = this.chatHarnessSelect.value;
-    if (!harnessId) return;
+  private async handleSendToSlicer(): Promise<void> {
+    if (!this.activeProjectId || !this.activeFilePath) return;
+    if (!isEditableCadFile(this.activeFilePath)) return;
 
-    const state = this.getChatState(tab.id);
-    if (state.streaming) return;
-    if (
-      state.harnessId === harnessId &&
-      (state.sessionId !== null || state.messages.length > 0)
-    ) {
-      return;
-    }
+    await this.flushAutoSave(false);
+    this.slicerBtn.disabled = true;
+    this.sliceResyncBtn.disabled = true;
+    const sentSource = this.source;
+    const projectId = this.activeProjectId;
 
     try {
-      const thread = await loadChatThread(tab.filePath, harnessId);
-      if (!this.tabs.some((t) => t.id === tabId)) return;
-      if (state.streaming || this.chatHarnessSelect.value !== harnessId) return;
-
-      state.harnessId = harnessId;
-      if (thread) {
-        state.sessionId = thread.session_id;
-        state.messages =
-          thread.messages.length > 0
-            ? thread.messages
-            : [{ role: "note", text: "Continuing your previous chat." }];
-      } else {
-        state.sessionId = null;
-        state.messages = [];
+      const res = await sendToSlicer({
+        project: projectId,
+        file: this.activeFilePath,
+        source: sentSource,
+        language: languageForPath(this.activeFilePath),
+        format: "stl",
+      });
+      this.lastSentSourceByProject.set(projectId, sentSource);
+      this.slicerUrlByProject.set(projectId, res.slicer_url);
+      const project = this.projects.find((p) => p.id === projectId);
+      if (project) {
+        project.pancake_project_id = res.pancake_project_id;
       }
+      this.updateSlicerStaleUI();
+      this.currentSlicerUrl = res.slicer_url;
+      this.sliceOpenTabLink.href = res.slicer_url;
+      this.slicerFrame.src = res.slicer_url;
+      this.setMode("slice");
+      this.log(
+        "info",
+        `Sent to Slicer (${res.triangles.toLocaleString()} tris, sha256 ${res.sha256.slice(0, 8)})`
+      );
+      if (res.warning) {
+        this.log("warn", res.warning);
+      }
+    } catch (err) {
+      this.log("error", `Send to Slicer failed: ${String(err)}`);
+    } finally {
+      this.slicerBtn.disabled = false;
+      this.sliceResyncBtn.disabled = false;
+    }
+  }
 
-      if (tabId === this.activeTabId) {
+  private triggerFileUpload(): void {
+    if (!this.activeProjectId) return;
+    this.uploadInput.value = "";
+    this.uploadInput.click();
+  }
+
+  private async handleUploadInputChange(): Promise<void> {
+    const projectId = this.activeProjectId;
+    const file = this.uploadInput.files?.[0];
+    if (!projectId || !file) return;
+
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await uploadProjectFile(projectId, file.name, buf);
+      this.log("info", `Uploaded ${res.path} (${res.bytes.toLocaleString()} bytes)`);
+      await this.refreshProjects();
+      if (isEditableCadFile(res.path)) {
+        await this.openFile(projectId, res.path);
+      }
+    } catch (err) {
+      this.log("error", `Upload failed: ${String(err)}`);
+    }
+  }
+
+  private async refreshProjects(): Promise<void> {
+    try {
+      this.projects = await listProjects();
+      this.renderSidebar();
+      this.updateHeaderState();
+      this.updateSyncBadge();
+    } catch (err) {
+      this.log("error", `Failed to refresh projects: ${String(err)}`);
+    }
+  }
+
+  private async restoreChatForProject(projectId: string): Promise<void> {
+    const state = this.getChatState(projectId);
+    if (state.streaming) return;
+    try {
+      const thread = await getProjectChat(projectId);
+      if (state.streaming) return;
+      state.sessionId = thread.session_id;
+      state.messages = thread.messages;
+      state.streaming = thread.streaming;
+      state.loaded = true;
+      if (this.activeProjectId === projectId) {
         this.updateChatUI();
       }
     } catch (err) {
-      this.log("warn", `Failed to load prior chat thread: ${String(err)}`);
+      this.log("warn", `Failed to load chat for ${projectId}: ${String(err)}`);
     }
-  }
-
-  private getChatState(tabId: string): {
-    sessionId: string | null;
-    harnessId: string | null;
-    messages: ChatMessage[];
-    streaming: boolean;
-  } {
-    let state = this.chatStateByTab.get(tabId);
-    if (!state) {
-      state = {
-        sessionId: null,
-        harnessId: null,
-        messages: [],
-        streaming: false,
-      };
-      this.chatStateByTab.set(tabId, state);
-    }
-    return state;
   }
 
   private updateChatUI(): void {
-    const tab = this.activeTab();
-    const unsaved = tab.filePath === null;
-    const state = this.getChatState(tab.id);
-    const selectedHarness = this.chatHarnesses.find(
-      (h) => h.id === this.chatHarnessSelect.value
-    );
-    const noHarnessAvailable =
-      this.chatHarnesses.length > 0 &&
-      (!selectedHarness || !selectedHarness.available);
+    const project = this.activeProject();
+    const state = project ? this.getChatState(project.id) : null;
+    const unavailable = !this.chatInfo.available;
 
-    this.chatNotice.classList.toggle("hidden", !unsaved);
-    this.chatInput.disabled = unsaved || state.streaming || noHarnessAvailable;
-    this.chatSendBtn.disabled = unsaved || state.streaming || noHarnessAvailable;
+    if (!project) {
+      this.chatNotice.textContent = "Select or create a project to start chatting.";
+      this.chatNotice.classList.remove("hidden");
+    } else if (unavailable) {
+      this.chatNotice.textContent = "Claude chat is not available on this server.";
+      this.chatNotice.classList.remove("hidden");
+    } else {
+      this.chatNotice.classList.add("hidden");
+    }
+
+    const streaming = Boolean(state?.streaming);
+    this.chatInput.disabled = !project || unavailable || streaming;
+    this.chatSendBtn.disabled = !project || unavailable || streaming;
+    this.chatNewBtn.disabled = !project || streaming;
+    this.chatStopBtn.classList.toggle("hidden", !streaming);
 
     this.chatMessagesEl.innerHTML = "";
-    if (state.messages.length === 0) {
+    if (!state || state.messages.length === 0) {
       const empty = document.createElement("div");
       empty.className = "chat-empty";
-      empty.textContent = unsaved
-        ? "Save the active document to start chatting."
-        : noHarnessAvailable
-        ? "No chat harness is installed."
-        : "Ask AI to inspect or edit this model.";
+      empty.textContent = !project
+        ? "Select a project to chat with Claude."
+        : unavailable
+        ? "Chat is unavailable."
+        : "Ask Claude to inspect, edit, or prepare this project for printing.";
       this.chatMessagesEl.appendChild(empty);
       return;
     }
@@ -1103,49 +1526,65 @@ class OcadApp {
   }
 
   private async handleChatSend(): Promise<void> {
-    const tab = this.activeTab();
-    if (tab.filePath === null) return;
-    const state = this.getChatState(tab.id);
+    const projectId = this.activeProjectId;
+    if (!projectId || !this.chatInfo.available) return;
+    const state = this.getChatState(projectId);
     if (state.streaming) return;
-
-    const harnessId = this.chatHarnessSelect.value;
-    const harness = this.chatHarnesses.find((h) => h.id === harnessId);
-    if (!harness || !harness.available) return;
 
     const prompt = this.chatInput.value.trim();
     if (!prompt) return;
 
-    if (state.harnessId !== harnessId) {
-      state.sessionId = null;
-      state.harnessId = harnessId;
-    }
-
-    const model = this.chatModelSelect.value;
+    await this.flushAutoSave(false);
 
     this.chatInput.value = "";
     state.messages.push({ role: "user", text: prompt });
     state.streaming = true;
+    state.activeRequestId = null;
     this.updateChatUI();
 
     try {
-      await sendChatMessage({
+      const res = await sendProjectChat(projectId, {
         prompt,
-        filePath: tab.filePath,
-        harnessId,
-        model,
-        sessionId: state.sessionId,
+        active_file: this.activeFilePath ?? undefined,
+        active_mode: this.mode,
+        model: this.chatModelSelect.value || undefined,
+        session_id: state.sessionId,
       });
+      state.activeRequestId = res.request_id;
     } catch (err) {
       state.streaming = false;
+      state.activeRequestId = null;
       state.messages.push({ role: "error", text: String(err) });
       this.updateChatUI();
     }
   }
 
-  private appendAssistantText(
-    messages: ChatMessage[],
-    text: string
-  ): void {
+  private async handleChatStop(): Promise<void> {
+    if (!this.activeProjectId) return;
+    try {
+      await stopProjectChat(this.activeProjectId);
+    } catch (err) {
+      this.log("error", `Failed to stop chat: ${String(err)}`);
+    }
+  }
+
+  private async handleChatReset(): Promise<void> {
+    const projectId = this.activeProjectId;
+    if (!projectId) return;
+    try {
+      await resetProjectChat(projectId);
+      const state = this.getChatState(projectId);
+      state.sessionId = null;
+      state.messages = [];
+      state.streaming = false;
+      state.activeRequestId = null;
+      this.updateChatUI();
+    } catch (err) {
+      this.log("error", `Failed to reset chat: ${String(err)}`);
+    }
+  }
+
+  private appendAssistantText(messages: ChatMessage[], text: string): void {
     if (!text) return;
     const last = messages[messages.length - 1];
     if (last && last.role === "assistant") {
@@ -1155,53 +1594,599 @@ class OcadApp {
     }
   }
 
-  private handleChatEvent(payload: unknown): void {
-    const event = normalizeChatEvent(payload);
-    if (!event) return;
-
-    let targetTabId: string | undefined;
-    for (const [id, st] of this.chatStateByTab.entries()) {
-      if (st.streaming) {
-        targetTabId = id;
+  private handleServerEvent(ev: ServerEvent): void {
+    switch (ev.kind) {
+      case "chat": {
+        const state = this.getChatState(ev.project);
+        if (state.activeRequestId && state.activeRequestId !== ev.request_id) {
+          return;
+        }
+        state.activeRequestId = ev.request_id;
+        switch (ev.event.type) {
+          case "session":
+            state.sessionId = ev.event.session_id;
+            break;
+          case "text":
+            this.appendAssistantText(state.messages, ev.event.text);
+            break;
+          case "tool":
+            state.messages.push({
+              role: "tool",
+              text: `Tool: ${ev.event.name}`,
+            });
+            break;
+          case "error":
+            state.streaming = false;
+            state.activeRequestId = null;
+            state.messages.push({ role: "error", text: ev.event.message });
+            break;
+          case "finished":
+            state.streaming = false;
+            state.activeRequestId = null;
+            break;
+        }
+        if (ev.project === this.activeProjectId) {
+          this.updateChatUI();
+        }
+        break;
+      }
+      case "file_changed": {
+        const proj = this.projects.find((p) => p.id === ev.project);
+        if (proj && !proj.files.includes(ev.path)) {
+          proj.files.push(ev.path);
+          proj.files.sort();
+          this.renderSidebar();
+        }
+        if (
+          ev.project === this.activeProjectId &&
+          ev.path === this.activeFilePath &&
+          ev.mtime_ms !== this.lastMtimeMs
+        ) {
+          void this.reloadActiveFileFromEvent(ev.project, ev.path);
+        }
+        break;
+      }
+      case "sync": {
+        const proj = this.projects.find((p) => p.id === ev.project);
+        if (proj) {
+          proj.sync_status = ev.status;
+          proj.sync_error = ev.message ?? null;
+        }
+        if (ev.project === this.activeProjectId) {
+          this.updateSyncBadge();
+        }
+        if (ev.message) {
+          this.log(ev.status === "error" ? "error" : "info", `[sync] ${ev.message}`);
+        }
+        break;
+      }
+      case "slicer_updated": {
+        const proj = this.projects.find((p) => p.id === ev.project);
+        if (proj) {
+          proj.pancake_project_id = ev.pancake_project_id;
+        }
+        this.slicerUrlByProject.set(ev.project, ev.slicer_url);
+        if (ev.project === this.activeProjectId) {
+          this.lastSentSourceByProject.set(ev.project, this.source);
+          this.currentSlicerUrl = ev.slicer_url;
+          this.sliceOpenTabLink.href = ev.slicer_url;
+          this.slicerFrame.src = ev.slicer_url;
+          this.updateSlicerStaleUI();
+        }
         break;
       }
     }
-    if (!targetTabId) {
-      targetTabId = this.activeTabId;
-    }
-    const state = this.getChatState(targetTabId);
+  }
 
-    switch (event.type) {
-      case "session":
-        if (event.session_id) {
-          state.sessionId = event.session_id;
+  private async reloadActiveFileFromEvent(
+    projectId: string,
+    filePath: string
+  ): Promise<void> {
+    try {
+      const fresh = await readProjectFile(projectId, filePath);
+      if (
+        this.activeProjectId !== projectId ||
+        this.activeFilePath !== filePath
+      ) {
+        return;
+      }
+      this.lastMtimeMs = fresh.mtime_ms;
+      if (fresh.contents !== this.source) {
+        this.source = fresh.contents;
+        this.savedSource = fresh.contents;
+        this.dirty = false;
+        this.editor.setDocument(fresh.contents, languageForPath(filePath));
+        this.updateHeaderState();
+        this.updateSlicerStaleUI();
+        if (isEditableCadFile(filePath)) {
+          this.scheduleRender(0);
         }
-        break;
-      case "text":
-        this.appendAssistantText(state.messages, event.text);
-        break;
-      case "tool":
-        state.messages.push({
-          role: "tool",
-          text: `Tool: ${event.name}`,
+        this.log("info", `Reloaded ${filePath} from workspace`);
+      }
+    } catch {
+    }
+  }
+
+  private closeModal(): void {
+    this.modalRoot.innerHTML = "";
+    this.authModalOpen = false;
+  }
+
+  private showAuthModal(): void {
+    this.authModalOpen = true;
+    this.modalRoot.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <div class="modal-header"><span>Sign In to OCAD Studio</span></div>
+          <form id="auth-form">
+            <div class="modal-body">
+              <div class="modal-field">
+                <label for="auth-token-input">Access token</label>
+                <input type="password" id="auth-token-input" autocomplete="current-password" required />
+              </div>
+              <div class="modal-error hidden" id="auth-error"></div>
+            </div>
+            <div class="modal-footer">
+              <button type="submit" class="primary">Sign In</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+    const input = document.getElementById("auth-token-input") as HTMLInputElement;
+    const errorEl = document.getElementById("auth-error")!;
+    const form = document.getElementById("auth-form") as HTMLFormElement;
+    input.focus();
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void (async () => {
+        errorEl.classList.add("hidden");
+        try {
+          await login(input.value.trim());
+          this.closeModal();
+          await this.bootstrapSession();
+        } catch (err) {
+          errorEl.textContent =
+            err instanceof ApiError && err.status === 401
+              ? "Invalid access token."
+              : String(err);
+          errorEl.classList.remove("hidden");
+        }
+      })();
+    });
+  }
+
+  private showNewProjectModal(): void {
+    this.modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span>New Project</span>
+            <button class="ghost" id="modal-close">×</button>
+          </div>
+          <form id="new-project-form">
+            <div class="modal-body">
+              <div class="modal-field">
+                <label for="proj-name-input">Project name</label>
+                <input type="text" id="proj-name-input" placeholder="my-bracket" required />
+              </div>
+              <div class="modal-field">
+                <label for="proj-lang-select">Initial file language</label>
+                <select id="proj-lang-select">
+                  <option value="ocad">OCAD (.ocad)</option>
+                  <option value="openscad">OpenSCAD (.scad)</option>
+                </select>
+              </div>
+              <div class="modal-error hidden" id="proj-error"></div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" id="modal-cancel">Cancel</button>
+              <button type="submit" class="primary">Create</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+    const nameInput = document.getElementById("proj-name-input") as HTMLInputElement;
+    const langSelect = document.getElementById("proj-lang-select") as HTMLSelectElement;
+    const errorEl = document.getElementById("proj-error")!;
+    nameInput.focus();
+    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("new-project-form")!.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void (async () => {
+        const name = nameInput.value.trim();
+        if (!name) return;
+        const language = langSelect.value as DocumentLanguage;
+        const ext = language === "openscad" ? ".scad" : ".ocad";
+        try {
+          const created = await createProject({
+            name,
+            initial_file: `main${ext}`,
+            language,
+          });
+          this.closeModal();
+          await this.refreshProjects();
+          await this.selectProject(created.id, pickInitialFile(created.files));
+        } catch (err) {
+          errorEl.textContent = String(err);
+          errorEl.classList.remove("hidden");
+        }
+      })();
+    });
+  }
+
+  private showNewFileModal(): void {
+    const projectId = this.activeProjectId;
+    if (!projectId) return;
+    this.modalRoot.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span>New File</span>
+            <button class="ghost" id="modal-close">×</button>
+          </div>
+          <form id="new-file-form">
+            <div class="modal-body">
+              <div class="modal-field">
+                <label for="file-name-input">File name</label>
+                <input type="text" id="file-name-input" placeholder="part.ocad" required />
+              </div>
+              <div class="modal-error hidden" id="file-error"></div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" id="modal-cancel">Cancel</button>
+              <button type="submit" class="primary">Create</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+    const input = document.getElementById("file-name-input") as HTMLInputElement;
+    const errorEl = document.getElementById("file-error")!;
+    input.focus();
+    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("new-file-form")!.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void (async () => {
+        let filename = input.value.trim();
+        if (!filename) return;
+        if (!filename.includes(".")) {
+          filename += ".ocad";
+        }
+        const initial =
+          languageForPath(filename) === "openscad"
+            ? "cube([20, 20, 20], center = true);\n"
+            : DEFAULT_OCAD_SOURCE;
+        try {
+          await writeProjectFile(projectId, filename, initial, false);
+          this.closeModal();
+          await this.refreshProjects();
+          await this.openFile(projectId, filename);
+        } catch (err) {
+          errorEl.textContent = String(err);
+          errorEl.classList.remove("hidden");
+        }
+      })();
+    });
+  }
+
+  private showRenameFileModal(projectId: string, currentPath: string): void {
+    this.modalRoot.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span>Rename File</span>
+            <button class="ghost" id="modal-close">×</button>
+          </div>
+          <form id="rename-file-form">
+            <div class="modal-body">
+              <div class="modal-field">
+                <label for="rename-input">New path</label>
+                <input type="text" id="rename-input" required />
+              </div>
+              <div class="modal-error hidden" id="rename-error"></div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" id="modal-cancel">Cancel</button>
+              <button type="submit" class="primary">Rename</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+    const input = document.getElementById("rename-input") as HTMLInputElement;
+    const errorEl = document.getElementById("rename-error")!;
+    input.value = currentPath;
+    input.focus();
+    input.select();
+    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("rename-file-form")!.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void (async () => {
+        const nextPath = input.value.trim();
+        if (!nextPath || nextPath === currentPath) {
+          this.closeModal();
+          return;
+        }
+        try {
+          await renameProjectFile(projectId, currentPath, nextPath);
+          this.closeModal();
+          await this.refreshProjects();
+          if (
+            this.activeProjectId === projectId &&
+            this.activeFilePath === currentPath
+          ) {
+            await this.openFile(projectId, nextPath);
+          }
+        } catch (err) {
+          errorEl.textContent = String(err);
+          errorEl.classList.remove("hidden");
+        }
+      })();
+    });
+  }
+
+  private showConfirmDeleteFile(projectId: string, filePath: string): void {
+    this.modalRoot.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span>Delete File</span>
+            <button class="ghost" id="modal-close">×</button>
+          </div>
+          <div class="modal-body">
+            <div>Delete <strong>${escapeHtml(filePath)}</strong> from this project?</div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="modal-cancel">Cancel</button>
+            <button type="button" id="modal-confirm" class="danger">Delete</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("modal-confirm")!.addEventListener("click", () => {
+      void (async () => {
+        try {
+          await deleteProjectFile(projectId, filePath);
+          this.closeModal();
+          await this.refreshProjects();
+          if (
+            this.activeProjectId === projectId &&
+            this.activeFilePath === filePath
+          ) {
+            const proj = this.activeProject();
+            const next = pickInitialFile(proj?.files ?? []);
+            if (next) {
+              await this.openFile(projectId, next);
+            } else {
+              this.activeFilePath = null;
+              this.source = "";
+              this.savedSource = "";
+              this.dirty = false;
+              this.editor.setDocument("", "ocad");
+              this.updateHeaderState();
+            }
+          }
+        } catch (err) {
+          this.closeModal();
+          this.log("error", `Delete file failed: ${String(err)}`);
+        }
+      })();
+    });
+  }
+
+  private showConfirmDeleteProject(project: ProjectSummary): void {
+    this.modalRoot.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span>Delete Project</span>
+            <button class="ghost" id="modal-close">×</button>
+          </div>
+          <div class="modal-body">
+            <div>Delete project <strong>${escapeHtml(project.name)}</strong> and all its files?</div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="modal-cancel">Cancel</button>
+            <button type="button" id="modal-confirm" class="danger">Delete</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("modal-confirm")!.addEventListener("click", () => {
+      void (async () => {
+        try {
+          await deleteProject(project.id);
+          this.chatStateByProject.delete(project.id);
+          this.closeModal();
+          await this.refreshProjects();
+          if (this.activeProjectId === project.id) {
+            const next = this.projects[0] ?? null;
+            if (next) {
+              await this.selectProject(next.id, null);
+            } else {
+              this.activeProjectId = null;
+              this.activeFilePath = null;
+              this.source = "";
+              this.savedSource = "";
+              this.dirty = false;
+              this.editor.setDocument("", "ocad");
+              this.persistSelection();
+              this.updateHeaderState();
+              this.updateChatUI();
+            }
+          }
+        } catch (err) {
+          this.closeModal();
+          this.log("error", `Delete project failed: ${String(err)}`);
+        }
+      })();
+    });
+  }
+
+  private showManyfoldModal(): void {
+    const project = this.activeProject();
+    this.modalRoot.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card wide">
+          <div class="modal-header">
+            <span>Manyfold Library &amp; Sync</span>
+            <button class="ghost" id="modal-close">×</button>
+          </div>
+          <div class="modal-body">
+            ${
+              project
+                ? `
+              <div class="manyfold-sync-row">
+                <div>
+                  <strong>${escapeHtml(project.name)}</strong>
+                  <span class="sidebar-item-meta"> (${escapeHtml(project.sync_status)})</span>
+                </div>
+                <div class="manyfold-sync-actions">
+                  <button id="mf-pull" ${project.manyfold_id ? "" : "disabled"}>Pull</button>
+                  <button id="mf-push" class="primary">Push</button>
+                </div>
+              </div>
+            `
+                : ""
+            }
+            <div class="manyfold-search-row">
+              <input type="text" id="mf-search" placeholder="Search Manyfold models..." />
+              <button id="mf-search-btn">Search</button>
+            </div>
+            <div class="modal-error hidden" id="mf-error"></div>
+            <div class="manyfold-list" id="mf-list">
+              <div class="sidebar-empty">Loading models…</div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="modal-cancel">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const listEl = document.getElementById("mf-list")!;
+    const errorEl = document.getElementById("mf-error")!;
+    const searchInput = document.getElementById("mf-search") as HTMLInputElement;
+
+    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
+    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
+
+    const renderModels = (models: ManyfoldModel[]) => {
+      listEl.innerHTML = "";
+      if (models.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "sidebar-empty";
+        empty.textContent = "No matching models found.";
+        listEl.appendChild(empty);
+        return;
+      }
+      for (const m of models) {
+        const row = document.createElement("div");
+        row.className = "manyfold-item";
+        const info = document.createElement("div");
+        info.className = "manyfold-item-info";
+        const title = document.createElement("div");
+        title.className = "manyfold-item-name";
+        title.textContent = m.name;
+        const sub = document.createElement("div");
+        sub.className = "manyfold-item-sub";
+        sub.textContent = `${m.slug} · ${m.files.length} files`;
+        info.appendChild(title);
+        info.appendChild(sub);
+
+        const openBtn = document.createElement("button");
+        openBtn.className = "primary";
+        openBtn.textContent = "Open";
+        openBtn.addEventListener("click", () => {
+          openBtn.disabled = true;
+          void (async () => {
+            try {
+              const opened = await openManyfoldModel(m.id);
+              this.closeModal();
+              await this.refreshProjects();
+              await this.selectProject(opened.id, pickInitialFile(opened.files));
+            } catch (err) {
+              openBtn.disabled = false;
+              errorEl.textContent = String(err);
+              errorEl.classList.remove("hidden");
+            }
+          })();
         });
-        break;
-      case "error":
-        state.streaming = false;
-        state.messages.push({ role: "error", text: event.message });
-        break;
-      case "finished":
-        state.streaming = false;
-        break;
+
+        row.appendChild(info);
+        row.appendChild(openBtn);
+        listEl.appendChild(row);
+      }
+    };
+
+    const loadModels = async (q?: string) => {
+      errorEl.classList.add("hidden");
+      try {
+        const models = await listManyfoldModels(q);
+        renderModels(models);
+      } catch (err) {
+        listEl.innerHTML = "";
+        errorEl.textContent = String(err);
+        errorEl.classList.remove("hidden");
+      }
+    };
+
+    document.getElementById("mf-search-btn")!.addEventListener("click", () => {
+      void loadModels(searchInput.value.trim() || undefined);
+    });
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void loadModels(searchInput.value.trim() || undefined);
+      }
+    });
+
+    if (project) {
+      document.getElementById("mf-pull")?.addEventListener("click", () => {
+        void (async () => {
+          try {
+            await syncPull(project.id);
+            await this.refreshProjects();
+            if (this.activeFilePath) {
+              await this.openFile(project.id, this.activeFilePath);
+            }
+            this.log("info", `Pulled ${project.name} from Manyfold`);
+          } catch (err) {
+            errorEl.textContent = String(err);
+            errorEl.classList.remove("hidden");
+          }
+        })();
+      });
+      document.getElementById("mf-push")?.addEventListener("click", () => {
+        void (async () => {
+          try {
+            await this.flushAutoSave(false);
+            await syncPush(project.id);
+            await this.refreshProjects();
+            this.log("info", `Pushed ${project.name} to Manyfold`);
+          } catch (err) {
+            errorEl.textContent = String(err);
+            errorEl.classList.remove("hidden");
+          }
+        })();
+      });
     }
 
-    if (targetTabId === this.activeTabId) {
-      this.updateChatUI();
-    }
+    void loadModels();
   }
 }
 
 window.addEventListener("DOMContentLoaded", () => {
-  const app = new OcadApp();
+  const app = new OcadWebApp();
   void app.init();
 });

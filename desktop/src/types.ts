@@ -1,5 +1,14 @@
 export type DocumentLanguage = "ocad" | "openscad";
 
+export type StudioMode = "design" | "slice";
+
+export type SyncStatus =
+  | "idle"
+  | "syncing"
+  | "synced"
+  | "error"
+  | "unconfigured";
+
 export type ViewPreset =
   | "iso"
   | "front"
@@ -46,11 +55,54 @@ export interface DecodedRender {
   indices: Uint32Array;
 }
 
-export interface ExportResult {
-  backend: string;
+export interface HealthInfo {
+  ok: boolean;
+  manyfold_configured: boolean;
+  pancake_configured: boolean;
+  auth_required: boolean;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  files: string[];
+  manyfold_id: string | null;
+  pancake_project_id: string | null;
+  sync_status: SyncStatus;
+  sync_error: string | null;
+  updated_at_ms: number;
+}
+
+export interface FileContent {
+  path: string;
+  contents: string;
+  mtime_ms: number;
+}
+
+export interface SaveFileResult {
+  mtime_ms: number;
+  sync_status: SyncStatus;
+}
+
+export interface UploadResult {
+  path: string;
+  bytes: number;
+}
+
+export interface ManyfoldModel {
+  id: string;
+  name: string;
+  slug: string;
+  updated_at: string;
+  files: string[];
+}
+
+export interface SendToSlicerResult {
+  pancake_project_id: string;
+  slicer_url: string;
+  sha256: string;
   triangles: number;
-  fidelity: string;
-  degradations: Degradation[];
+  warning?: string;
 }
 
 export interface ChatModelInfo {
@@ -58,9 +110,7 @@ export interface ChatModelInfo {
   display_name: string;
 }
 
-export interface ChatHarnessInfo {
-  id: string;
-  display_name: string;
+export interface ChatInfo {
   available: boolean;
   models: ChatModelInfo[];
 }
@@ -78,19 +128,37 @@ export interface ChatMessage {
 }
 
 export interface ChatThread {
-  session_id: string;
+  session_id: string | null;
   messages: ChatMessage[];
+  streaming: boolean;
 }
 
-export interface DocumentTab {
-  id: string;
-  title: string;
-  language: DocumentLanguage;
-  filePath: string | null;
-  source: string;
-  savedSource: string;
-  dirty: boolean;
-  lastMtimeMs: number | null;
-  lastRender: DecodedRender | null;
-  lastError: string | null;
+export interface ChatSendResponse {
+  request_id: string;
 }
+
+export type ServerEvent =
+  | {
+      kind: "chat";
+      project: string;
+      request_id: string;
+      event: ChatEvent;
+    }
+  | {
+      kind: "file_changed";
+      project: string;
+      path: string;
+      mtime_ms: number;
+    }
+  | {
+      kind: "sync";
+      project: string;
+      status: SyncStatus;
+      message?: string;
+    }
+  | {
+      kind: "slicer_updated";
+      project: string;
+      pancake_project_id: string;
+      slicer_url: string;
+    };

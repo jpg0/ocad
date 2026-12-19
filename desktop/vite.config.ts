@@ -5,13 +5,21 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
-    watch: {
-      ignored: ["**/src-tauri/**"],
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:3000",
+        changeOrigin: true,
+      },
+      "/slicer": {
+        target: "http://127.0.0.1:3000",
+        changeOrigin: true,
+        ws: true,
+      },
     },
   },
   build: {
     target: ["es2021", "chrome105", "safari15"],
-    minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
-    sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    minify: "esbuild",
+    sourcemap: false,
   },
 });
