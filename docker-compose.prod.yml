@@ -11,7 +11,7 @@ services:
     user: "1010:1010"
     environment:
       - OCAD_LISTEN=0.0.0.0:3000
-      - PANCAKE_URL=http://ocad-pancakeslicer:6868
+      - PANCAKE_URL=http://192.168.1.16:6868
       - GIT_HASH=${GIT_HASH:-}
     env_file:
       - path: .env.prod
@@ -22,25 +22,8 @@ services:
     networks:
       - default
       - traefik
-    depends_on:
-      - pancakeslicer
-
-  pancakeslicer:
-    image: zimengxiong/pancakeslicer:latest
-    container_name: ocad-pancakeslicer
-    restart: unless-stopped
-    user: "1010:1010"
-    environment:
-      - ORCA_WEB_BASE_PATH=/slicer
-      - ORCA_WEB_TRUSTED_PROXIES=172.16.0.0/12
-      - ORCA_WEB_PRINTER_NETWORK=lan
-    env_file:
-      - path: .env.prod
-        required: false
-    volumes:
-      - /data/docker/ocad/pancake-data:/data
-    networks:
-      - default
+    labels:
+      - "wud.watch=false"
 
 networks:
   traefik:

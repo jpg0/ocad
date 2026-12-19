@@ -92,15 +92,13 @@ jobs:
 
       - name: Ensure Host Directory Structure
         run: |
-          mkdir -p /data/docker/ocad/workspace /data/docker/ocad/data /data/docker/ocad/data/claude-home /data/docker/ocad/pancake-data
+          mkdir -p /data/docker/ocad/workspace /data/docker/ocad/data /data/docker/ocad/data/claude-home
           chgrp docker-services /data/docker/ocad/workspace && chmod 2775 /data/docker/ocad/workspace \
             || echo "::warning::Could not make /data/docker/ocad/workspace group-writable: see docs/prod-deployment-guide.md"
           chgrp docker-services /data/docker/ocad/data && chmod 2775 /data/docker/ocad/data \
             || echo "::warning::Could not make /data/docker/ocad/data group-writable: see docs/prod-deployment-guide.md"
           chgrp docker-services /data/docker/ocad/data/claude-home && chmod 2775 /data/docker/ocad/data/claude-home \
             || echo "::warning::Could not make /data/docker/ocad/data/claude-home group-writable: see docs/prod-deployment-guide.md"
-          chgrp docker-services /data/docker/ocad/pancake-data && chmod 2775 /data/docker/ocad/pancake-data \
-            || echo "::warning::Could not make /data/docker/ocad/pancake-data group-writable: see docs/prod-deployment-guide.md"
 
       - name: Deploy Production Containers (Local Build, Zero GHCR Storage)
         env:

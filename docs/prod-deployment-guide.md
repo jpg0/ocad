@@ -41,7 +41,7 @@ This guide details how to deploy OCAD web-only on `192.168.1.16` using the same 
 ### Network Exposure
 
 - **`ocad-web`** publishes **no host port**. It joins the external `traefik` Docker network and Traefik routes `https://ocad.services.trillica.com` (behind Authentik `sso`) to `http://ocad-web:3000`.
-- **`ocad-pancakeslicer`** publishes **no host port** and joins only the internal Compose `default` network (`PANCAKE_URL=http://ocad-pancakeslicer:6868`).
+- **PancakeSlicer** uses the existing host `pancakeslicer` stack running at `http://192.168.1.16:6868` (`network_mode: host` for LAN printer discovery) with `ORCA_WEB_BASE_PATH=/slicer` and `ORCA_WEB_ALLOWED_HOSTS=pancake.services.trillica.com,ocad.services.trillica.com`.
 - **Manyfold** runs as a separate stack (like Paperless in Hive) and is referenced via `MANYFOLD_URL` in `.env.prod`.
 
 Add OCAD to `/data/docker/traefik3/config/conf.d/_gen/services.yaml`:
@@ -61,14 +61,12 @@ The `traefik` Docker network must exist before deploying (`docker network create
 On `192.168.1.16`:
 
 ```bash
-sudo mkdir -p \
+mkdir -p \
   /data/docker/ocad/workspace \
-  /data/docker/ocad/data/claude-home \
-  /data/docker/ocad/pancake-data
+  /data/docker/ocad/data/claude-home
 
-sudo chown -R 1010:1010 /data/docker/ocad
-sudo chgrp -R docker-services /data/docker/ocad
-sudo chmod -R 2775 /data/docker/ocad
+chgrp -R docker-services /data/docker/ocad
+chmod -R 2775 /data/docker/ocad
 ```
 
 Copy `.env.example` to `/data/docker/ocad/.env.prod`, fill in your values, and lock permissions:
@@ -103,17 +101,36 @@ On `192.168.1.16`, configure a dedicated runner for `jpg0/ocad` under your non-r
 ```bash
 mkdir -p ~/actions-runner-ocad && cd ~/actions-runner-ocad
 
-curl -o actions-runner-linux-x64.tar.gz -L https://github.com/actions/runner/releases/download/v2.322.0/actions-runner-linux-x64-2.322.0.tar.gz
+curl -o actions-runner-linux-x64.tar.gz -L https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz
 tar xzf ./actions-runner-linux-x64.tar.gz
 
 ./config.sh \
   --url https://github.com/jpg0/ocad \
   --token <RUNNER_REGISTRATION_TOKEN> \
   --labels ocad \
+  --name "$(hostname)-ocad" \
   --unattended
 
-sudo ./svc.sh install
-sudo ./svc.sh start
+cat << 'EOF' > ~/.config/systemd/user/actions-runner-ocad.service
+[Unit]
+Description=GitHub Actions Runner (OCAD)
+After=network.target
+
+[Service]
+ExecStart=/home/jpg/actions-runner-ocad/run.sh
+WorkingDirectory=/home/jpg/actions-runner-ocad
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=5min
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable --now actions-runner-ocad.service
 ```
 
 ---
