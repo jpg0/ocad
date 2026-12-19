@@ -3,7 +3,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use reqwest::header::{CONTENT_TYPE, LOCATION};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -21,6 +21,7 @@ const TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(60);
 const DEFAULT_TOKEN_TTL_SECS: u64 = 3600;
 const DEBOUNCE_MS: u64 = 3500;
 const TUS_VERSION: &str = "1.0.0";
+const MANYFOLD_ACCEPT: &str = "application/vnd.manyfold.v0+json";
 const SYNCABLE_EXTENSIONS: &[&str] = &["ocad", "ml", "scad", "stl", "step", "stp", "3mf"];
 
 #[derive(Debug, Deserialize)]
@@ -232,7 +233,11 @@ impl ManyfoldInner {
             Some(query) => format!("{}/models?q={}", cfg.base_url, encode_path_segment(query)),
             None => format!("{}/models", cfg.base_url),
         };
-        let req = self.client.get(&url).bearer_auth(&token);
+        let req = self
+            .client
+            .get(&url)
+            .bearer_auth(&token)
+            .header(ACCEPT, MANYFOLD_ACCEPT);
         let resp = req
             .send()
             .await
@@ -260,6 +265,7 @@ impl ManyfoldInner {
             .client
             .get(&url)
             .bearer_auth(token)
+            .header(ACCEPT, MANYFOLD_ACCEPT)
             .send()
             .await
             .with_context(|| format!("fetching Manyfold model {manyfold_id}"))?;
@@ -558,6 +564,7 @@ impl ManyfoldInner {
                         .client
                         .post(&url)
                         .bearer_auth(&token)
+                        .header(ACCEPT, MANYFOLD_ACCEPT)
                         .json(&json!({ "file_id": file_id }))
                         .send()
                         .await
@@ -580,6 +587,7 @@ impl ManyfoldInner {
                 .client
                 .post(&url)
                 .bearer_auth(&token)
+                .header(ACCEPT, MANYFOLD_ACCEPT)
                 .json(&json!({
                     "name": project.name,
                     "file_ids": file_ids,
@@ -1015,6 +1023,15 @@ mod tests {
         tus_uploads: HashMap<String, (String, Vec<u8>)>,
         last_put_content_type: Option<String>,
         created_model_file_ids: Vec<String>,
+        accept_headers: Vec<(String, Option<String>)>,
+    }
+
+    fn record_accept(s: &mut MockServerState, endpoint: &str, headers: &HeaderMap) {
+        let value = headers
+            .get(ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        s.accept_headers.push((endpoint.to_string(), value));
     }
 
     async fn mock_token(MockState(state): MockState<Arc<Mutex<MockServerState>>>) -> Response {
@@ -1033,8 +1050,10 @@ mod tests {
 
     async fn mock_list_models(
         MockState(state): MockState<Arc<Mutex<MockServerState>>>,
+        headers: HeaderMap,
     ) -> Response {
-        let s = state.lock().unwrap();
+        let mut s = state.lock().unwrap();
+        record_accept(&mut s, "GET /models", &headers);
         let member: Vec<Value> = s
             .models
             .iter()
@@ -1058,8 +1077,10 @@ mod tests {
     async fn mock_get_model(
         MockState(state): MockState<Arc<Mutex<MockServerState>>>,
         Path(id): Path<String>,
+        headers: HeaderMap,
     ) -> Response {
-        let s = state.lock().unwrap();
+        let mut s = state.lock().unwrap();
+        record_accept(&mut s, "GET /models/{id}", &headers);
         let Some((name, files)) = s.models.get(&id) else {
             return StatusCode::NOT_FOUND.into_response();
         };
@@ -1161,9 +1182,11 @@ mod tests {
 
     async fn mock_create_model(
         MockState(state): MockState<Arc<Mutex<MockServerState>>>,
+        headers: HeaderMap,
         Json(body): Json<Value>,
     ) -> Response {
         let mut s = state.lock().unwrap();
+        record_accept(&mut s, "POST /models", &headers);
         let name = body
             .get("name")
             .and_then(Value::as_str)
@@ -1201,9 +1224,11 @@ mod tests {
     async fn mock_add_model_file(
         MockState(state): MockState<Arc<Mutex<MockServerState>>>,
         Path(id): Path<String>,
+        headers: HeaderMap,
         Json(body): Json<Value>,
     ) -> Response {
         let mut s = state.lock().unwrap();
+        record_accept(&mut s, "POST /models/{id}/model_files", &headers);
         let fid = body
             .get("file_id")
             .and_then(Value::as_str)
@@ -1252,7 +1277,22 @@ mod tests {
 
         let _ = state.manyfold.list_models(None).await.unwrap();
         let _ = state.manyfold.list_models(Some("gear")).await.unwrap();
-        assert_eq!(mock.lock().unwrap().token_requests, 1);
+        let s = mock.lock().unwrap();
+        assert_eq!(s.token_requests, 1);
+        assert_eq!(
+            s.accept_headers,
+            vec![
+                (
+                    "GET /models".to_string(),
+                    Some(MANYFOLD_ACCEPT.to_string()),
+                ),
+                (
+                    "GET /models".to_string(),
+                    Some(MANYFOLD_ACCEPT.to_string()),
+                ),
+            ]
+        );
+        drop(s);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1279,6 +1319,13 @@ mod tests {
         assert!(project.files.contains(&"main.ocad".to_string()));
         let (_, contents, _) = state.workspace.read_file(&project.id, "main.ocad").unwrap();
         assert_eq!(contents, "cube ()");
+        assert_eq!(
+            mock.lock().unwrap().accept_headers,
+            vec![(
+                "GET /models/{id}".to_string(),
+                Some(MANYFOLD_ACCEPT.to_string()),
+            )]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1309,6 +1356,13 @@ mod tests {
         assert!(meta.contains(&base64_encode(b"main.ocad")));
         assert!(meta.contains(&base64_encode(b"text/x-ocad")));
         assert_eq!(bytes, b"cube ~size:(v 10. 10. 10.) ()");
+        assert_eq!(
+            s.accept_headers,
+            vec![(
+                "POST /models".to_string(),
+                Some(MANYFOLD_ACCEPT.to_string()),
+            )]
+        );
 
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1345,6 +1399,56 @@ mod tests {
         assert_eq!(s.last_put_content_type.as_deref(), Some("text/x-ocad"));
         let (_, stored) = s.models.get("mf-99").unwrap().1.get("main.ocad").unwrap();
         assert_eq!(stored, b"updated model");
+        assert_eq!(
+            s.accept_headers,
+            vec![(
+                "GET /models/{id}".to_string(),
+                Some(MANYFOLD_ACCEPT.to_string()),
+            )]
+        );
+
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn push_linked_project_attaches_new_file_with_accept_header() {
+        let mut init = MockServerState::default();
+        init.models
+            .insert("mf-100".to_string(), ("Linked New".to_string(), HashMap::new()));
+        let mock = Arc::new(Mutex::new(init));
+        let url = spawn_mock_server(Arc::clone(&mock)).await;
+        let dir = temp_dir("push-linked-new-file");
+        let cfg = make_config(&dir, Some(url));
+        let state = make_app_state(&cfg);
+
+        let project = state
+            .workspace
+            .ensure_project_for_manyfold("mf-100", "Linked New", None)
+            .unwrap();
+        state
+            .workspace
+            .write_file(&project.id, "extra.ocad", b"sphere ()")
+            .unwrap();
+
+        let pushed = state.manyfold.push_project(&project.id).await.unwrap();
+        assert_eq!(pushed.sync_status, "synced");
+        let s = mock.lock().unwrap();
+        assert_eq!(
+            s.accept_headers,
+            vec![
+                (
+                    "GET /models/{id}".to_string(),
+                    Some(MANYFOLD_ACCEPT.to_string()),
+                ),
+                (
+                    "POST /models/{id}/model_files".to_string(),
+                    Some(MANYFOLD_ACCEPT.to_string()),
+                ),
+            ]
+        );
+        let (_, stored) = s.models.get("mf-100").unwrap().1.get("up-1").unwrap();
+        assert_eq!(stored, b"sphere ()");
 
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);

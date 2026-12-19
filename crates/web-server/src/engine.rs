@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
@@ -24,26 +24,39 @@ struct EngineProcess {
     next_id: u64,
 }
 
+const SAFE_ENGINE_ENV_VARS: &[&str] = &["PATH", "TMPDIR", "TEMP", "TMP", "LC_ALL", "LANG"];
+
+fn build_engine_command(binary: &Path, lib_dir: &Path) -> Command {
+    let mut cmd = Command::new(binary);
+    cmd.env_clear();
+    for key in SAFE_ENGINE_ENV_VARS {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    cmd.arg(lib_dir)
+        .arg("2")
+        .arg("100")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 impl EngineProcess {
-    fn spawn(binary: &PathBuf, lib_dir: &PathBuf) -> Result<Self> {
+    fn spawn(binary: &Path, lib_dir: &Path) -> Result<Self> {
         if !binary.exists() {
             bail!(
                 "Engine binary not found at {} (run `cd engine && dune build`)",
                 binary.display()
             );
         }
-        let mut cmd = Command::new(binary);
-        cmd.arg(lib_dir)
-            .arg("2")
-            .arg("100")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
+        let mut cmd = build_engine_command(binary, lib_dir);
         let mut child = cmd
             .spawn()
             .with_context(|| format!("spawning Engine at {}", binary.display()))?;
@@ -153,6 +166,41 @@ impl EngineClient {
                     .unwrap()
                     .evaluate(model, deadline_ms, tessellation_deg)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn build_engine_command_clears_secrets() {
+        let secret_keys = [
+            "ANTHROPIC_API_KEY",
+            "OCAD_AUTH_TOKEN",
+            "MANYFOLD_CLIENT_SECRET",
+            "PANCAKE_TOKEN",
+        ];
+        for key in secret_keys {
+            std::env::set_var(key, "test-secret-value");
+        }
+        let cmd = build_engine_command(Path::new("/bin/engine"), Path::new("/opt/lib"));
+        let envs: HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|val| (k.to_os_string(), val.to_os_string())))
+            .collect();
+        for key in secret_keys {
+            assert!(!envs.contains_key(std::ffi::OsStr::new(key)));
+        }
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args.len(), 3);
+        assert_eq!(args[0], std::ffi::OsStr::new("/opt/lib"));
+        assert_eq!(args[1], std::ffi::OsStr::new("2"));
+        assert_eq!(args[2], std::ffi::OsStr::new("100"));
+        for key in secret_keys {
+            std::env::remove_var(key);
         }
     }
 }
