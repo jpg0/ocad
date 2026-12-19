@@ -136,7 +136,10 @@ impl EngineClient {
         deadline_ms: u64,
         tessellation_deg: f64,
     ) -> Result<EvalResult> {
-        let mut guard = self.process.lock().map_err(|_| anyhow!("Engine lock poisoned"))?;
+        let mut guard = self
+            .process
+            .lock()
+            .map_err(|_| anyhow!("Engine lock poisoned"))?;
         if guard.is_none() {
             *guard = Some(EngineProcess::spawn(&self.binary, &self.lib_dir)?);
         }

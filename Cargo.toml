@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kernel-host", "crates/scad-import", "crates/mcp", "desktop/src-tauri"]
+members = ["crates/kernel-host", "crates/scad-import", "crates/mcp", "crates/web-server"]
 exclude = ["third_party/opencascade-rs"]
 
 [workspace.package]

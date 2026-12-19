@@ -1,8 +1,20 @@
 use kernel_host::geometry::Mesh;
 use kernel_host::kernel::Degradation;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::scad::ScadDiagnostic;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourcePosition {
+    pub line: u32,
+    pub col: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScadDiagnostic {
+    pub kind: String,
+    pub phase: Option<String>,
+    pub message: String,
+    pub position: Option<SourcePosition>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RenderMeta {
