@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && mkdir -p /out/bin \
     && cp /src/target/release/ocad-web /src/target/release/ocad-mcp /out/bin/
 
-FROM ocaml/opam:debian-12-ocaml-5.2 AS engine-builder
+FROM ocaml/opam:debian-12-ocaml-5.5 AS engine-builder
 
 RUN opam install -y dune
 
