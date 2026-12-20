@@ -50,6 +50,7 @@ const STORAGE_FILE_KEY = "ocad.web.file";
 const STORAGE_CHAT_MODEL_KEY = "ocad.web.chat.model";
 const STORAGE_SIDEBAR_OPEN_KEY = "ocad.web.sidebar.open";
 const STORAGE_CHAT_OPEN_KEY = "ocad.web.chat.open";
+const STORAGE_LEFT_TAB_KEY = "ocad.web.left.tab";
 
 const DEFAULT_OCAD_SOURCE = `cube ~size:(v 20. 20. 20.) ()
 `;
@@ -124,6 +125,7 @@ class OcadWebApp {
   private mode: StudioMode = "design";
   private sidebarOpen = true;
   private chatOpen = true;
+  private leftTab: "chat" | "code" = "chat";
   private consoleOpen = false;
   private tessellationDeg = 15;
   private axesVisible = true;
@@ -196,6 +198,9 @@ class OcadWebApp {
 
   private chatSplitter!: HTMLElement;
   private chatDock!: HTMLElement;
+  private leftTabChatBtn!: HTMLButtonElement;
+  private leftTabCodeBtn!: HTMLButtonElement;
+  private chatPane!: HTMLElement;
   private chatModelSelect!: HTMLSelectElement;
   private chatNewBtn!: HTMLButtonElement;
   private chatStopBtn!: HTMLButtonElement;
@@ -212,6 +217,7 @@ class OcadWebApp {
   async init(): Promise<void> {
     this.sidebarOpen = readStorage(STORAGE_SIDEBAR_OPEN_KEY) !== "0";
     this.chatOpen = readStorage(STORAGE_CHAT_OPEN_KEY) !== "0";
+    this.leftTab = readStorage(STORAGE_LEFT_TAB_KEY) === "code" ? "code" : "chat";
 
     this.buildDOM();
 
@@ -223,12 +229,12 @@ class OcadWebApp {
     );
     this.viewport = new CadViewport(this.viewportPane);
 
-    this.setupDesignSplitter();
     this.setupChatSplitter();
     this.setupKeyboardShortcuts();
     this.setupGlobalDismiss();
     this.applySidebarVisibility();
     this.applyChatVisibility();
+    this.applyLeftTabVisibility();
     this.applyModeVisibility();
 
     setUnauthorizedHandler(() => {
@@ -321,13 +327,39 @@ class OcadWebApp {
 
           <div class="main-area">
             <div class="workspace-row">
+              <aside class="chat-dock" id="chat-dock">
+                <div class="dock-tabs">
+                  <button class="dock-tab active" id="btn-left-tab-chat">Chat</button>
+                  <button class="dock-tab" id="btn-left-tab-code">Code</button>
+                </div>
+                <div class="chat-pane" id="chat-pane">
+                  <div class="chat-header">
+                    <select id="select-chat-model" title="Claude model"></select>
+                    <button id="btn-chat-new" title="Reset conversation for this project">New Chat</button>
+                    <button id="btn-chat-stop" class="danger hidden">Stop</button>
+                  </div>
+                  <div class="chat-notice hidden" id="chat-notice"></div>
+                  <div class="chat-messages" id="chat-messages"></div>
+                  <div class="chat-input-row">
+                    <textarea
+                      class="chat-input"
+                      id="chat-input"
+                      rows="2"
+                      placeholder="Ask Claude to inspect or edit this project... (Enter to send)"
+                    ></textarea>
+                    <button id="btn-chat-send" class="primary">Send</button>
+                  </div>
+                </div>
+                <div class="editor-pane hidden" id="editor-pane">
+                  <div class="lang-badge" id="lang-badge">.ocad</div>
+                  <div class="editor-host" id="editor-host"></div>
+                </div>
+              </aside>
+
+              <div class="splitter" id="chat-splitter"></div>
+
               <div class="stage">
                 <div class="design-pane" id="design-pane">
-                  <div class="editor-pane" id="editor-pane">
-                    <div class="lang-badge" id="lang-badge">.ocad</div>
-                    <div class="editor-host" id="editor-host"></div>
-                  </div>
-                  <div class="splitter" id="design-splitter"></div>
                   <div class="viewport-pane" id="viewport-pane">
                     <div class="viewport-measurements hidden" id="viewport-measurements"></div>
                     <div class="viewport-controls">
@@ -353,28 +385,6 @@ class OcadWebApp {
                   <iframe class="slicer-frame" id="slicer-frame" src="/slicer/"></iframe>
                 </div>
               </div>
-
-              <div class="splitter" id="chat-splitter"></div>
-
-              <aside class="chat-dock" id="chat-dock">
-                <div class="chat-header">
-                  <span class="chat-header-title">Chat</span>
-                  <select id="select-chat-model" title="Claude model"></select>
-                  <button id="btn-chat-new" title="Reset conversation for this project">New Chat</button>
-                  <button id="btn-chat-stop" class="danger hidden">Stop</button>
-                </div>
-                <div class="chat-notice hidden" id="chat-notice"></div>
-                <div class="chat-messages" id="chat-messages"></div>
-                <div class="chat-input-row">
-                  <textarea
-                    class="chat-input"
-                    id="chat-input"
-                    rows="2"
-                    placeholder="Ask Claude to inspect or edit this project... (Enter to send)"
-                  ></textarea>
-                  <button id="btn-chat-send" class="primary">Send</button>
-                </div>
-              </aside>
             </div>
 
             <div class="console-pane hidden" id="console-pane">
@@ -443,6 +453,9 @@ class OcadWebApp {
 
     this.chatSplitter = document.getElementById("chat-splitter")!;
     this.chatDock = document.getElementById("chat-dock")!;
+    this.leftTabChatBtn = document.getElementById("btn-left-tab-chat") as HTMLButtonElement;
+    this.leftTabCodeBtn = document.getElementById("btn-left-tab-code") as HTMLButtonElement;
+    this.chatPane = document.getElementById("chat-pane")!;
     this.chatModelSelect = document.getElementById("select-chat-model") as HTMLSelectElement;
     this.chatNewBtn = document.getElementById("btn-chat-new") as HTMLButtonElement;
     this.chatStopBtn = document.getElementById("btn-chat-stop") as HTMLButtonElement;
@@ -485,6 +498,8 @@ class OcadWebApp {
     this.manyfoldBtn.addEventListener("click", () => this.showManyfoldModal());
     this.consoleBtn.addEventListener("click", () => this.toggleConsole());
     this.chatToggleBtn.addEventListener("click", () => this.toggleChat());
+    this.leftTabChatBtn.addEventListener("click", () => this.setLeftTab("chat"));
+    this.leftTabCodeBtn.addEventListener("click", () => this.setLeftTab("code"));
 
     this.sidebarNewProjectBtn.addEventListener("click", () => this.showNewProjectModal());
     this.sidebarManyfoldBtn.addEventListener("click", () => this.showManyfoldModal());
@@ -543,31 +558,6 @@ class OcadWebApp {
     });
   }
 
-  private setupDesignSplitter(): void {
-    const splitter = document.getElementById("design-splitter")!;
-    let dragging = false;
-
-    splitter.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      dragging = true;
-      document.body.style.cursor = "col-resize";
-    });
-
-    window.addEventListener("mousemove", (e) => {
-      if (!dragging) return;
-      const parentRect = this.designPane.getBoundingClientRect();
-      const offset = e.clientX - parentRect.left;
-      const clamped = Math.max(220, Math.min(parentRect.width - 220, offset));
-      this.editorPane.style.width = `${(clamped / Math.max(parentRect.width, 1)) * 100}%`;
-    });
-
-    window.addEventListener("mouseup", () => {
-      if (!dragging) return;
-      dragging = false;
-      document.body.style.cursor = "";
-    });
-  }
-
   private setupChatSplitter(): void {
     let dragging = false;
 
@@ -580,8 +570,9 @@ class OcadWebApp {
     window.addEventListener("mousemove", (e) => {
       if (!dragging) return;
       const rowRect = this.chatDock.parentElement!.getBoundingClientRect();
-      const nextWidth = rowRect.right - e.clientX;
-      const clamped = Math.max(260, Math.min(640, nextWidth));
+      const nextWidth = e.clientX - rowRect.left;
+      const maxWidth = Math.max(260, Math.min(720, rowRect.width - 240));
+      const clamped = Math.max(260, Math.min(maxWidth, nextWidth));
       this.chatDock.style.width = `${clamped}px`;
     });
 
@@ -782,9 +773,31 @@ class OcadWebApp {
     this.chatOpen = !this.chatOpen;
     writeStorage(STORAGE_CHAT_OPEN_KEY, this.chatOpen ? "1" : "0");
     this.applyChatVisibility();
-    if (this.chatOpen && !this.chatInput.disabled) {
+    if (this.chatOpen && this.leftTab === "chat" && !this.chatInput.disabled) {
       this.chatInput.focus();
     }
+  }
+
+  private setLeftTab(tab: "chat" | "code"): void {
+    this.leftTab = tab;
+    writeStorage(STORAGE_LEFT_TAB_KEY, tab);
+    if (!this.chatOpen) {
+      this.chatOpen = true;
+      writeStorage(STORAGE_CHAT_OPEN_KEY, "1");
+      this.applyChatVisibility();
+    }
+    this.applyLeftTabVisibility();
+    if (tab === "chat" && !this.chatInput.disabled) {
+      this.chatInput.focus();
+    }
+  }
+
+  private applyLeftTabVisibility(): void {
+    const isCode = this.leftTab === "code";
+    this.chatPane.classList.toggle("hidden", isCode);
+    this.editorPane.classList.toggle("hidden", !isCode);
+    this.leftTabChatBtn.classList.toggle("active", !isCode);
+    this.leftTabCodeBtn.classList.toggle("active", isCode);
   }
 
   private applyChatVisibility(): void {

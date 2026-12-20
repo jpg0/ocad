@@ -478,11 +478,11 @@ button.slicer-btn {
 
 .editor-pane {
   position: relative;
-  width: 46%;
-  min-width: 220px;
-  height: 100%;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
-  flex-shrink: 0;
 }
 
 .editor-host {
@@ -616,14 +616,52 @@ button.slicer-btn {
 }
 
 .chat-dock {
-  width: 340px;
+  width: 380px;
   min-width: 260px;
-  max-width: 640px;
+  max-width: 720px;
   height: 100%;
   background: var(--bg);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+}
+
+.dock-tabs {
+  display: flex;
+  align-items: center;
+  background: #10141c;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.dock-tab {
+  border: none;
+  border-radius: 0;
+  border-right: 1px solid var(--border);
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.dock-tab:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+}
+
+.dock-tab.active {
+  background: var(--surface);
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.chat-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .chat-header {
