@@ -18,7 +18,6 @@ ENV CMAKE_POLICY_VERSION_MINIMUM=3.5 \
 WORKDIR /src
 
 COPY Cargo.toml Cargo.lock ./
-COPY .cargo .cargo
 COPY third_party third_party
 COPY crates crates
 
