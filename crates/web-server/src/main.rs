@@ -90,6 +90,7 @@ pub fn build_router(state: AppState) -> Router {
 
     let slicer_routes = Router::new()
         .route("/slicer", any(pancake::proxy_handler))
+        .route("/slicer/", any(pancake::proxy_handler))
         .route("/slicer/{*rest}", any(pancake::proxy_handler))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024));
 
