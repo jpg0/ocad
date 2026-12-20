@@ -278,7 +278,69 @@ impl ManyfoldInner {
             .json()
             .await
             .context("parsing Manyfold model response")?;
-        parse_model(&payload).ok_or_else(|| anyhow!("invalid Manyfold model payload"))
+        let mut model =
+            parse_model(&payload).ok_or_else(|| anyhow!("invalid Manyfold model payload"))?;
+        if model.files.is_empty() {
+            model.files = self
+                .fetch_has_part_filenames(token, manyfold_id, &payload)
+                .await;
+        }
+        Ok(model)
+    }
+
+    async fn fetch_has_part_filenames(
+        &self,
+        token: &str,
+        manyfold_id: &str,
+        payload: &Value,
+    ) -> Vec<String> {
+        let Some(cfg) = self.config.as_ref() else {
+            return Vec::new();
+        };
+        let Some(parts) = payload.get("hasPart").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let encoded_model_id = encode_path_segment(manyfold_id);
+        let mut out = Vec::new();
+        for part in parts {
+            let Some(at_id) = part.get("@id").and_then(Value::as_str) else {
+                continue;
+            };
+            if !at_id.contains("/model_files/") {
+                continue;
+            }
+            let Some(file_id) = trailing_path_segment(at_id) else {
+                continue;
+            };
+            let url = format!(
+                "{}/models/{}/model_files/{}",
+                cfg.base_url,
+                encoded_model_id,
+                encode_path_segment(file_id)
+            );
+            let Ok(resp) = self
+                .client
+                .get(&url)
+                .bearer_auth(token)
+                .header(ACCEPT, MANYFOLD_ACCEPT)
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(file_payload) = resp.json::<Value>().await else {
+                continue;
+            };
+            if let Some(name) = extract_filename_from_file_payload(&file_payload) {
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        out
     }
 
     async fn pull_model_files(
@@ -720,6 +782,34 @@ fn extract_model_id(value: &Value) -> Option<String> {
         return Some(id.to_string());
     }
     None
+}
+
+fn extract_filename_from_file_payload(value: &Value) -> Option<String> {
+    if let Some(content_url) = value.get("contentUrl").and_then(Value::as_str) {
+        let stripped = content_url
+            .split('?')
+            .next()
+            .unwrap_or(content_url)
+            .split('#')
+            .next()
+            .unwrap_or(content_url);
+        if let Some(pos) = stripped.find("/raw/") {
+            let rel = &stripped[pos + 5..];
+            if !rel.is_empty() {
+                return Some(rel.to_string());
+            }
+        }
+        if let Some(last) = trailing_path_segment(stripped) {
+            if !last.is_empty() {
+                return Some(last.to_string());
+            }
+        }
+    }
+    value
+        .get("filename")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn extract_model_files(value: &Value) -> Vec<String> {
