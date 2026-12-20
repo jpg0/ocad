@@ -8,6 +8,7 @@ RUN apt-get update \
         pkg-config \
         clang \
         libclang-dev \
+        libfontconfig1-dev \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -64,6 +65,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+        libfontconfig1 \
         tini \
     && rm -rf /var/lib/apt/lists/*
 
