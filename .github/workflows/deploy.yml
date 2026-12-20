@@ -92,7 +92,7 @@ jobs:
             }
 
             core.setFailed(
-              `Timed out after 25 minutes waiting for CI checks on ${context.sha}`
+              `Timed out after 40 minutes waiting for CI checks on ${context.sha}`
             );
 
       - name: Checkout repository

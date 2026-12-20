@@ -68,12 +68,10 @@ jobs:
           prefix-key: linux-ci-v1
           save-if: true
 
-      - name: Lint and test Rust workspace
+      - name: Run Clippy
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
-        run: |
-          cargo clippy --workspace -- -D warnings
-          cargo test --workspace
+        run: cargo clippy --workspace -- -D warnings
 
       - name: Save OCCT and FreeType cache
         if: always() && steps.occt-cache.outputs.cache-hit != 'true'
@@ -83,6 +81,12 @@ jobs:
             target/debug/OCCT
             target/debug/freetype
           key: linux-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+
+      - name: Test Rust workspace
+        timeout-minutes: 15
+        env:
+          OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
+        run: cargo test --workspace -- --nocapture
 
   web-config:
     name: CI / Web Frontend & Deploy Config
