@@ -1,6 +1,6 @@
 class FileHandlers::Ocad < FileHandlers::Base
   ENVIRONMENTS = [:convert].freeze
-  INPUT_TYPES = (defined?(Mime::EXTENSION_LOOKUP) ? Mime::EXTENSION_LOOKUP.slice("ocad", "ml").values.compact : ["text/x-ocad"]).freeze
+  INPUT_TYPES = (defined?(Mime::EXTENSION_LOOKUP) ? Mime::EXTENSION_LOOKUP.slice("ocad", "ml").values.compact.uniq : ["text/x-ocad"]).freeze
   OUTPUT_TYPES = (defined?(Mime::EXTENSION_LOOKUP) ? Mime::EXTENSION_LOOKUP.slice("stl", "step").values.compact : ["model/stl", "model/step"]).freeze
 
   def self.available?

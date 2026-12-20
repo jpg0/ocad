@@ -577,10 +577,13 @@ impl ManyfoldInner {
                 }
             }
         } else {
-            let mut file_ids = Vec::with_capacity(local_files.len());
+            let mut uploaded_files = Vec::with_capacity(local_files.len());
             for (rel, mime, bytes) in local_files {
                 let file_id = self.tus_upload(&token, &rel, mime, &bytes).await?;
-                file_ids.push(file_id);
+                uploaded_files.push(json!({
+                    "id": file_id,
+                    "name": rel,
+                }));
             }
             let url = format!("{}/models", cfg.base_url);
             let resp = self
@@ -588,9 +591,10 @@ impl ManyfoldInner {
                 .post(&url)
                 .bearer_auth(&token)
                 .header(ACCEPT, MANYFOLD_ACCEPT)
+                .header(CONTENT_TYPE, MANYFOLD_ACCEPT)
                 .json(&json!({
                     "name": project.name,
-                    "file_ids": file_ids,
+                    "files": uploaded_files,
                 }))
                 .send()
                 .await
@@ -600,12 +604,27 @@ impl ManyfoldInner {
                 let body = resp.text().await.unwrap_or_default();
                 bail!("Manyfold create model failed ({status}): {body}");
             }
-            let payload: Value = resp
-                .json()
-                .await
-                .context("parsing created Manyfold model response")?;
-            let created_id = extract_model_id(&payload)
-                .ok_or_else(|| anyhow!("Manyfold create model response missing id"))?;
+            let location_id = resp
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(trailing_path_segment)
+                .map(str::to_string);
+            let created_id = if let Some(id) = location_id {
+                id
+            } else {
+                let body_bytes = resp
+                    .bytes()
+                    .await
+                    .context("reading created Manyfold model response")?;
+                if body_bytes.is_empty() {
+                    bail!("Manyfold create model response missing Location header and body");
+                }
+                let payload: Value = serde_json::from_slice(&body_bytes)
+                    .context("parsing created Manyfold model response")?;
+                extract_model_id(&payload)
+                    .ok_or_else(|| anyhow!("Manyfold create model response missing id"))?
+            };
             self.workspace.set_manyfold_id(&project.id, &created_id)?;
         }
 
@@ -749,6 +768,16 @@ fn extract_upload_id(upload_url: &str) -> Option<String> {
 }
 
 fn resolve_location_url(base_url: &str, location: &str) -> String {
+    if let (Some(base_rest), Some(loc_rest)) = (
+        base_url.strip_prefix("http://"),
+        location.strip_prefix("https://"),
+    ) {
+        let base_auth = base_rest.split('/').next().unwrap_or(base_rest);
+        let loc_auth = loc_rest.split('/').next().unwrap_or(loc_rest);
+        if base_auth == loc_auth {
+            return format!("http://{loc_rest}");
+        }
+    }
     if location.starts_with("http://") || location.starts_with("https://") {
         return location.to_string();
     }
@@ -982,6 +1011,7 @@ mod tests {
             auth_token: None,
             pancake_url: None,
             pancake_token: None,
+            bambuddy_url: None,
             manyfold_url,
             manyfold_client_id: configured.then(|| "test-client".to_string()),
             manyfold_client_secret: configured.then(|| "test-secret".to_string()),
@@ -1193,11 +1223,11 @@ mod tests {
             .unwrap_or("unnamed")
             .to_string();
         let file_ids: Vec<String> = body
-            .get("file_ids")
+            .get("files")
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .filter_map(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
                     .collect()
             })
             .unwrap_or_default();
@@ -1212,11 +1242,7 @@ mod tests {
         s.models.insert(id.clone(), (name.clone(), files));
         (
             StatusCode::CREATED,
-            Json(json!({
-                "@id": format!("/models/{id}"),
-                "public_id": id,
-                "name": name,
-            })),
+            [(LOCATION, format!("/models/{id}"))],
         )
             .into_response()
     }
