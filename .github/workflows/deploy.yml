@@ -29,14 +29,23 @@ jobs:
               "CI / Rust & Engine",
               "CI / Web Frontend & Deploy Config",
             ];
-            const maxAttempts = 150;
+            const maxAttempts = 240;
             for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-              const { data: checks } = await github.rest.checks.listForRef({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                ref: context.sha,
-                per_page: 100,
-              });
+              let checks;
+              try {
+                ({ data: checks } = await github.rest.checks.listForRef({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  ref: context.sha,
+                  per_page: 100,
+                }));
+              } catch (err) {
+                core.warning(
+                  `Transient error polling CI checks (${attempt}/${maxAttempts}): ${err.message}`
+                );
+                await new Promise((resolve) => setTimeout(resolve, 10000));
+                continue;
+              }
 
               const results = required.map((name) => {
                 const matching = checks.check_runs

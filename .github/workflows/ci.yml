@@ -57,8 +57,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
-            target/OCCT
-            target/freetype
+            target/debug/OCCT
+            target/debug/freetype
           key: linux-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
           restore-keys: linux-occt-
 
@@ -80,8 +80,8 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: |
-            target/OCCT
-            target/freetype
+            target/debug/OCCT
+            target/debug/freetype
           key: linux-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
 
   web-config:
