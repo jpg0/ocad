@@ -1,6 +1,6 @@
 export type DocumentLanguage = "ocad" | "openscad";
 
-export type StudioMode = "design" | "slice";
+export type StudioMode = "design" | "slice" | "print";
 
 export type SyncStatus =
   | "idle"
@@ -59,6 +59,8 @@ export interface HealthInfo {
   ok: boolean;
   manyfold_configured: boolean;
   pancake_configured: boolean;
+  bambuddy_configured: boolean;
+  bambuddy_url: string | null;
   auth_required: boolean;
 }
 

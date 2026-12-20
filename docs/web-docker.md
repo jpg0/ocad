@@ -32,6 +32,7 @@ Open `http://localhost:3000`.
 | `ANTHROPIC_API_KEY` | empty | API key for Claude Code (optional if using `claude login`) |
 | `PANCAKE_URL` | `http://pancakeslicer:6868` | Upstream PancakeSlicer URL for `/slicer/` proxy |
 | `PANCAKE_TOKEN` | empty | Shared bearer token passed to both `ocad-web` and `pancakeslicer` |
+| `BAMBUDDY_URL` | empty | Browser-reachable Bambuddy URL embedded in the **Print** tab |
 | `MANYFOLD_URL` | empty | Base URL of your Manyfold instance (optional) |
 | `MANYFOLD_CLIENT_ID` | empty | Manyfold Doorkeeper OAuth2 client ID |
 | `MANYFOLD_CLIENT_SECRET` | empty | Manyfold Doorkeeper OAuth2 client secret |
@@ -59,6 +60,12 @@ Choose either method:
 - `ORCA_WEB_BEARER_TOKEN=${PANCAKE_TOKEN:-}` to match `PANCAKE_TOKEN` in `ocad-web`.
 
 No PancakeSlicer port is published to the host. On Docker Desktop (macOS/Windows) or strict Linux firewalls, verify outbound LAN routing from the container network if your printer uses link-local discovery or direct LAN IPs.
+
+## Bambuddy (Print Tab)
+
+Bambuddy does not support a subpath deployment, so the **Print** tab embeds it directly from its own origin using `BAMBUDDY_URL` (for example, `https://bambuddy.example.com` or `http://192.168.1.20:8000`).
+
+To allow iframe embedding, set `TRUSTED_FRAME_ORIGINS` on your Bambuddy container to your `ocad-web` origin (for example, `TRUSTED_FRAME_ORIGINS=http://localhost:3000`). If `ocad-web` is served over HTTPS, `BAMBUDDY_URL` must also use HTTPS to avoid browser mixed-content blocking.
 
 ## Manyfold Integration (Optional Profile)
 

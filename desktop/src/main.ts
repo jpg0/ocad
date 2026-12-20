@@ -113,6 +113,8 @@ class OcadWebApp {
     ok: true,
     manyfold_configured: false,
     pancake_configured: false,
+    bambuddy_configured: false,
+    bambuddy_url: null,
     auth_required: false,
   };
   private projects: ProjectSummary[] = [];
@@ -135,6 +137,7 @@ class OcadWebApp {
   private lastRenderByFile = new Map<string, DecodedRender>();
   private slicerUrlByProject = new Map<string, string>();
   private currentSlicerUrl = "";
+  private currentPrintUrl = "";
   private renderSeq = 0;
   private renderDebounceTimer: number | null = null;
   private autoSaveTimer: number | null = null;
@@ -152,6 +155,7 @@ class OcadWebApp {
   private sidebarBtn!: HTMLButtonElement;
   private modeDesignBtn!: HTMLButtonElement;
   private modeSliceBtn!: HTMLButtonElement;
+  private modePrintBtn!: HTMLButtonElement;
   private headerTitle!: HTMLElement;
   private newFileBtn!: HTMLButtonElement;
   private uploadStepBtn!: HTMLButtonElement;
@@ -195,6 +199,13 @@ class OcadWebApp {
   private sliceReloadBtn!: HTMLButtonElement;
   private sliceOpenTabLink!: HTMLAnchorElement;
   private slicerFrame!: HTMLIFrameElement;
+
+  private printPane!: HTMLElement;
+  private printStripText!: HTMLElement;
+  private printReloadBtn!: HTMLButtonElement;
+  private printOpenTabLink!: HTMLAnchorElement;
+  private printEmpty!: HTMLElement;
+  private printFrame!: HTMLIFrameElement;
 
   private chatSplitter!: HTMLElement;
   private chatDock!: HTMLElement;
@@ -256,6 +267,7 @@ class OcadWebApp {
             <div class="segmented-control">
               <button id="btn-mode-design" class="active">Design</button>
               <button id="btn-mode-slice">Slice</button>
+              <button id="btn-mode-print">Print</button>
             </div>
           </div>
           <div class="header-sep"></div>
@@ -384,6 +396,20 @@ class OcadWebApp {
                   </div>
                   <iframe class="slicer-frame" id="slicer-frame" src="/slicer/"></iframe>
                 </div>
+
+                <div class="print-pane hidden" id="print-pane">
+                  <div class="slice-strip" id="print-strip">
+                    <span class="slice-strip-text" id="print-strip-text">Bambuddy</span>
+                    <button id="btn-print-reload" disabled>Reload</button>
+                    <a id="link-print-open" class="hidden" href="#" target="_blank" rel="noopener">Open in tab</a>
+                  </div>
+                  <div class="print-empty hidden" id="print-empty">
+                    <p>Bambuddy is not configured.</p>
+                    <p>Set <code>BAMBUDDY_URL</code> on <code>ocad-web</code> to your Bambuddy URL (for example, <code>https://bambuddy.example.com</code> or <code>http://192.168.1.20:8000</code>).</p>
+                    <p>To allow embedding in this tab, set <code>TRUSTED_FRAME_ORIGINS</code> on Bambuddy to this app's origin.</p>
+                  </div>
+                  <iframe class="slicer-frame hidden" id="print-frame"></iframe>
+                </div>
               </div>
             </div>
 
@@ -407,6 +433,7 @@ class OcadWebApp {
     this.sidebarBtn = document.getElementById("btn-sidebar") as HTMLButtonElement;
     this.modeDesignBtn = document.getElementById("btn-mode-design") as HTMLButtonElement;
     this.modeSliceBtn = document.getElementById("btn-mode-slice") as HTMLButtonElement;
+    this.modePrintBtn = document.getElementById("btn-mode-print") as HTMLButtonElement;
     this.headerTitle = document.getElementById("header-title")!;
     this.newFileBtn = document.getElementById("btn-new-file") as HTMLButtonElement;
     this.uploadStepBtn = document.getElementById("btn-upload-step") as HTMLButtonElement;
@@ -451,6 +478,13 @@ class OcadWebApp {
     this.sliceOpenTabLink = document.getElementById("link-slice-open") as HTMLAnchorElement;
     this.slicerFrame = document.getElementById("slicer-frame") as HTMLIFrameElement;
 
+    this.printPane = document.getElementById("print-pane")!;
+    this.printStripText = document.getElementById("print-strip-text")!;
+    this.printReloadBtn = document.getElementById("btn-print-reload") as HTMLButtonElement;
+    this.printOpenTabLink = document.getElementById("link-print-open") as HTMLAnchorElement;
+    this.printEmpty = document.getElementById("print-empty")!;
+    this.printFrame = document.getElementById("print-frame") as HTMLIFrameElement;
+
     this.chatSplitter = document.getElementById("chat-splitter")!;
     this.chatDock = document.getElementById("chat-dock")!;
     this.leftTabChatBtn = document.getElementById("btn-left-tab-chat") as HTMLButtonElement;
@@ -472,6 +506,7 @@ class OcadWebApp {
     this.sidebarBtn.addEventListener("click", () => this.toggleSidebar());
     this.modeDesignBtn.addEventListener("click", () => this.setMode("design"));
     this.modeSliceBtn.addEventListener("click", () => this.setMode("slice"));
+    this.modePrintBtn.addEventListener("click", () => this.setMode("print"));
     this.newFileBtn.addEventListener("click", () => this.showNewFileModal());
     this.uploadStepBtn.addEventListener("click", () => this.triggerFileUpload());
     this.saveBtn.addEventListener("click", () => void this.flushAutoSave(true));
@@ -533,6 +568,7 @@ class OcadWebApp {
 
     this.sliceResyncBtn.addEventListener("click", () => void this.handleSendToSlicer());
     this.sliceReloadBtn.addEventListener("click", () => this.reloadSlicerFrame());
+    this.printReloadBtn.addEventListener("click", () => this.reloadPrintFrame());
 
     this.chatModelSelect.addEventListener("change", () => {
       writeStorage(STORAGE_CHAT_MODEL_KEY, this.chatModelSelect.value);
@@ -612,6 +648,7 @@ class OcadWebApp {
     }
 
     this.updateManyfoldVisibility();
+    this.updatePrintStripState();
 
     try {
       this.projects = await listProjects();
@@ -817,15 +854,21 @@ class OcadWebApp {
     this.applyModeVisibility();
     if (nextMode === "slice") {
       this.syncSlicerFrameForActiveProject();
+    } else if (nextMode === "print") {
+      this.syncPrintFrame();
     }
   }
 
   private applyModeVisibility(): void {
+    const isDesign = this.mode === "design";
     const isSlice = this.mode === "slice";
-    this.designPane.classList.toggle("hidden", isSlice);
+    const isPrint = this.mode === "print";
+    this.designPane.classList.toggle("hidden", !isDesign);
     this.slicePane.classList.toggle("hidden", !isSlice);
-    this.modeDesignBtn.classList.toggle("active", !isSlice);
+    this.printPane.classList.toggle("hidden", !isPrint);
+    this.modeDesignBtn.classList.toggle("active", isDesign);
     this.modeSliceBtn.classList.toggle("active", isSlice);
+    this.modePrintBtn.classList.toggle("active", isPrint);
   }
 
   private getChatState(projectId: string): ProjectChatState {
@@ -1147,6 +1190,42 @@ class OcadWebApp {
   private reloadSlicerFrame(): void {
     const url = this.currentSlicerUrl || "/slicer/";
     this.slicerFrame.src = url;
+  }
+
+  private updatePrintStripState(): void {
+    const url = this.health.bambuddy_url;
+    if (url) {
+      this.printStripText.textContent = `Bambuddy: ${url}`;
+      this.printOpenTabLink.href = url;
+      this.printOpenTabLink.classList.remove("hidden");
+      this.printReloadBtn.disabled = false;
+      this.printEmpty.classList.add("hidden");
+      this.printFrame.classList.remove("hidden");
+    } else {
+      this.printStripText.textContent = "Bambuddy (not configured)";
+      this.printOpenTabLink.href = "#";
+      this.printOpenTabLink.classList.add("hidden");
+      this.printReloadBtn.disabled = true;
+      this.printEmpty.classList.remove("hidden");
+      this.printFrame.classList.add("hidden");
+    }
+  }
+
+  private syncPrintFrame(): void {
+    this.updatePrintStripState();
+    const url = this.health.bambuddy_url;
+    if (!url) return;
+    if (this.currentPrintUrl !== url) {
+      this.currentPrintUrl = url;
+      this.printFrame.src = url;
+    }
+  }
+
+  private reloadPrintFrame(): void {
+    const url = this.currentPrintUrl || this.health.bambuddy_url;
+    if (!url) return;
+    this.currentPrintUrl = url;
+    this.printFrame.src = url;
   }
 
   private onSourceChanged(nextSource: string): void {

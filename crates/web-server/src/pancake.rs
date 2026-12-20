@@ -560,6 +560,7 @@ mod tests {
             auth_token: None,
             pancake_url,
             pancake_token,
+            bambuddy_url: None,
             manyfold_url: None,
             manyfold_client_id: None,
             manyfold_client_secret: None,

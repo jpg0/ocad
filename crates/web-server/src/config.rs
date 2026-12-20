@@ -12,6 +12,7 @@ pub struct AppConfig {
     pub auth_token: Option<String>,
     pub pancake_url: Option<String>,
     pub pancake_token: Option<String>,
+    pub bambuddy_url: Option<String>,
     pub manyfold_url: Option<String>,
     pub manyfold_client_id: Option<String>,
     pub manyfold_client_secret: Option<String>,
@@ -82,6 +83,9 @@ impl AppConfig {
         let auth_token = env_non_empty("OCAD_AUTH_TOKEN");
         let pancake_url = env_non_empty("PANCAKE_URL");
         let pancake_token = env_non_empty("PANCAKE_TOKEN");
+        let bambuddy_url = env_non_empty("BAMBUDDY_URL")
+            .map(|u| u.trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty());
         let manyfold_url = env_non_empty("MANYFOLD_URL");
         let manyfold_client_id = env_non_empty("MANYFOLD_CLIENT_ID");
         let manyfold_client_secret = env_non_empty("MANYFOLD_CLIENT_SECRET");
@@ -100,6 +104,7 @@ impl AppConfig {
             auth_token,
             pancake_url,
             pancake_token,
+            bambuddy_url,
             manyfold_url,
             manyfold_client_id,
             manyfold_client_secret,

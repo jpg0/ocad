@@ -46,6 +46,8 @@ async fn health_handler(State(state): State<AppState>) -> Response {
             "ok": true,
             "auth_required": state.config.auth_token.is_some(),
             "pancake_configured": state.pancake.is_configured(),
+            "bambuddy_configured": state.config.bambuddy_url.is_some(),
+            "bambuddy_url": state.config.bambuddy_url,
             "manyfold_configured": state.manyfold.is_configured(),
             "chat_available": state.chat.is_available(),
         })),
