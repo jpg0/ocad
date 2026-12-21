@@ -148,6 +148,7 @@ class OcadWebApp {
   private authModalOpen = false;
   private chatInfo: ChatInfo = { available: false, models: [] };
   private chatStateByProject = new Map<string, ProjectChatState>();
+  private pendingAutoSliceSync = new Set<string>();
 
   private editor!: CodeEditor;
   private viewport!: CadViewport;
@@ -1706,8 +1707,12 @@ class OcadWebApp {
               role: "tool",
               text: `Tool: ${ev.event.name}`,
             });
+            if (ev.event.name.endsWith("slicer_slice")) {
+              this.pendingAutoSliceSync.add(ev.project);
+            }
             break;
           case "error":
+            this.pendingAutoSliceSync.delete(ev.project);
             state.streaming = false;
             state.activeRequestId = null;
             state.messages.push({ role: "error", text: ev.event.message });
@@ -1715,6 +1720,13 @@ class OcadWebApp {
           case "finished":
             state.streaming = false;
             state.activeRequestId = null;
+            if (
+              this.pendingAutoSliceSync.delete(ev.project) &&
+              ev.project === this.activeProjectId &&
+              this.health.pancake_configured
+            ) {
+              void this.handleSendToSlicer();
+            }
             break;
         }
         if (ev.project === this.activeProjectId) {
