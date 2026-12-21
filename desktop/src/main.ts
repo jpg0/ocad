@@ -45,6 +45,14 @@ import type {
 } from "./types";
 import { CadViewport } from "./viewport";
 
+declare const __BUILD_HASH__: string;
+declare const __BUILD_TIME__: string;
+
+const BUILD_HASH_SHORT = __BUILD_HASH__.slice(0, 7);
+const BUILD_TIME_SHORT = __BUILD_TIME__.replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
+const BUILD_LABEL = `${BUILD_HASH_SHORT} · ${BUILD_TIME_SHORT}`;
+const BUILD_TITLE = `Build ${__BUILD_HASH__} (${__BUILD_TIME__})`;
+
 const STORAGE_PROJECT_KEY = "ocad.web.project";
 const STORAGE_FILE_KEY = "ocad.web.file";
 const STORAGE_CHAT_MODEL_KEY = "ocad.web.chat.model";
@@ -421,10 +429,13 @@ class OcadWebApp {
               </div>
               <div class="console-body" id="console-body"></div>
             </div>
-
-            <div class="statusbar" id="statusbar">Ready</div>
           </div>
         </div>
+
+        <footer class="bottom-bar">
+          <span class="build-info" id="build-info" title="${escapeHtml(BUILD_TITLE)}">${escapeHtml(BUILD_LABEL)}</span>
+          <div class="statusbar" id="statusbar">Ready</div>
+        </footer>
 
         <input type="file" id="upload-input" class="hidden" accept=".step,.stp,.stl,.obj,.ocad,.ml,.scad" />
         <div id="modal-root"></div>

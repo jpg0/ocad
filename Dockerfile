@@ -53,6 +53,8 @@ COPY desktop/package.json desktop/package-lock.json ./
 RUN npm ci
 
 COPY desktop/ ./
+ARG GIT_HASH=""
+ENV GIT_HASH=${GIT_HASH}
 RUN npm run build
 
 FROM debian:bookworm-slim AS runtime

@@ -1,7 +1,27 @@
+import { execSync } from "node:child_process";
 import { defineConfig } from "vite";
+
+function resolveBuildHash(): string {
+  const fromEnv = process.env.GIT_HASH?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  try {
+    return execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
+  } catch {
+    return "dev";
+  }
+}
+
+const buildHash = resolveBuildHash();
+const buildTime = new Date().toISOString();
 
 export default defineConfig({
   clearScreen: false,
+  define: {
+    __BUILD_HASH__: JSON.stringify(buildHash),
+    __BUILD_TIME__: JSON.stringify(buildTime),
+  },
   server: {
     port: 1420,
     strictPort: true,
