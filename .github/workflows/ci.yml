@@ -24,8 +24,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Dune
-        run: opam install -y dune
+      - name: Install Dune and Python 3
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends python3
+          opam install -y dune
 
       - name: Build and test OCaml Engine
         working-directory: engine
