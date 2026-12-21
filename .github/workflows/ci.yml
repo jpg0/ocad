@@ -14,20 +14,15 @@ jobs:
   engine:
     name: CI / OCaml Engine
     runs-on: ubuntu-latest
-    container:
-      image: ocaml/opam:debian-12-ocaml-5.5
-      options: --user root
-    env:
-      OPAMROOT: /home/opam/.opam
-      OPAMCONFIRMLEVEL: unsafe-yes
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Dune and Python 3
-        run: |
-          apt-get update && apt-get install -y --no-install-recommends python3
-          opam install -y dune
+      - name: Set up OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.x
+          dune-cache: true
 
       - name: Build and test OCaml Engine
         working-directory: engine
