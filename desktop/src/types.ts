@@ -120,7 +120,7 @@ export interface ChatInfo {
 export type ChatEvent =
   | { type: "session"; session_id: string }
   | { type: "text"; text: string }
-  | { type: "tool"; name: string }
+  | { type: "tool"; name: string; input?: Record<string, unknown> }
   | { type: "error"; message: string }
   | { type: "finished" };
 

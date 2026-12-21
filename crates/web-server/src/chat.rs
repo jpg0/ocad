@@ -445,12 +445,16 @@ fn handle_stream_line(
                         }
                         Some("tool_use") => {
                             if let Some(name) = item.get("name").and_then(Value::as_str) {
-                                emit_chat(
-                                    events,
-                                    project,
-                                    request_id,
-                                    json!({ "type": "tool", "name": name }),
-                                );
+                                let payload = if name.ends_with("set_viewport") {
+                                    if let Some(input) = item.get("input") {
+                                        json!({ "type": "tool", "name": name, "input": input })
+                                    } else {
+                                        json!({ "type": "tool", "name": name })
+                                    }
+                                } else {
+                                    json!({ "type": "tool", "name": name })
+                                };
+                                emit_chat(events, project, request_id, payload);
                             }
                         }
                         _ => {}
@@ -636,7 +640,7 @@ pub async fn send_chat_handler(
             .filter(|s| !s.is_empty())
             .unwrap_or("code");
         let sys_prompt = format!(
-            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool.",
+            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
             project_dir.display()
         );
 

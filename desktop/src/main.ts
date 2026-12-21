@@ -1709,6 +1709,14 @@ class OcadWebApp {
             });
             if (ev.event.name.endsWith("slicer_slice")) {
               this.pendingAutoSliceSync.add(ev.project);
+            } else if (
+              ev.event.name.endsWith("set_viewport") &&
+              ev.project === this.activeProjectId
+            ) {
+              const mode = ev.event.input?.mode;
+              if (mode === "design" || mode === "slice" || mode === "print") {
+                this.setMode(mode);
+              }
             }
             break;
           case "error":

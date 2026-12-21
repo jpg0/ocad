@@ -66,13 +66,27 @@ pub fn dispatch(
         "slicer_render" => pancake::render(args),
         "slicer_printers" => pancake::printers(args).map(ToolResult::json),
         "slicer_send_to_plate" => pancake::send_to_plate(renderer, args).map(ToolResult::json),
+        "set_viewport" => set_viewport(args).map(ToolResult::json),
         other => {
             return Err(format!(
-            "unknown tool {other:?}; try dsl_guide, request_feature, render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, list_projects, read_project_file, read_chat, search_chats, or slicer_*"
+            "unknown tool {other:?}; try dsl_guide, request_feature, render, meshcheck, section, leaktest, geomdiff, verify, silhouette, xsection, view, rename, set_viewport, list_projects, read_project_file, read_chat, search_chats, or slicer_*"
         ))
         }
     };
     result.map_err(|error| format!("{error:#}"))
+}
+
+fn set_viewport(args: &Map<String, Value>) -> Result<Value> {
+    let mode = args
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match mode.as_str() {
+        "design" | "slice" | "print" => Ok(json!({ "ok": true, "mode": mode })),
+        _ => anyhow::bail!("`mode` must be one of \"design\", \"slice\", or \"print\""),
+    }
 }
 
 pub fn common(
@@ -452,6 +466,20 @@ pub fn list(deg: f64) -> Value {
                 vec![],
                 false,
                 deg
+            )
+        ),
+        tool(
+            "set_viewport",
+            "Switch the OCAD Studio viewport tab shown to the user (`design`, `slice`, or `print`). Use `slice` after slicing to show PancakeSlicer, `print` to show Bambuddy, or `design` to return to the 3D CAD viewport.",
+            plain_schema(
+                json!({
+                    "mode": {
+                        "type": "string",
+                        "enum": ["design", "slice", "print"],
+                        "description": "Viewport tab to display."
+                    }
+                }),
+                vec!["mode"]
             )
         ),
         tool(
