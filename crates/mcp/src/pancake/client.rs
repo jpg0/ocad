@@ -405,7 +405,7 @@ mod tests {
             ),
         ]);
         let client = PancakeClient::new(url, None);
-        let spec = json!({ "files": ["deadbeef"] });
+        let spec = json!({ "files": [{ "name": "model.stl", "sha256": "deadbeef" }] });
         let result = client.slice_and_wait(&spec, 30).unwrap();
         assert_eq!(result["state"], json!("done"));
         assert_eq!(result["time_s"], json!(42));

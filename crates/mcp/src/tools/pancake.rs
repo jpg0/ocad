@@ -151,24 +151,45 @@ pub fn status(args: &Map<String, Value>) -> Result<Value> {
 
 pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value> {
     let client = PancakeClient::connect()?;
-    let sha256 = if let Some(existing) = optional_str(args, "sha256") {
-        existing.to_string()
+    let format = optional_str(args, "format")
+        .unwrap_or("stl")
+        .to_ascii_lowercase();
+    let (sha256, filename) = if let Some(existing) = optional_str(args, "sha256") {
+        let name = optional_str(args, "name")
+            .or_else(|| optional_str(args, "filename"))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("model.{format}"));
+        (existing.to_string(), name)
     } else {
-        let format = optional_str(args, "format")
-            .unwrap_or("stl")
-            .to_ascii_lowercase();
-        let (_label, bytes) = export_model_bytes(renderer, args, &format)?;
+        let (label, bytes) = export_model_bytes(renderer, args, &format)?;
         let uploaded = client.upload_file(&bytes)?;
-        uploaded
+        let sha = uploaded
             .get("sha256")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .context("PancakeSlicer upload response missing `sha256`")?
+            .context("PancakeSlicer upload response missing `sha256`")?;
+        let name = uploaded
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let ext = format!(".{format}");
+                if label.to_ascii_lowercase().ends_with(&ext) {
+                    label
+                } else {
+                    format!("{label}{ext}")
+                }
+            });
+        (sha, name)
     };
 
     let mut spec = Map::new();
-    spec.insert("files".to_string(), json!([sha256]));
+    spec.insert(
+        "files".to_string(),
+        json!([{ "name": filename, "sha256": sha256 }]),
+    );
     for key in ["printer", "process", "filaments", "method", "output", "settings"] {
         if let Some(value) = args.get(key) {
             if !value.is_null() {
