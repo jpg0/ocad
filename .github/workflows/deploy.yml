@@ -20,6 +20,18 @@ jobs:
     if: github.actor == github.repository_owner
     runs-on: [self-hosted, ocad]
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build Production Image (Local Build, Zero GHCR Storage)
+        env:
+          GIT_HASH: ${{ github.sha }}
+          UID: '1010'
+          GID: '1010'
+        run: docker compose -f docker-compose.prod.yml build
+
       - name: Wait for CI checks
         if: github.event_name == 'push'
         uses: actions/github-script@v7
@@ -95,11 +107,6 @@ jobs:
               `Timed out after 40 minutes waiting for CI checks on ${context.sha}`
             );
 
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
       - name: Ensure Host Directory Structure
         run: |
           mkdir -p /data/docker/ocad/workspace /data/docker/ocad/data /data/docker/ocad/data/claude-home
@@ -110,13 +117,12 @@ jobs:
           chgrp docker-services /data/docker/ocad/data/claude-home && chmod 2775 /data/docker/ocad/data/claude-home \
             || echo "::warning::Could not make /data/docker/ocad/data/claude-home group-writable: see docs/prod-deployment-guide.md"
 
-      - name: Deploy Production Containers (Local Build, Zero GHCR Storage)
+      - name: Deploy Production Containers
         env:
           GIT_HASH: ${{ github.sha }}
           UID: '1010'
           GID: '1010'
         run: |
-          docker compose -f docker-compose.prod.yml build
           cp docker-compose.prod.yml /data/docker/ocad/docker-compose.yml
           cd /data/docker/ocad
           docker compose up -d --remove-orphans

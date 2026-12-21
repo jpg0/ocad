@@ -59,7 +59,6 @@ FROM debian:bookworm-slim AS runtime
 
 ARG OCAD_UID=1010
 ARG OCAD_GID=1010
-ARG GIT_HASH=""
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -80,13 +79,14 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 RUN groupadd --gid "${OCAD_GID}" ocad \
     && useradd --uid "${OCAD_UID}" --gid "${OCAD_GID}" --create-home --home-dir /data/claude-home --shell /bin/sh ocad
 
-COPY --from=rust-builder /out/bin/ /app/bin/
-COPY --from=engine-builder /home/opam/out/engine /app/engine
-COPY --from=web-builder /src/desktop/dist /app/web
+COPY --chown=ocad:ocad --from=rust-builder /out/bin/ /app/bin/
+COPY --chown=ocad:ocad --from=engine-builder /home/opam/out/engine /app/engine
+COPY --chown=ocad:ocad --from=web-builder /src/desktop/dist /app/web
 
 RUN mkdir -p /workspace /data/claude-home \
-    && chown -R ocad:ocad /workspace /data /app \
-    && chmod -R a+rX /app
+    && chown ocad:ocad /workspace /data /data/claude-home /app
+
+ARG GIT_HASH=""
 
 ENV OCAD_LISTEN=0.0.0.0:3000 \
     OCAD_WORKSPACE_DIR=/workspace \
