@@ -48,10 +48,24 @@ import { CadViewport } from "./viewport";
 declare const __BUILD_HASH__: string;
 declare const __BUILD_TIME__: string;
 
+function formatBuildTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  const datePart = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const timePart = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const tzPart = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+    .formatToParts(date)
+    .find((part) => part.type === "timeZoneName")?.value;
+  return tzPart ? `${datePart} ${timePart} ${tzPart}` : `${datePart} ${timePart}`;
+}
+
 const BUILD_HASH_SHORT = __BUILD_HASH__.slice(0, 7);
-const BUILD_TIME_SHORT = __BUILD_TIME__.replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
+const BUILD_TIME_SHORT = formatBuildTime(__BUILD_TIME__);
 const BUILD_LABEL = `${BUILD_HASH_SHORT} · ${BUILD_TIME_SHORT}`;
-const BUILD_TITLE = `Build ${__BUILD_HASH__} (${__BUILD_TIME__})`;
+const BUILD_TITLE = `Build ${__BUILD_HASH__} (${BUILD_TIME_SHORT})`;
 
 const STORAGE_PROJECT_KEY = "ocad.web.project";
 const STORAGE_FILE_KEY = "ocad.web.file";
