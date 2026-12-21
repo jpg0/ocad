@@ -184,11 +184,11 @@ impl PancakeClient {
         let lease_resp = self
             .apply_auth(self.http.post(&lease_url))
             .header("x-orca-session", SLICER_SESSION_ID)
-            .json(&json!({ "take": true }))
+            .json(&json!({ "session": SLICER_SESSION_ID, "take": true }))
             .send()
             .await
             .with_context(|| format!("acquiring lease at {lease_url}"))?;
-        if !lease_resp.status().is_success() {
+        if !lease_resp.status().is_success() && lease_resp.status() != StatusCode::NOT_FOUND {
             let status = lease_resp.status();
             let text = lease_resp.text().await.unwrap_or_default();
             bail!("POST /api/project-leases/{pancake_project_id} returned {status}: {text}");
@@ -220,24 +220,33 @@ impl PancakeClient {
             "expectedRevision": expected_revision,
             "record": {
                 "meta": {
+                    "id": pancake_project_id,
                     "name": project_name,
-                    "objects": [
-                        {
-                            "name": asset_key,
-                            "assetKey": asset_key,
-                            "format": ext,
-                        }
-                    ],
+                    "objects": 1,
                     "savedAt": saved_at,
                 },
                 "doc": {
-                    "files": {
-                        asset_key.clone(): {
-                            "key": asset_key,
-                            "sha256": sha256,
-                            "size": bytes.len(),
+                    "objects": [
+                        {
+                            "id": 1,
+                            "name": format!("{project_name}.{ext}"),
+                            "rotX": 0,
+                            "rotY": 0,
+                            "scale": [1, 1, 1],
+                            "extruder": 1,
+                            "settings": {},
+                            "instances": [
+                                {
+                                    "id": 2,
+                                    "x": 128,
+                                    "y": 128,
+                                    "rotZ": 0,
+                                }
+                            ],
+                            "source": asset_key,
                         }
-                    }
+                    ],
+                    "plateIndex": 1,
                 }
             }
         });
@@ -588,6 +597,7 @@ mod tests {
             &config,
             Arc::clone(&workspace),
             events.clone(),
+            Arc::clone(&engine),
         ));
         AppState {
             config,

@@ -26,7 +26,7 @@ const MAX_COMPANION_BYTES: usize = 20 * 1024 * 1024;
 static EXPORT_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn export_semaphore() -> Arc<Semaphore> {
+pub(crate) fn export_semaphore() -> Arc<Semaphore> {
     Arc::clone(EXPORT_SEMAPHORE.get_or_init(|| {
         let limit = std::env::var("OCAD_MAX_CONCURRENT_EXPORTS")
             .ok()
@@ -452,6 +452,72 @@ pub async fn convert_handler(
     }
 }
 
+pub(crate) fn export_stl_bytes_blocking(
+    engine: &EngineClient,
+    source: &str,
+    language: &str,
+    file_dir: Option<&Path>,
+    project_dir: Option<&Path>,
+    deadline_ms: u64,
+    deg: f64,
+) -> Result<(Vec<u8>, String, String, usize, usize)> {
+    let backend = kernel_host::default_backend();
+    let (request, _) = evaluate_request(
+        engine,
+        source,
+        language,
+        file_dir,
+        project_dir,
+        deadline_ms,
+        deg,
+    )?;
+    let eval = kernel_host::realize_with(backend, &request.tree, request.tessellation)?;
+    if eval.mesh.triangles.is_empty() {
+        bail!("kernel produced an empty mesh");
+    }
+    Ok((
+        stl::binary_stl(&eval.mesh),
+        backend.name().to_string(),
+        eval.fidelity.as_str().to_string(),
+        eval.mesh.triangles.len(),
+        eval.degradations.len(),
+    ))
+}
+
+pub(crate) async fn export_stl_bytes_for_file(
+    engine: Arc<EngineClient>,
+    source: String,
+    language: String,
+    file_dir: Option<PathBuf>,
+    project_dir: Option<PathBuf>,
+) -> Result<Vec<u8>> {
+    let permit = export_semaphore()
+        .acquire_owned()
+        .await
+        .context("export semaphore closed")?;
+    let deg = resolve_tessellation_deg(None)?;
+    let deadline_ms = resolve_deadline_ms(None);
+    let res = tokio::task::spawn_blocking(move || {
+        export_stl_bytes_blocking(
+            &engine,
+            &source,
+            &language,
+            file_dir.as_deref(),
+            project_dir.as_deref(),
+            deadline_ms,
+            deg,
+        )
+        .map(|(bytes, _, _, _, _)| bytes)
+    })
+    .await;
+    drop(permit);
+    match res {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(e)) => Err(e),
+        Err(e) => bail!("{e}"),
+    }
+}
+
 pub async fn export_stl_handler(
     State(state): State<AppState>,
     Json(body): Json<ExportRequest>,
@@ -532,8 +598,7 @@ pub async fn export_stl_handler(
 
     let res = tokio::task::spawn_blocking(move || {
         let _temp_guard = temp_dir;
-        let backend = kernel_host::default_backend();
-        let (request, _) = evaluate_request(
+        export_stl_bytes_blocking(
             &engine,
             &source,
             &language,
@@ -541,18 +606,7 @@ pub async fn export_stl_handler(
             project_dir.as_deref(),
             deadline_ms,
             deg,
-        )?;
-        let eval = kernel_host::realize_with(backend, &request.tree, request.tessellation)?;
-        if eval.mesh.triangles.is_empty() {
-            bail!("kernel produced an empty mesh");
-        }
-        Ok::<(Vec<u8>, String, String, usize, usize), anyhow::Error>((
-            stl::binary_stl(&eval.mesh),
-            backend.name().to_string(),
-            eval.fidelity.as_str().to_string(),
-            eval.mesh.triangles.len(),
-            eval.degradations.len(),
-        ))
+        )
     })
     .await;
     drop(permit);

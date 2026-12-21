@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::config::AppConfig;
+use crate::engine::EngineClient;
 use crate::events::{EventHub, ServerEvent};
 use crate::workspace::{ProjectSummary, WorkspaceStore};
 use crate::AppState;
@@ -71,8 +72,10 @@ struct ManyfoldInner {
     client: reqwest::Client,
     token: AsyncMutex<Option<CachedToken>>,
     generations: StdMutex<HashMap<String, u64>>,
+    stl_generations: StdMutex<HashMap<String, u64>>,
     workspace: Arc<WorkspaceStore>,
     events: EventHub,
+    engine: Arc<EngineClient>,
 }
 
 pub struct ManyfoldSync {
@@ -80,7 +83,12 @@ pub struct ManyfoldSync {
 }
 
 impl ManyfoldSync {
-    pub fn new(config: &AppConfig, workspace: Arc<WorkspaceStore>, events: EventHub) -> Self {
+    pub fn new(
+        config: &AppConfig,
+        workspace: Arc<WorkspaceStore>,
+        events: EventHub,
+        engine: Arc<EngineClient>,
+    ) -> Self {
         let base_url = config
             .manyfold_url
             .as_deref()
@@ -121,8 +129,10 @@ impl ManyfoldSync {
                 client,
                 token: AsyncMutex::new(None),
                 generations: StdMutex::new(HashMap::new()),
+                stl_generations: StdMutex::new(HashMap::new()),
                 workspace,
                 events,
+                engine,
             }),
         }
     }
@@ -532,7 +542,180 @@ impl ManyfoldInner {
             .ok_or_else(|| anyhow!("could not extract upload id from Location: {location}"))
     }
 
-    async fn push_project(&self, project_id: &str) -> Result<ProjectSummary> {
+    async fn upload_remote_file(
+        &self,
+        token: &str,
+        encoded_id: &str,
+        remote_set: &HashSet<String>,
+        rel: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        let cfg = self.require_config()?;
+        if remote_set.contains(rel) {
+            let url = format!(
+                "{}/models/{encoded_id}/raw/{}",
+                cfg.base_url,
+                encode_rel_path(rel)
+            );
+            let resp = self
+                .client
+                .put(&url)
+                .bearer_auth(token)
+                .header(CONTENT_TYPE, mime)
+                .body(bytes)
+                .send()
+                .await
+                .with_context(|| format!("updating {rel} on Manyfold"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                bail!("Manyfold raw PUT failed for {rel} ({status}): {body}");
+            }
+        } else {
+            let file_id = self.tus_upload(token, rel, mime, &bytes).await?;
+            let url = format!("{}/models/{encoded_id}/model_files", cfg.base_url);
+            let resp = self
+                .client
+                .post(&url)
+                .bearer_auth(token)
+                .header(ACCEPT, MANYFOLD_ACCEPT)
+                .json(&json!({ "file_id": file_id }))
+                .send()
+                .await
+                .with_context(|| format!("attaching {rel} to Manyfold model"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                bail!("Manyfold model_files POST failed for {rel} ({status}): {body}");
+            }
+        }
+        Ok(())
+    }
+
+    fn is_latest_stl_generation(&self, project_id: &str, gen: u64) -> bool {
+        self.stl_generations
+            .lock()
+            .ok()
+            .and_then(|map| map.get(project_id).copied())
+            == Some(gen)
+    }
+
+    fn schedule_stl_exports(
+        self: &Arc<Self>,
+        project_id: String,
+        manyfold_id: String,
+        targets: Vec<(String, String)>,
+    ) {
+        if targets.is_empty() || self.config.is_none() {
+            return;
+        }
+        let gen = {
+            let Ok(mut map) = self.stl_generations.lock() else {
+                return;
+            };
+            let entry = map.entry(project_id.clone()).or_insert(0);
+            *entry = entry.wrapping_add(1);
+            *entry
+        };
+        let inner = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(err) = inner
+                .export_and_upload_stls(&project_id, &manyfold_id, targets, gen)
+                .await
+            {
+                eprintln!("manyfold background stl sync failed for {project_id}: {err:#}");
+            }
+        });
+    }
+
+    async fn export_and_upload_stls(
+        &self,
+        project_id: &str,
+        manyfold_id: &str,
+        targets: Vec<(String, String)>,
+        gen: u64,
+    ) -> Result<()> {
+        let cfg = self.require_config()?;
+        if !self.is_latest_stl_generation(project_id, gen) {
+            return Ok(());
+        }
+        let _ = cfg;
+        let project_dir = self.workspace.project_dir(project_id)?;
+        let encoded_id = encode_path_segment(manyfold_id);
+        let token = self.get_token().await?;
+        let mut remote_set: HashSet<String> = self
+            .fetch_model(&token, manyfold_id)
+            .await?
+            .files
+            .into_iter()
+            .collect();
+
+        for (ocad_rel, stl_rel) in targets {
+            if !self.is_latest_stl_generation(project_id, gen) {
+                return Ok(());
+            }
+            let path = match self.workspace.resolve_project_file(project_id, &ocad_rel) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!(
+                        "manyfold background stl export failed for {project_id}/{ocad_rel}: {err:#}"
+                    );
+                    continue;
+                }
+            };
+            let source = match std::fs::read_to_string(&path) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!(
+                        "manyfold background stl export failed reading {project_id}/{ocad_rel}: {err:#}"
+                    );
+                    continue;
+                }
+            };
+            let file_dir = path.parent().map(StdPath::to_path_buf);
+            let bytes = match crate::render::export_stl_bytes_for_file(
+                Arc::clone(&self.engine),
+                source,
+                "ocad".to_string(),
+                file_dir,
+                Some(project_dir.clone()),
+            )
+            .await
+            {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!(
+                        "manyfold background stl export failed for {project_id}/{ocad_rel}: {err:#}"
+                    );
+                    continue;
+                }
+            };
+            if !self.is_latest_stl_generation(project_id, gen) {
+                return Ok(());
+            }
+            if let Err(err) = self
+                .upload_remote_file(
+                    &token,
+                    &encoded_id,
+                    &remote_set,
+                    &stl_rel,
+                    "model/stl",
+                    bytes,
+                )
+                .await
+            {
+                eprintln!(
+                    "manyfold background stl upload failed for {project_id}/{stl_rel}: {err:#}"
+                );
+                continue;
+            }
+            remote_set.insert(stl_rel);
+        }
+        Ok(())
+    }
+
+    async fn push_project(self: &Arc<Self>, project_id: &str) -> Result<ProjectSummary> {
         let cfg = self.require_config()?;
         let project = self
             .workspace
@@ -547,13 +730,14 @@ impl ManyfoldInner {
 
         let result = self.push_project_inner(cfg, &project).await;
         match result {
-            Ok(()) => {
+            Ok((manyfold_id, stl_targets)) => {
                 let _ = self.workspace.set_sync_status(project_id, "synced", None);
                 self.events.send(ServerEvent::Sync {
                     project: project_id.to_string(),
                     status: "synced".to_string(),
                     message: None,
                 });
+                self.schedule_stl_exports(project_id.to_string(), manyfold_id, stl_targets);
                 self.workspace
                     .get_project(project_id)?
                     .ok_or_else(|| anyhow!("project disappeared after push: {project_id}"))
@@ -577,7 +761,7 @@ impl ManyfoldInner {
         &self,
         cfg: &ManyfoldConfig,
         project: &ProjectSummary,
-    ) -> Result<()> {
+    ) -> Result<(String, Vec<(String, String)>)> {
         let token = self.get_token().await?;
         let all_files = self.workspace.list_project_files(&project.id)?;
         let mut local_files = Vec::new();
@@ -592,52 +776,18 @@ impl ManyfoldInner {
                 }
             }
         }
+        let stl_targets = collect_stl_export_targets(&local_files);
 
-        if let Some(manyfold_id) = project.manyfold_id.as_deref() {
+        let manyfold_id = if let Some(manyfold_id) = project.manyfold_id.as_deref() {
             let remote = self.fetch_model(&token, manyfold_id).await?;
             let remote_set: HashSet<String> = remote.files.into_iter().collect();
             let encoded_id = encode_path_segment(manyfold_id);
 
             for (rel, mime, bytes) in local_files {
-                if remote_set.contains(&rel) {
-                    let url = format!(
-                        "{}/models/{encoded_id}/raw/{}",
-                        cfg.base_url,
-                        encode_rel_path(&rel)
-                    );
-                    let resp = self
-                        .client
-                        .put(&url)
-                        .bearer_auth(&token)
-                        .header(CONTENT_TYPE, mime)
-                        .body(bytes)
-                        .send()
-                        .await
-                        .with_context(|| format!("updating {rel} on Manyfold"))?;
-                    let status = resp.status();
-                    if !status.is_success() {
-                        let body = resp.text().await.unwrap_or_default();
-                        bail!("Manyfold raw PUT failed for {rel} ({status}): {body}");
-                    }
-                } else {
-                    let file_id = self.tus_upload(&token, &rel, mime, &bytes).await?;
-                    let url = format!("{}/models/{encoded_id}/model_files", cfg.base_url);
-                    let resp = self
-                        .client
-                        .post(&url)
-                        .bearer_auth(&token)
-                        .header(ACCEPT, MANYFOLD_ACCEPT)
-                        .json(&json!({ "file_id": file_id }))
-                        .send()
-                        .await
-                        .with_context(|| format!("attaching {rel} to Manyfold model"))?;
-                    let status = resp.status();
-                    if !status.is_success() {
-                        let body = resp.text().await.unwrap_or_default();
-                        bail!("Manyfold model_files POST failed for {rel} ({status}): {body}");
-                    }
-                }
+                self.upload_remote_file(&token, &encoded_id, &remote_set, &rel, mime, bytes)
+                    .await?;
             }
+            manyfold_id.to_string()
         } else {
             let mut uploaded_files = Vec::with_capacity(local_files.len());
             for (rel, mime, bytes) in local_files {
@@ -688,9 +838,10 @@ impl ManyfoldInner {
                     .ok_or_else(|| anyhow!("Manyfold create model response missing id"))?
             };
             self.workspace.set_manyfold_id(&project.id, &created_id)?;
-        }
+            created_id
+        };
 
-        Ok(())
+        Ok((manyfold_id, stl_targets))
     }
 }
 
@@ -721,6 +872,45 @@ fn is_syncable_file(rel: &str) -> bool {
         return false;
     };
     SYNCABLE_EXTENSIONS.contains(&ext.as_str())
+}
+
+fn is_ocad_file(rel: &str) -> bool {
+    let ext = StdPath::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("ocad") | Some("ml"))
+}
+
+fn stl_rel_path_for(rel: &str) -> String {
+    let p = StdPath::new(rel).with_extension("stl");
+    p.to_string_lossy().replace('\\', "/")
+}
+
+fn collect_stl_export_targets(local_files: &[(String, &str, Vec<u8>)]) -> Vec<(String, String)> {
+    let local_stls: HashSet<String> = local_files
+        .iter()
+        .filter(|(rel, _, _)| {
+            StdPath::new(rel)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("stl"))
+                .unwrap_or(false)
+        })
+        .map(|(rel, _, _)| rel.to_ascii_lowercase())
+        .collect();
+    local_files
+        .iter()
+        .filter(|(rel, _, _)| is_ocad_file(rel))
+        .filter_map(|(rel, _, _)| {
+            let stl_rel = stl_rel_path_for(rel);
+            if local_stls.contains(&stl_rel.to_ascii_lowercase()) {
+                None
+            } else {
+                Some((rel.clone(), stl_rel))
+            }
+        })
+        .collect()
 }
 
 fn parse_models_list(value: &Value) -> Vec<ManyfoldModel> {
@@ -1121,8 +1311,13 @@ mod tests {
             .unwrap(),
         );
         let events = EventHub::new();
-        let manyfold = Arc::new(ManyfoldSync::new(cfg, Arc::clone(&workspace), events.clone()));
         let engine = Arc::new(EngineClient::new(cfg.engine.clone(), cfg.lib.clone()));
+        let manyfold = Arc::new(ManyfoldSync::new(
+            cfg,
+            Arc::clone(&workspace),
+            events.clone(),
+            Arc::clone(&engine),
+        ));
         let chat = Arc::new(ChatManager::new(cfg.clone()));
         let pancake = Arc::new(PancakeClient::new(cfg));
         AppState {
@@ -1598,5 +1793,23 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collect_stl_export_targets_maps_ocad_and_ml_and_skips_local_stl() {
+        let local_files = vec![
+            ("main.ocad".to_string(), "text/x-ocad", Vec::new()),
+            ("sub/part.ml".to_string(), "text/x-ocad", Vec::new()),
+            ("manual.ocad".to_string(), "text/x-ocad", Vec::new()),
+            ("manual.STL".to_string(), "model/stl", Vec::new()),
+            ("shape.scad".to_string(), "application/x-openscad", Vec::new()),
+        ];
+        assert_eq!(
+            collect_stl_export_targets(&local_files),
+            vec![
+                ("main.ocad".to_string(), "main.stl".to_string()),
+                ("sub/part.ml".to_string(), "sub/part.stl".to_string()),
+            ]
+        );
     }
 }

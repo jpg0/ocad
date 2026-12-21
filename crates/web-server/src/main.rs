@@ -187,6 +187,7 @@ async fn main() -> Result<()> {
         &config,
         Arc::clone(&workspace),
         events.clone(),
+        Arc::clone(&engine),
     ));
 
     workspace::spawn_watcher(Arc::clone(&workspace), events.clone());
