@@ -546,49 +546,34 @@ impl ManyfoldInner {
         &self,
         token: &str,
         encoded_id: &str,
-        remote_set: &HashSet<String>,
         rel: &str,
         mime: &str,
         bytes: Vec<u8>,
     ) -> Result<()> {
         let cfg = self.require_config()?;
-        if remote_set.contains(rel) {
-            let url = format!(
-                "{}/models/{encoded_id}/raw/{}",
-                cfg.base_url,
-                encode_rel_path(rel)
-            );
-            let resp = self
-                .client
-                .put(&url)
-                .bearer_auth(token)
-                .header(CONTENT_TYPE, mime)
-                .body(bytes)
-                .send()
-                .await
-                .with_context(|| format!("updating {rel} on Manyfold"))?;
-            let status = resp.status();
-            if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                bail!("Manyfold raw PUT failed for {rel} ({status}): {body}");
-            }
-        } else {
-            let file_id = self.tus_upload(token, rel, mime, &bytes).await?;
-            let url = format!("{}/models/{encoded_id}/model_files", cfg.base_url);
-            let resp = self
-                .client
-                .post(&url)
-                .bearer_auth(token)
-                .header(ACCEPT, MANYFOLD_ACCEPT)
-                .json(&json!({ "file_id": file_id }))
-                .send()
-                .await
-                .with_context(|| format!("attaching {rel} to Manyfold model"))?;
-            let status = resp.status();
-            if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                bail!("Manyfold model_files POST failed for {rel} ({status}): {body}");
-            }
+        let file_id = self.tus_upload(token, rel, mime, &bytes).await?;
+        let url = format!("{}/models/{encoded_id}/model_files", cfg.base_url);
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(token)
+            .header(ACCEPT, MANYFOLD_ACCEPT)
+            .header(CONTENT_TYPE, MANYFOLD_ACCEPT)
+            .json(&json!({
+                "files": [
+                    {
+                        "id": file_id,
+                        "name": rel,
+                    }
+                ]
+            }))
+            .send()
+            .await
+            .with_context(|| format!("uploading {rel} to Manyfold model"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            bail!("Manyfold model_files POST failed for {rel} ({status}): {body}");
         }
         Ok(())
     }
@@ -644,12 +629,6 @@ impl ManyfoldInner {
         let project_dir = self.workspace.project_dir(project_id)?;
         let encoded_id = encode_path_segment(manyfold_id);
         let token = self.get_token().await?;
-        let mut remote_set: HashSet<String> = self
-            .fetch_model(&token, manyfold_id)
-            .await?
-            .files
-            .into_iter()
-            .collect();
 
         for (ocad_rel, stl_rel) in targets {
             if !self.is_latest_stl_generation(project_id, gen) {
@@ -695,14 +674,7 @@ impl ManyfoldInner {
                 return Ok(());
             }
             if let Err(err) = self
-                .upload_remote_file(
-                    &token,
-                    &encoded_id,
-                    &remote_set,
-                    &stl_rel,
-                    "model/stl",
-                    bytes,
-                )
+                .upload_remote_file(&token, &encoded_id, &stl_rel, "model/stl", bytes)
                 .await
             {
                 eprintln!(
@@ -710,7 +682,6 @@ impl ManyfoldInner {
                 );
                 continue;
             }
-            remote_set.insert(stl_rel);
         }
         Ok(())
     }
@@ -779,12 +750,10 @@ impl ManyfoldInner {
         let stl_targets = collect_stl_export_targets(&local_files);
 
         let manyfold_id = if let Some(manyfold_id) = project.manyfold_id.as_deref() {
-            let remote = self.fetch_model(&token, manyfold_id).await?;
-            let remote_set: HashSet<String> = remote.files.into_iter().collect();
             let encoded_id = encode_path_segment(manyfold_id);
 
             for (rel, mime, bytes) in local_files {
-                self.upload_remote_file(&token, &encoded_id, &remote_set, &rel, mime, bytes)
+                self.upload_remote_file(&token, &encoded_id, &rel, mime, bytes)
                     .await?;
             }
             manyfold_id.to_string()
@@ -1540,20 +1509,38 @@ mod tests {
     ) -> Response {
         let mut s = state.lock().unwrap();
         record_accept(&mut s, "POST /models/{id}/model_files", &headers);
-        let fid = body
-            .get("file_id")
-            .and_then(Value::as_str)
+        let content_type = headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let bytes = s
-            .tus_uploads
-            .get(&fid)
-            .map(|(_, b)| b.clone())
-            .unwrap_or_default();
+        if content_type != MANYFOLD_ACCEPT {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        let Some(entries) = body.get("files").and_then(Value::as_array) else {
+            return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+        };
+        let mut staged = Vec::new();
+        for entry in entries {
+            let Some(fid) = entry.get("id").and_then(Value::as_str) else {
+                return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+            };
+            let Some(name) = entry.get("name").and_then(Value::as_str) else {
+                return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+            };
+            let bytes = s
+                .tus_uploads
+                .get(fid)
+                .map(|(_, b)| b.clone())
+                .unwrap_or_default();
+            staged.push((name.to_string(), bytes));
+        }
         let Some((_, files)) = s.models.get_mut(&id) else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        files.insert(fid, ("application/octet-stream".to_string(), bytes));
+        for (name, bytes) in staged {
+            files.insert(name, ("application/octet-stream".to_string(), bytes));
+        }
         StatusCode::CREATED.into_response()
     }
 
@@ -1680,7 +1667,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn push_linked_project_puts_raw_with_exact_mime() {
+    async fn push_linked_project_replaces_existing_file_via_model_files_api() {
         let mut init = MockServerState::default();
         let mut files = HashMap::new();
         files.insert(
@@ -1707,13 +1694,17 @@ mod tests {
         let pushed = state.manyfold.push_project(&project.id).await.unwrap();
         assert_eq!(pushed.sync_status, "synced");
         let s = mock.lock().unwrap();
-        assert_eq!(s.last_put_content_type.as_deref(), Some("text/x-ocad"));
+        assert_eq!(s.last_put_content_type, None);
+        let (meta, tus_bytes) = s.tus_uploads.get("up-1").unwrap();
+        assert!(meta.contains(&base64_encode(b"main.ocad")));
+        assert!(meta.contains(&base64_encode(b"text/x-ocad")));
+        assert_eq!(tus_bytes, b"updated model");
         let (_, stored) = s.models.get("mf-99").unwrap().1.get("main.ocad").unwrap();
         assert_eq!(stored, b"updated model");
         assert_eq!(
             s.accept_headers,
             vec![(
-                "GET /models/{id}".to_string(),
+                "POST /models/{id}/model_files".to_string(),
                 Some(MANYFOLD_ACCEPT.to_string()),
             )]
         );
@@ -1747,18 +1738,12 @@ mod tests {
         let s = mock.lock().unwrap();
         assert_eq!(
             s.accept_headers,
-            vec![
-                (
-                    "GET /models/{id}".to_string(),
-                    Some(MANYFOLD_ACCEPT.to_string()),
-                ),
-                (
-                    "POST /models/{id}/model_files".to_string(),
-                    Some(MANYFOLD_ACCEPT.to_string()),
-                ),
-            ]
+            vec![(
+                "POST /models/{id}/model_files".to_string(),
+                Some(MANYFOLD_ACCEPT.to_string()),
+            )]
         );
-        let (_, stored) = s.models.get("mf-100").unwrap().1.get("up-1").unwrap();
+        let (_, stored) = s.models.get("mf-100").unwrap().1.get("extra.ocad").unwrap();
         assert_eq!(stored, b"sphere ()");
 
         drop(s);
