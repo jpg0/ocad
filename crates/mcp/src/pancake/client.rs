@@ -232,7 +232,7 @@ impl PancakeClient {
     pub fn take_lease(&self, id: &str, session_id: &str) -> Result<Value> {
         let path = format!("/api/project-leases/{}", url_encode(id));
         let headers = [("X-Orca-Session", session_id)];
-        let body = json!({ "take": true });
+        let body = json!({ "session": session_id, "take": true });
         self.request_json_body("POST", &path, &headers, Some(&body), DEFAULT_READ_TIMEOUT)
     }
 
