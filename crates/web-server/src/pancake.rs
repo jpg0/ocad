@@ -246,7 +246,36 @@ impl PancakeClient {
                             "source": asset_key,
                         }
                     ],
+                    "projectPlates": [],
                     "plateIndex": 1,
+                    "project": null,
+                    "projectName": null,
+                    "projectMaterials": null,
+                    "projectPresets": {
+                        "machine": {},
+                        "process": {},
+                        "filaments": [],
+                    },
+                    "projectSlotValues": null,
+                    "events": [],
+                    "printer": null,
+                    "process": null,
+                    "dirty": {
+                        "machine": {},
+                        "process": {},
+                    },
+                    "filamentEdits": {},
+                    "selected": {
+                        "object": 1,
+                        "instance": 2,
+                        "allInstances": true,
+                    },
+                    "wipeTowerPos": {},
+                    "processVariant": null,
+                    "projectProfileContexts": {},
+                    "files": {
+                        asset_key.clone(): format!("{project_name}.{ext}"),
+                    },
                 }
             }
         });

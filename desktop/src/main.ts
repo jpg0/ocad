@@ -144,6 +144,7 @@ class OcadWebApp {
   private lastSentSourceByProject = new Map<string, string>();
   private lastRenderByFile = new Map<string, DecodedRender>();
   private slicerUrlByProject = new Map<string, string>();
+  private slicerSyncInFlight = false;
   private currentSlicerUrl = "";
   private currentPrintUrl = "";
   private renderSeq = 0;
@@ -866,6 +867,7 @@ class OcadWebApp {
     this.applyModeVisibility();
     if (nextMode === "slice") {
       this.syncSlicerFrameForActiveProject();
+      this.maybeAutoSendToSlicer();
     } else if (nextMode === "print") {
       this.syncPrintFrame();
     }
@@ -1172,13 +1174,28 @@ class OcadWebApp {
     this.sliceStrip.classList.toggle("stale", stale);
     this.sliceResyncBtn.classList.toggle("hidden", !stale);
     const project = this.activeProject();
-    if (stale) {
+    if (this.slicerSyncInFlight) {
+      this.sliceStripText.textContent = "Sending model to Slicer…";
+    } else if (stale) {
       this.sliceStripText.textContent = "Design changed — Re-sync to Slicer";
     } else if (project?.pancake_project_id) {
       this.sliceStripText.textContent = `Slicer project: ${project.pancake_project_id}`;
     } else {
       this.sliceStripText.textContent = "PancakeSlicer workspace";
     }
+  }
+
+  private maybeAutoSendToSlicer(): void {
+    if (!this.health.pancake_configured) return;
+    if (this.slicerSyncInFlight) return;
+    if (!this.activeProjectId || !this.activeFilePath) return;
+    if (!isEditableCadFile(this.activeFilePath)) return;
+    const project = this.activeProject();
+    if (!project) return;
+    if (project.pancake_project_id || this.slicerUrlByProject.has(project.id)) {
+      return;
+    }
+    void this.handleSendToSlicer();
   }
 
   private syncSlicerFrameForActiveProject(): void {
@@ -1486,12 +1503,15 @@ class OcadWebApp {
   }
 
   private async handleSendToSlicer(): Promise<void> {
+    if (this.slicerSyncInFlight) return;
     if (!this.activeProjectId || !this.activeFilePath) return;
     if (!isEditableCadFile(this.activeFilePath)) return;
 
-    await this.flushAutoSave(false);
+    this.slicerSyncInFlight = true;
     this.slicerBtn.disabled = true;
     this.sliceResyncBtn.disabled = true;
+    this.updateSlicerStaleUI();
+    await this.flushAutoSave(false);
     const sentSource = this.source;
     const projectId = this.activeProjectId;
 
@@ -1509,11 +1529,14 @@ class OcadWebApp {
       if (project) {
         project.pancake_project_id = res.pancake_project_id;
       }
-      this.updateSlicerStaleUI();
-      this.currentSlicerUrl = res.slicer_url;
-      this.sliceOpenTabLink.href = res.slicer_url;
-      this.slicerFrame.src = res.slicer_url;
-      this.setMode("slice");
+      if (this.activeProjectId === projectId) {
+        this.currentSlicerUrl = res.slicer_url;
+        this.sliceOpenTabLink.href = res.slicer_url;
+        this.slicerFrame.src = res.slicer_url;
+      }
+      if (this.mode !== "slice") {
+        this.setMode("slice");
+      }
       this.log(
         "info",
         `Sent to Slicer (${res.triangles.toLocaleString()} tris, sha256 ${res.sha256.slice(0, 8)})`
@@ -1524,8 +1547,10 @@ class OcadWebApp {
     } catch (err) {
       this.log("error", `Send to Slicer failed: ${String(err)}`);
     } finally {
+      this.slicerSyncInFlight = false;
       this.slicerBtn.disabled = false;
       this.sliceResyncBtn.disabled = false;
+      this.updateSlicerStaleUI();
     }
   }
 
