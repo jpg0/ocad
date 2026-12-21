@@ -14,7 +14,12 @@ jobs:
   engine:
     name: CI / OCaml Engine
     runs-on: ubuntu-latest
-    container: ocaml/opam:debian-12-ocaml-5.5
+    container:
+      image: ocaml/opam:debian-12-ocaml-5.5
+      options: --user root
+    env:
+      OPAMROOT: /home/opam/.opam
+      OPAMCONFIRMLEVEL: unsafe-yes
     steps:
       - name: Checkout
         uses: actions/checkout@v4
