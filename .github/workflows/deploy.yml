@@ -38,7 +38,9 @@ jobs:
         with:
           script: |
             const required = [
+              "CI / OCaml Engine",
               "CI / Rust & Engine",
+              "CI / Rust Clippy",
               "CI / Web Frontend & Deploy Config",
             ];
             const maxAttempts = 240;

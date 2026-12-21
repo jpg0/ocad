@@ -11,20 +11,13 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
-  rust-engine:
-    name: CI / Rust & Engine
+  engine:
+    name: CI / OCaml Engine
     runs-on: ubuntu-latest
+    container: ocaml/opam:debian-12-ocaml-5.5
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up OCaml
-        uses: ocaml/setup-ocaml@v3
-        with:
-          ocaml-compiler: 5.x
-          dune-cache: true
 
       - name: Install Dune
         run: opam install -y dune
@@ -36,6 +29,15 @@ jobs:
           opam exec -- dune test
           python3 scripts/pool_smoke.py _build/default/lib
           python3 scripts/pool_orphans.py _build/default/lib
+
+  rust-engine:
+    name: CI / Rust & Engine
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install Linux build dependencies
         run: |
@@ -51,6 +53,9 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
 
       - name: Restore OCCT and FreeType cache
         id: occt-cache
@@ -68,10 +73,11 @@ jobs:
           prefix-key: linux-ci-v1
           save-if: true
 
-      - name: Run Clippy
+      - name: Test Rust workspace
+        timeout-minutes: 15
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo nextest run --workspace --no-fail-fast
 
       - name: Save OCCT and FreeType cache
         if: always() && steps.occt-cache.outputs.cache-hit != 'true'
@@ -82,11 +88,49 @@ jobs:
             target/debug/freetype
           key: linux-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
 
-      - name: Test Rust workspace
-        timeout-minutes: 15
+  rust-clippy:
+    name: CI / Rust Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            g++ \
+            ninja-build \
+            pkg-config \
+            clang \
+            libclang-dev \
+            libfontconfig1-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore OCCT and FreeType cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/debug/OCCT
+            target/debug/freetype
+          key: linux-occt-${{ hashFiles('third_party/opencascade-rs/crates/occt-sys/**', 'third_party/freetype/**') }}
+          restore-keys: linux-occt-
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: linux-clippy-v1
+          save-if: true
+
+      - name: Run Clippy
         env:
           OCCT_FREETYPE_DIR: ${{ github.workspace }}/third_party/freetype
-        run: cargo test --workspace -- --nocapture
+        run: cargo clippy --workspace -- -D warnings
 
   web-config:
     name: CI / Web Frontend & Deploy Config
