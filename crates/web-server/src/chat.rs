@@ -650,7 +650,7 @@ pub async fn send_chat_handler(
             .and_then(|p| p.pancake_project_id)
             .unwrap_or_else(|| format!("ocad-{}", crate::pancake::sanitize_id(&project_bg)));
         let sys_prompt = format!(
-            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). The foreground PancakeSlicer project ID is `{pancake_project_id}`. Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
+            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). The foreground PancakeSlicer project ID is `{pancake_project_id}`. Prefer the UI session (`target: \"ui\"`, the default) when calling `slicer_slice` or `slicer_send_to_plate`; use `target: \"headless\"` only when you intentionally want an isolated background run without changing the user's foreground model. Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
             project_dir.display()
         );
 

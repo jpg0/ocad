@@ -450,11 +450,12 @@ pub fn list(deg: f64) -> Value {
         ),
         tool(
             "slicer_slice",
-            "Slice an OCAD/OpenSCAD model (rendered to binary STL or STEP) or an already-uploaded sha256 using PancakeSlicer and wait for the job to finish. When exporting a model with a foreground PancakeSlicer project configured, it also syncs the model and printer/process/settings overrides to that project.",
+            "Slice an OCAD/OpenSCAD model (rendered to binary STL or STEP) or an already-uploaded sha256 using PancakeSlicer and wait for the job to finish. Defaults to `target: \"ui\"`, which also syncs the model and printer/process/settings overrides to the foreground PancakeSlicer project; use `target: \"headless\"` only for an isolated background slice.",
             schema(
                 json!({
+                    "target": { "type": "string", "enum": ["ui", "headless"], "description": "Use \"ui\" (default) to apply the model and overrides to the foreground PancakeSlicer session, or \"headless\" for an isolated background slice." },
                     "sha256": { "type": "string", "description": "Existing uploaded file sha256 instead of rendering a model." },
-                    "project_id": { "type": "string", "description": "Optional target PancakeSlicer project ID (defaults to PANCAKE_PROJECT_ID)." },
+                    "project_id": { "type": "string", "description": "Optional target PancakeSlicer project ID (defaults to PANCAKE_PROJECT_ID when target is \"ui\")." },
                     "format": { "type": "string", "enum": ["stl", "step"], "description": "Export format when rendering a model (default stl)." },
                     "printer": { "type": "string", "description": "Printer profile name." },
                     "process": { "type": "string", "description": "Process profile name." },
@@ -530,9 +531,10 @@ pub fn list(deg: f64) -> Value {
         ),
         tool(
             "slicer_send_to_plate",
-            "Render an OCAD or OpenSCAD model to binary STL, upload it as a PancakeSlicer asset, and create or update a project plate.",
+            "Render an OCAD or OpenSCAD model to binary STL, upload it as a PancakeSlicer asset, and create or update a project plate. Defaults to `target: \"ui\"` (the foreground PancakeSlicer project); pass `target: \"headless\"` to create an isolated project instead.",
             schema(
                 json!({
+                    "target": { "type": "string", "enum": ["ui", "headless"], "description": "Use \"ui\" (default) to target the foreground PancakeSlicer project, or \"headless\" to create an isolated project." },
                     "project_id": { "type": "string", "description": "Optional target PancakeSlicer project ID." },
                     "asset_key": { "type": "string", "description": "Optional asset key override." },
                     "session_id": { "type": "string", "description": "Optional X-Orca-Session identifier." }

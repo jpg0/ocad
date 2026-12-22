@@ -1806,10 +1806,12 @@ class OcadWebApp {
               ev.event.name.endsWith("slicer_slice") ||
               ev.event.name.endsWith("slicer_send_to_plate")
             ) {
-              this.pendingAutoSliceSync.set(
-                ev.project,
-                extractSlicerOverrides(ev.event.input)
-              );
+              if (ev.event.input?.target !== "headless") {
+                this.pendingAutoSliceSync.set(
+                  ev.project,
+                  extractSlicerOverrides(ev.event.input)
+                );
+              }
             } else if (
               ev.event.name.endsWith("set_viewport") &&
               ev.project === this.activeProjectId

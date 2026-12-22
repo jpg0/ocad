@@ -149,6 +149,14 @@ pub fn status(args: &Map<String, Value>) -> Result<Value> {
     }))
 }
 
+fn use_ui_target(args: &Map<String, Value>) -> Result<bool> {
+    match optional_str(args, "target") {
+        None | Some("ui") => Ok(true),
+        Some("headless") => Ok(false),
+        Some(other) => bail!("`target` must be \"ui\" or \"headless\", got {other:?}"),
+    }
+}
+
 fn env_project_id() -> Option<String> {
     std::env::var("PANCAKE_PROJECT_ID")
         .ok()
@@ -321,9 +329,14 @@ pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value
         }
     }
 
-    let target_project_id = optional_str(args, "project_id")
-        .map(str::to_string)
-        .or_else(env_project_id);
+    let ui_target = use_ui_target(args)?;
+    let target_project_id = if ui_target {
+        optional_str(args, "project_id")
+            .map(str::to_string)
+            .or_else(env_project_id)
+    } else {
+        None
+    };
     let mut sync_warning: Option<String> = None;
     let mut synced_project_id: Option<String> = None;
     if let (Some(project_id), Some((label, bytes))) =
@@ -354,6 +367,7 @@ pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value
 
     let mut response = json!({
         "ok": true,
+        "target": if ui_target { "ui" } else { "headless" },
         "job_id": job_id,
         "sha256": sha256,
         "result": result,
@@ -465,6 +479,7 @@ pub fn printers(args: &Map<String, Value>) -> Result<Value> {
 }
 
 pub fn send_to_plate(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value> {
+    let ui_target = use_ui_target(args)?;
     let (label, bytes) = export_model_bytes(renderer, args, "stl")?;
     let stem = safe_stem(&label);
     let stamp = unique_stamp();
@@ -473,7 +488,7 @@ pub fn send_to_plate(renderer: &mut Renderer, args: &Map<String, Value>) -> Resu
         .unwrap_or_else(|| format!("{stem}-{stamp}.stl"));
     let project_id = optional_str(args, "project_id")
         .map(str::to_string)
-        .or_else(env_project_id)
+        .or_else(|| if ui_target { env_project_id() } else { None })
         .unwrap_or_else(|| format!("{stem}-{stamp}"));
     let session_id = optional_str(args, "session_id")
         .map(str::to_string)
@@ -499,6 +514,7 @@ pub fn send_to_plate(renderer: &mut Renderer, args: &Map<String, Value>) -> Resu
 
     let mut response = json!({
         "ok": true,
+        "target": if ui_target { "ui" } else { "headless" },
         "project_id": project_id,
         "slicer_url": format!("/slicer/p/{project_id}"),
         "asset_key": asset_key,
