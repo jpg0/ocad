@@ -149,11 +149,133 @@ pub fn status(args: &Map<String, Value>) -> Result<Value> {
     }))
 }
 
+fn env_project_id() -> Option<String> {
+    std::env::var("PANCAKE_PROJECT_ID")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn sync_model_to_project(
+    client: &PancakeClient,
+    project_id: &str,
+    model_name: &str,
+    ext: &str,
+    asset_key: &str,
+    bytes: &[u8],
+    session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<()> {
+    let _ = client.put_asset(asset_key, bytes)?;
+    let _ = client.take_lease(project_id, session_id);
+
+    let expected_revision = client
+        .get_project(project_id)
+        .ok()
+        .and_then(|v| {
+            v.get("revision")
+                .or_else(|| v.get("meta").and_then(|m| m.get("revision")))
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(0);
+
+    let printer_val = optional_str(args, "printer")
+        .map(|s| Value::String(s.to_string()))
+        .unwrap_or(Value::Null);
+    let process_val = optional_str(args, "process")
+        .map(|s| Value::String(s.to_string()))
+        .unwrap_or(Value::Null);
+    let process_dirty = args
+        .get("settings")
+        .and_then(Value::as_object)
+        .map(|m| Value::Object(m.clone()))
+        .unwrap_or_else(|| json!({}));
+
+    let saved_at = now_ms();
+    let operation_id = format!("ocad-mcp-{saved_at}");
+    let display_file = format!("{model_name}.{ext}");
+    let payload = json!({
+        "operationId": operation_id,
+        "expectedRevision": expected_revision,
+        "record": {
+            "meta": {
+                "id": project_id,
+                "name": model_name,
+                "objects": 1,
+                "savedAt": saved_at,
+            },
+            "doc": {
+                "objects": [
+                    {
+                        "id": 1,
+                        "name": display_file,
+                        "rotX": 0,
+                        "rotY": 0,
+                        "scale": [1, 1, 1],
+                        "extruder": 1,
+                        "settings": {},
+                        "instances": [
+                            {
+                                "id": 2,
+                                "x": 128,
+                                "y": 128,
+                                "rotZ": 0,
+                            }
+                        ],
+                        "source": asset_key,
+                    }
+                ],
+                "projectPlates": [],
+                "plateIndex": 1,
+                "project": null,
+                "projectName": null,
+                "projectMaterials": null,
+                "projectPresets": {
+                    "machine": {},
+                    "process": {},
+                    "filaments": [],
+                },
+                "projectSlotValues": null,
+                "events": [],
+                "printer": printer_val,
+                "process": process_val,
+                "dirty": {
+                    "machine": {},
+                    "process": process_dirty,
+                },
+                "filamentEdits": {},
+                "selected": {
+                    "object": 1,
+                    "instance": 2,
+                    "allInstances": true,
+                },
+                "wipeTowerPos": {},
+                "processVariant": null,
+                "projectProfileContexts": {},
+                "files": {
+                    asset_key: display_file,
+                },
+            }
+        }
+    });
+
+    let _ = client.put_project(project_id, &payload, session_id)?;
+    Ok(())
+}
+
 pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value> {
     let client = PancakeClient::connect()?;
     let format = optional_str(args, "format")
         .unwrap_or("stl")
         .to_ascii_lowercase();
+    let mut exported_model: Option<(String, Vec<u8>)> = None;
     let (sha256, filename) = if let Some(existing) = optional_str(args, "sha256") {
         let name = optional_str(args, "name")
             .or_else(|| optional_str(args, "filename"))
@@ -177,11 +299,12 @@ pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value
             .unwrap_or_else(|| {
                 let ext = format!(".{format}");
                 if label.to_ascii_lowercase().ends_with(&ext) {
-                    label
+                    label.clone()
                 } else {
                     format!("{label}{ext}")
                 }
             });
+        exported_model = Some((label, bytes));
         (sha, name)
     };
 
@@ -198,16 +321,51 @@ pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value
         }
     }
 
+    let target_project_id = optional_str(args, "project_id")
+        .map(str::to_string)
+        .or_else(env_project_id);
+    let mut sync_warning: Option<String> = None;
+    let mut synced_project_id: Option<String> = None;
+    if let (Some(project_id), Some((label, bytes))) =
+        (target_project_id.as_deref(), exported_model.as_ref())
+    {
+        let stem = safe_stem(label);
+        let short_len = sha256.len().min(12);
+        let asset_key = format!("{project_id}-{}.{format}", &sha256[..short_len]);
+        let session_id = format!("ocad-mcp-{}", unique_stamp());
+        match sync_model_to_project(
+            &client,
+            project_id,
+            &stem,
+            &format,
+            &asset_key,
+            bytes,
+            &session_id,
+            args,
+        ) {
+            Ok(()) => synced_project_id = Some(project_id.to_string()),
+            Err(err) => sync_warning = Some(format!("foreground project sync failed: {err:#}")),
+        }
+    }
+
     let timeout = integer(args, "timeout", DEFAULT_SLICE_TIMEOUT)? as u64;
     let result = client.slice_and_wait(&Value::Object(spec), timeout)?;
     let job_id = slice_id(&result).map(str::to_string);
 
-    Ok(json!({
+    let mut response = json!({
         "ok": true,
         "job_id": job_id,
         "sha256": sha256,
         "result": result,
-    }))
+    });
+    if let Some(pid) = synced_project_id {
+        response["project_id"] = json!(pid);
+        response["slicer_url"] = json!(format!("/slicer/p/{pid}"));
+    }
+    if let Some(warning) = sync_warning {
+        response["sync_warning"] = json!(warning);
+    }
+    Ok(response)
 }
 
 pub fn inspect(args: &Map<String, Value>) -> Result<Value> {
@@ -315,31 +473,29 @@ pub fn send_to_plate(renderer: &mut Renderer, args: &Map<String, Value>) -> Resu
         .unwrap_or_else(|| format!("{stem}-{stamp}.stl"));
     let project_id = optional_str(args, "project_id")
         .map(str::to_string)
+        .or_else(env_project_id)
         .unwrap_or_else(|| format!("{stem}-{stamp}"));
     let session_id = optional_str(args, "session_id")
         .map(str::to_string)
         .unwrap_or_else(|| format!("ocad-mcp-{stamp}"));
 
     let client = PancakeClient::connect()?;
-    let _ = client.put_asset(&asset_key, &bytes)?;
-
-    let project_body = json!({
-        "id": project_id,
-        "name": stem,
-        "assets": [{ "key": asset_key, "name": format!("{stem}.stl"), "bytes": bytes.len() }],
+    let warning = sync_model_to_project(
+        &client,
+        &project_id,
+        &stem,
+        "stl",
+        &asset_key,
+        &bytes,
+        &session_id,
+        args,
+    )
+    .err()
+    .map(|err| {
+        format!(
+            "syncing model asset {asset_key:?} to project {project_id:?} failed: {err:#}"
+        )
     });
-
-    let lease_warning = match client.take_lease(&project_id, &session_id) {
-        Ok(_) => None,
-        Err(err) => Some(format!("take_lease failed: {err:#}")),
-    };
-
-    let put_warning = match client.put_project(&project_id, &project_body, &session_id) {
-        Ok(_) => None,
-        Err(err) => Some(format!(
-            "model bytes were uploaded as asset {asset_key:?}, but creating/updating project {project_id:?} failed: {err:#}"
-        )),
-    };
 
     let mut response = json!({
         "ok": true,
@@ -349,7 +505,7 @@ pub fn send_to_plate(renderer: &mut Renderer, args: &Map<String, Value>) -> Resu
         "bytes": bytes.len(),
     });
 
-    if let Some(warning) = put_warning.or(lease_warning) {
+    if let Some(warning) = warning {
         response["warning"] = json!(warning);
     }
 

@@ -33,12 +33,28 @@ const HOP_BY_HOP_HEADERS: &[&str] = &[
 
 const SLICER_SESSION_ID: &str = "ocad-web-sync";
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SliceOverrides {
+    #[serde(default)]
+    pub printer: Option<String>,
+    #[serde(default)]
+    pub process: Option<String>,
+    #[serde(default)]
+    pub settings: Option<serde_json::Map<String, Value>>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SendToSlicerRequest {
     pub file: String,
     pub source: String,
     pub language: String,
     pub format: Option<String>,
+    #[serde(default)]
+    pub printer: Option<String>,
+    #[serde(default)]
+    pub process: Option<String>,
+    #[serde(default)]
+    pub settings: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -103,6 +119,7 @@ impl PancakeClient {
         ext: &str,
         sha256: &str,
         triangles: usize,
+        overrides: &SliceOverrides,
     ) -> Result<SendToSlicerResponse> {
         let base = self
             .base_url()
@@ -131,7 +148,16 @@ impl PancakeClient {
             .unwrap_or_else(|| format!("ocad-{sanitized}"));
 
         match self
-            .try_sync_project(base, &sanitized, project_name, &pid, bytes, ext, sha256)
+            .try_sync_project(
+                base,
+                &sanitized,
+                project_name,
+                &pid,
+                bytes,
+                ext,
+                sha256,
+                overrides,
+            )
             .await
         {
             Ok(()) => Ok(SendToSlicerResponse {
@@ -161,6 +187,7 @@ impl PancakeClient {
         bytes: &[u8],
         ext: &str,
         sha256: &str,
+        overrides: &SliceOverrides,
     ) -> Result<()> {
         let short_len = sha256.len().min(12);
         let short_sha = &sha256[..short_len];
@@ -213,6 +240,26 @@ impl PancakeClient {
             _ => 0,
         };
 
+        let process_dirty = overrides
+            .settings
+            .as_ref()
+            .map(|m| Value::Object(m.clone()))
+            .unwrap_or_else(|| json!({}));
+        let printer_val = overrides
+            .printer
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| Value::String(s.to_string()))
+            .unwrap_or(Value::Null);
+        let process_val = overrides
+            .process
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| Value::String(s.to_string()))
+            .unwrap_or(Value::Null);
+
         let saved_at = now_ms();
         let operation_id = format!("ocad-{short_sha}-{saved_at}");
         let payload = json!({
@@ -258,11 +305,11 @@ impl PancakeClient {
                     },
                     "projectSlotValues": null,
                     "events": [],
-                    "printer": null,
-                    "process": null,
+                    "printer": printer_val,
+                    "process": process_val,
                     "dirty": {
                         "machine": {},
-                        "process": {},
+                        "process": process_dirty,
                     },
                     "filamentEdits": {},
                     "selected": {
@@ -495,6 +542,12 @@ pub async fn send_to_slicer_handler(
         .as_ref()
         .and_then(|p| p.pancake_project_id.as_deref());
 
+    let overrides = SliceOverrides {
+        printer: body.printer,
+        process: body.process,
+        settings: body.settings,
+    };
+
     let result = match state
         .pancake
         .upload_and_sync_project(
@@ -505,6 +558,7 @@ pub async fn send_to_slicer_handler(
             ext,
             &sha256,
             triangles,
+            &overrides,
         )
         .await
     {
@@ -545,7 +599,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn sanitize_id(raw: &str) -> String {
+pub(crate) fn sanitize_id(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
@@ -761,6 +815,8 @@ mod tests {
     async fn upload_and_sync_happy_path() {
         let saw_revision = Arc::new(Mutex::new(None::<u64>));
         let saw_revision_clone = Arc::clone(&saw_revision);
+        let saw_doc = Arc::new(Mutex::new(None::<Value>));
+        let saw_doc_clone = Arc::clone(&saw_doc);
 
         let mock = Router::new()
             .route(
@@ -780,9 +836,14 @@ mod tests {
                 get(|| async { (StatusCode::OK, Json(json!({ "revision": 7 }))) }).put(
                     move |Json(body): Json<Value>| {
                         let rev = Arc::clone(&saw_revision_clone);
+                        let doc = Arc::clone(&saw_doc_clone);
                         async move {
                             *rev.lock().expect("lock") =
                                 body.get("expectedRevision").and_then(Value::as_u64);
+                            *doc.lock().expect("lock") = body
+                                .get("record")
+                                .and_then(|r| r.get("doc"))
+                                .cloned();
                             (StatusCode::OK, Json(json!({ "revision": 8 })))
                         }
                     },
@@ -800,9 +861,25 @@ mod tests {
         let client = PancakeClient::new(&cfg);
         let bytes = b"solid test";
         let sha = sha256_hex(bytes);
+        let mut settings = serde_json::Map::new();
+        settings.insert("layer_height".to_string(), json!(0.16));
+        let overrides = SliceOverrides {
+            printer: Some("Bambu Lab P1S 0.4 nozzle".to_string()),
+            process: Some("0.16mm Optimal @BBL X1C".to_string()),
+            settings: Some(settings),
+        };
 
         let res = client
-            .upload_and_sync_project("my-proj", "My Proj", None, bytes, "stl", &sha, 42)
+            .upload_and_sync_project(
+                "my-proj",
+                "My Proj",
+                None,
+                bytes,
+                "stl",
+                &sha,
+                42,
+                &overrides,
+            )
             .await
             .expect("sync ok");
 
@@ -812,6 +889,19 @@ mod tests {
         assert_eq!(res.triangles, 42);
         assert!(res.warning.is_none());
         assert_eq!(*saw_revision.lock().expect("lock"), Some(7));
+        let doc = saw_doc.lock().expect("lock").clone().expect("doc captured");
+        assert_eq!(
+            doc.get("printer").and_then(Value::as_str),
+            Some("Bambu Lab P1S 0.4 nozzle")
+        );
+        assert_eq!(
+            doc.get("process").and_then(Value::as_str),
+            Some("0.16mm Optimal @BBL X1C")
+        );
+        assert_eq!(
+            doc.pointer("/dirty/process/layer_height"),
+            Some(&json!(0.16))
+        );
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
@@ -855,7 +945,16 @@ mod tests {
         let sha = sha256_hex(bytes);
 
         let res = client
-            .upload_and_sync_project("my-proj", "My Proj", None, bytes, "stl", &sha, 12)
+            .upload_and_sync_project(
+                "my-proj",
+                "My Proj",
+                None,
+                bytes,
+                "stl",
+                &sha,
+                12,
+                &SliceOverrides::default(),
+            )
             .await
             .expect("graceful fallback");
 

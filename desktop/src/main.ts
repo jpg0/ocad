@@ -130,6 +130,33 @@ function escapeHtml(text: string): string {
   return div.innerHTML;
 }
 
+interface SlicerOverrides {
+  printer?: string;
+  process?: string;
+  settings?: Record<string, unknown>;
+}
+
+function extractSlicerOverrides(
+  input?: Record<string, unknown>
+): SlicerOverrides {
+  if (!input) return {};
+  const out: SlicerOverrides = {};
+  if (typeof input.printer === "string" && input.printer.trim()) {
+    out.printer = input.printer.trim();
+  }
+  if (typeof input.process === "string" && input.process.trim()) {
+    out.process = input.process.trim();
+  }
+  if (
+    input.settings &&
+    typeof input.settings === "object" &&
+    !Array.isArray(input.settings)
+  ) {
+    out.settings = input.settings as Record<string, unknown>;
+  }
+  return out;
+}
+
 class OcadWebApp {
   private health: HealthInfo = {
     ok: true,
@@ -171,7 +198,7 @@ class OcadWebApp {
   private authModalOpen = false;
   private chatInfo: ChatInfo = { available: false, models: [] };
   private chatStateByProject = new Map<string, ProjectChatState>();
-  private pendingAutoSliceSync = new Set<string>();
+  private pendingAutoSliceSync = new Map<string, SlicerOverrides>();
 
   private editor!: CodeEditor;
   private viewport!: CadViewport;
@@ -1516,7 +1543,7 @@ class OcadWebApp {
     }
   }
 
-  private async handleSendToSlicer(): Promise<void> {
+  private async handleSendToSlicer(overrides?: SlicerOverrides): Promise<void> {
     if (this.slicerSyncInFlight) return;
     if (!this.activeProjectId || !this.activeFilePath) return;
     if (!isEditableCadFile(this.activeFilePath)) return;
@@ -1536,6 +1563,9 @@ class OcadWebApp {
         source: sentSource,
         language: languageForPath(this.activeFilePath),
         format: "stl",
+        printer: overrides?.printer,
+        process: overrides?.process,
+        settings: overrides?.settings,
       });
       this.lastSentSourceByProject.set(projectId, sentSource);
       this.slicerUrlByProject.set(projectId, res.slicer_url);
@@ -1772,8 +1802,14 @@ class OcadWebApp {
               role: "tool",
               text: `Tool: ${ev.event.name}`,
             });
-            if (ev.event.name.endsWith("slicer_slice")) {
-              this.pendingAutoSliceSync.add(ev.project);
+            if (
+              ev.event.name.endsWith("slicer_slice") ||
+              ev.event.name.endsWith("slicer_send_to_plate")
+            ) {
+              this.pendingAutoSliceSync.set(
+                ev.project,
+                extractSlicerOverrides(ev.event.input)
+              );
             } else if (
               ev.event.name.endsWith("set_viewport") &&
               ev.project === this.activeProjectId
@@ -1790,17 +1826,20 @@ class OcadWebApp {
             state.activeRequestId = null;
             state.messages.push({ role: "error", text: ev.event.message });
             break;
-          case "finished":
+          case "finished": {
             state.streaming = false;
             state.activeRequestId = null;
+            const pendingOverrides = this.pendingAutoSliceSync.get(ev.project);
+            this.pendingAutoSliceSync.delete(ev.project);
             if (
-              this.pendingAutoSliceSync.delete(ev.project) &&
+              pendingOverrides !== undefined &&
               ev.project === this.activeProjectId &&
               this.health.pancake_configured
             ) {
-              void this.handleSendToSlicer();
+              void this.handleSendToSlicer(pendingOverrides);
             }
             break;
+          }
         }
         if (ev.project === this.activeProjectId) {
           this.updateChatUI();

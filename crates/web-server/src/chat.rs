@@ -445,7 +445,10 @@ fn handle_stream_line(
                         }
                         Some("tool_use") => {
                             if let Some(name) = item.get("name").and_then(Value::as_str) {
-                                let payload = if name.ends_with("set_viewport") {
+                                let include_input = name.ends_with("set_viewport")
+                                    || name.ends_with("slicer_slice")
+                                    || name.ends_with("slicer_send_to_plate");
+                                let payload = if include_input {
                                     if let Some(input) = item.get("input") {
                                         json!({ "type": "tool", "name": name, "input": input })
                                     } else {
@@ -639,8 +642,15 @@ pub async fn send_chat_handler(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("code");
+        let pancake_project_id = state_bg
+            .workspace
+            .get_project(&project_bg)
+            .ok()
+            .flatten()
+            .and_then(|p| p.pancake_project_id)
+            .unwrap_or_else(|| format!("ocad-{}", crate::pancake::sanitize_id(&project_bg)));
         let sys_prompt = format!(
-            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
+            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). The foreground PancakeSlicer project ID is `{pancake_project_id}`. Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
             project_dir.display()
         );
 
@@ -686,6 +696,7 @@ pub async fn send_chat_handler(
         cmd.env("OCAD_WORKSPACE_DIR", state_bg.workspace.root());
         if let Some(ref url) = state_bg.config.pancake_url {
             cmd.env("PANCAKE_URL", url);
+            cmd.env("PANCAKE_PROJECT_ID", &pancake_project_id);
         }
         if let Some(ref tok) = state_bg.config.pancake_token {
             cmd.env("PANCAKE_TOKEN", tok);

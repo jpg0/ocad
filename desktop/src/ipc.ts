@@ -347,6 +347,9 @@ export async function sendToSlicer(params: {
   source: string;
   language: DocumentLanguage;
   format?: "stl" | "step";
+  printer?: string;
+  process?: string;
+  settings?: Record<string, unknown>;
 }): Promise<SendToSlicerResult> {
   return apiJson<SendToSlicerResult>(
     `/api/projects/${encodeURIComponent(params.project)}/send-to-slicer`,
@@ -355,6 +358,9 @@ export async function sendToSlicer(params: {
       source: params.source,
       language: params.language,
       format: params.format ?? "stl",
+      printer: params.printer,
+      process: params.process,
+      settings: params.settings,
     })
   );
 }
