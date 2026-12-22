@@ -1643,7 +1643,7 @@ class OcadWebApp {
     this.chatStopBtn.classList.toggle("hidden", !streaming);
 
     this.chatMessagesEl.innerHTML = "";
-    if (!state || state.messages.length === 0) {
+    if ((!state || state.messages.length === 0) && !streaming) {
       const empty = document.createElement("div");
       empty.className = "chat-empty";
       empty.textContent = !project
@@ -1655,7 +1655,7 @@ class OcadWebApp {
       return;
     }
 
-    for (const msg of state.messages) {
+    for (const msg of state?.messages ?? []) {
       const el = document.createElement("div");
       el.className = `chat-msg ${msg.role}`;
       if (msg.role === "assistant") {
@@ -1665,6 +1665,21 @@ class OcadWebApp {
       }
       this.chatMessagesEl.appendChild(el);
     }
+
+    if (streaming) {
+      const thinking = document.createElement("div");
+      thinking.className = "chat-thinking";
+      thinking.setAttribute("role", "status");
+      thinking.setAttribute("aria-live", "polite");
+      const spinner = document.createElement("span");
+      spinner.className = "chat-spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      const label = document.createElement("span");
+      label.textContent = "Thinking…";
+      thinking.append(spinner, label);
+      this.chatMessagesEl.appendChild(thinking);
+    }
+
     this.chatMessagesEl.scrollTop = this.chatMessagesEl.scrollHeight;
   }
 
