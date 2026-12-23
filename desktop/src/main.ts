@@ -186,6 +186,7 @@ class OcadWebApp {
   private lastRenderByFile = new Map<string, DecodedRender>();
   private slicerUrlByProject = new Map<string, string>();
   private slicerSyncInFlight = false;
+  private autoSliceAttempt = 0;
   private currentSlicerUrl = "";
   private currentPrintUrl = "";
   private renderSeq = 0;
@@ -1543,7 +1544,53 @@ class OcadWebApp {
     }
   }
 
-  private async handleSendToSlicer(overrides?: SlicerOverrides): Promise<void> {
+  private triggerSlicerAutoSlice(): void {
+    const attempt = ++this.autoSliceAttempt;
+    const startPolling = (): void => {
+      const deadline = Date.now() + 15000;
+      const tick = (): void => {
+        if (attempt !== this.autoSliceAttempt) return;
+        if (Date.now() > deadline) {
+          this.log("warn", "Timed out waiting for PancakeSlicer Slice plate button");
+          return;
+        }
+        let doc: Document | null = null;
+        try {
+          doc = this.slicerFrame.contentDocument;
+        } catch {
+          return;
+        }
+        if (doc) {
+          const buttons = Array.from(doc.querySelectorAll("button"));
+          const sliceBtn = buttons.find((btn) => {
+            const label = btn.textContent?.trim();
+            return (label === "Slice plate" || label === "Slice") && !btn.disabled;
+          });
+          if (sliceBtn) {
+            sliceBtn.click();
+            this.log("info", "Triggered Slice plate in PancakeSlicer UI");
+            return;
+          }
+        }
+        window.setTimeout(tick, 250);
+      };
+      window.setTimeout(tick, 250);
+    };
+    this.slicerFrame.addEventListener(
+      "load",
+      () => {
+        if (attempt === this.autoSliceAttempt) {
+          startPolling();
+        }
+      },
+      { once: true }
+    );
+  }
+
+  private async handleSendToSlicer(
+    overrides?: SlicerOverrides,
+    autoSlice = false
+  ): Promise<void> {
     if (this.slicerSyncInFlight) return;
     if (!this.activeProjectId || !this.activeFilePath) return;
     if (!isEditableCadFile(this.activeFilePath)) return;
@@ -1576,6 +1623,9 @@ class OcadWebApp {
       if (this.activeProjectId === projectId) {
         this.currentSlicerUrl = res.slicer_url;
         this.sliceOpenTabLink.href = res.slicer_url;
+        if (autoSlice) {
+          this.triggerSlicerAutoSlice();
+        }
         this.slicerFrame.src = res.slicer_url;
       }
       if (this.mode !== "slice") {
@@ -1838,7 +1888,7 @@ class OcadWebApp {
               ev.project === this.activeProjectId &&
               this.health.pancake_configured
             ) {
-              void this.handleSendToSlicer(pendingOverrides);
+              void this.handleSendToSlicer(pendingOverrides, true);
             }
             break;
           }
