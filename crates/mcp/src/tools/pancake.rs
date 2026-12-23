@@ -171,6 +171,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_model_to_project(
     client: &PancakeClient,
     project_id: &str,
