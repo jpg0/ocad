@@ -435,15 +435,28 @@ impl Renderer {
     }
 
     pub fn evaluate_ocad(&mut self, source: &str, deg: f64) -> Result<String> {
-        let engine = self.ensure_engine()?;
-        match engine.evaluate(source, 10_000, deg) {
+        let first = {
+            let engine = self.ensure_engine()?;
+            engine.evaluate(source, 10_000, deg)
+        };
+        match first {
             Ok(json) => Ok(json),
             Err(EvalError::Model(message)) => {
                 bail!("the Engine reported {message}")
             }
-            Err(EvalError::Connection(message)) => {
-                self.engine = EngineStatus::Failed(message.clone());
-                bail!("the Engine connection failed: {message}")
+            Err(EvalError::Connection(_)) => {
+                self.stop_engine();
+                let engine = self.ensure_engine()?;
+                match engine.evaluate(source, 10_000, deg) {
+                    Ok(json) => Ok(json),
+                    Err(EvalError::Model(message)) => {
+                        bail!("the Engine reported {message}")
+                    }
+                    Err(EvalError::Connection(message)) => {
+                        self.engine = EngineStatus::Failed(message.clone());
+                        bail!("the Engine connection failed: {message}")
+                    }
+                }
             }
         }
     }

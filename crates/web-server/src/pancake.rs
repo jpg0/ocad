@@ -1,5 +1,7 @@
 use std::fmt::Write as _;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -67,6 +69,309 @@ pub struct SendToSlicerResponse {
     pub warning: Option<String>,
 }
 
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub struct ProjectSyncRequest<'a> {
+    pub project_id: &'a str,
+    pub project_name: &'a str,
+    pub existing_pancake_id: Option<&'a str>,
+    pub bytes: &'a [u8],
+    pub ext: &'a str,
+    pub sha256: &'a str,
+    pub triangles: usize,
+    pub overrides: &'a SliceOverrides,
+}
+
+pub trait PancakeTransport: Send + Sync {
+    fn upload_file<'a>(&'a self, bytes: &'a [u8]) -> BoxFuture<'a, Result<()>>;
+    fn put_asset<'a>(&'a self, asset_key: &'a str, bytes: &'a [u8]) -> BoxFuture<'a, Result<()>>;
+    fn take_lease<'a>(&'a self, project_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>>;
+    fn get_project_revision<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, u64>;
+    fn put_project<'a>(
+        &'a self,
+        project_id: &'a str,
+        session_id: &'a str,
+        payload: &'a Value,
+    ) -> BoxFuture<'a, Result<()>>;
+}
+
+struct HttpPancakeTransport<'a> {
+    base: &'a str,
+    token: Option<&'a str>,
+    http: &'a reqwest::Client,
+}
+
+impl HttpPancakeTransport<'_> {
+    fn apply_auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(token) = self.token {
+            builder.bearer_auth(token)
+        } else {
+            builder
+        }
+    }
+}
+
+impl PancakeTransport for HttpPancakeTransport<'_> {
+    fn upload_file<'a>(&'a self, bytes: &'a [u8]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let files_url = format!("{}/api/v1/files", self.base);
+            let upload_resp = self
+                .apply_auth(self.http.post(&files_url))
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(bytes.to_vec())
+                .send()
+                .await
+                .with_context(|| format!("uploading file to {files_url}"))?;
+
+            if !upload_resp.status().is_success() {
+                let status = upload_resp.status();
+                let text = upload_resp.text().await.unwrap_or_default();
+                bail!("PancakeSlicer /api/v1/files returned {status}: {text}");
+            }
+            Ok(())
+        })
+    }
+
+    fn put_asset<'a>(&'a self, asset_key: &'a str, bytes: &'a [u8]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let asset_url = format!("{}/api/assets/{asset_key}", self.base);
+            let asset_resp = self
+                .apply_auth(self.http.put(&asset_url))
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(bytes.to_vec())
+                .send()
+                .await
+                .with_context(|| format!("uploading asset to {asset_url}"))?;
+            if !asset_resp.status().is_success() {
+                let status = asset_resp.status();
+                let text = asset_resp.text().await.unwrap_or_default();
+                bail!("PUT /api/assets/{asset_key} returned {status}: {text}");
+            }
+            Ok(())
+        })
+    }
+
+    fn take_lease<'a>(
+        &'a self,
+        project_id: &'a str,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let lease_url = format!("{}/api/project-leases/{project_id}", self.base);
+            let lease_resp = self
+                .apply_auth(self.http.post(&lease_url))
+                .header("x-orca-session", session_id)
+                .json(&json!({ "session": session_id, "take": true }))
+                .send()
+                .await
+                .with_context(|| format!("acquiring lease at {lease_url}"))?;
+            if !lease_resp.status().is_success() && lease_resp.status() != StatusCode::NOT_FOUND {
+                let status = lease_resp.status();
+                let text = lease_resp.text().await.unwrap_or_default();
+                bail!("POST /api/project-leases/{project_id} returned {status}: {text}");
+            }
+            Ok(())
+        })
+    }
+
+    fn get_project_revision<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, u64> {
+        Box::pin(async move {
+            let project_url = format!("{}/api/projects/{project_id}", self.base);
+            match self.apply_auth(self.http.get(&project_url)).send().await {
+                Ok(resp) if resp.status().is_success() => resp
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| {
+                        v.get("revision")
+                            .or_else(|| v.get("meta").and_then(|m| m.get("revision")))
+                            .and_then(Value::as_u64)
+                    })
+                    .unwrap_or(0),
+                _ => 0,
+            }
+        })
+    }
+
+    fn put_project<'a>(
+        &'a self,
+        project_id: &'a str,
+        session_id: &'a str,
+        payload: &'a Value,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let project_url = format!("{}/api/projects/{project_id}", self.base);
+            let put_resp = self
+                .apply_auth(self.http.put(&project_url))
+                .header("x-orca-session", session_id)
+                .json(payload)
+                .send()
+                .await
+                .with_context(|| format!("updating project at {project_url}"))?;
+            if !put_resp.status().is_success() {
+                let status = put_resp.status();
+                let text = put_resp.text().await.unwrap_or_default();
+                bail!("PUT /api/projects/{project_id} returned {status}: {text}");
+            }
+            Ok(())
+        })
+    }
+}
+
+pub fn build_project_record(
+    req: &ProjectSyncRequest<'_>,
+    pancake_project_id: &str,
+    asset_key: &str,
+    expected_revision: u64,
+    saved_at: u64,
+) -> Value {
+    let short_len = req.sha256.len().min(12);
+    let short_sha = &req.sha256[..short_len];
+    let process_dirty = req
+        .overrides
+        .settings
+        .as_ref()
+        .map(|m| Value::Object(m.clone()))
+        .unwrap_or_else(|| json!({}));
+    let printer_val = req
+        .overrides
+        .printer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| Value::String(s.to_string()))
+        .unwrap_or(Value::Null);
+    let process_val = req
+        .overrides
+        .process
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| Value::String(s.to_string()))
+        .unwrap_or(Value::Null);
+    let operation_id = format!("ocad-{short_sha}-{saved_at}");
+    let display_name = format!("{}.{}", req.project_name, req.ext);
+
+    json!({
+        "operationId": operation_id,
+        "expectedRevision": expected_revision,
+        "record": {
+            "meta": {
+                "id": pancake_project_id,
+                "name": req.project_name,
+                "objects": 1,
+                "savedAt": saved_at,
+            },
+            "doc": {
+                "objects": [
+                    {
+                        "id": 1,
+                        "name": display_name,
+                        "rotX": 0,
+                        "rotY": 0,
+                        "scale": [1, 1, 1],
+                        "extruder": 1,
+                        "settings": {},
+                        "instances": [
+                            {
+                                "id": 2,
+                                "x": 128,
+                                "y": 128,
+                                "rotZ": 0,
+                            }
+                        ],
+                        "source": asset_key,
+                    }
+                ],
+                "projectPlates": [],
+                "plateIndex": 1,
+                "project": null,
+                "projectName": null,
+                "projectMaterials": null,
+                "projectPresets": {
+                    "machine": {},
+                    "process": {},
+                    "filaments": [],
+                },
+                "projectSlotValues": null,
+                "events": [],
+                "printer": printer_val,
+                "process": process_val,
+                "dirty": {
+                    "machine": {},
+                    "process": process_dirty,
+                },
+                "filamentEdits": {},
+                "selected": {
+                    "object": 1,
+                    "instance": 2,
+                    "allInstances": true,
+                },
+                "wipeTowerPos": {},
+                "processVariant": null,
+                "projectProfileContexts": {},
+                "files": {
+                    asset_key: display_name,
+                },
+            }
+        }
+    })
+}
+
+pub async fn sync_project_with<T: PancakeTransport + ?Sized>(
+    transport: &T,
+    req: &ProjectSyncRequest<'_>,
+) -> Result<SendToSlicerResponse> {
+    transport.upload_file(req.bytes).await?;
+
+    let sanitized = sanitize_id(req.project_id);
+    let pid = req
+        .existing_pancake_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("ocad-{sanitized}"));
+
+    match try_sync_project(transport, &sanitized, &pid, req).await {
+        Ok(()) => Ok(SendToSlicerResponse {
+            pancake_project_id: Some(pid.clone()),
+            slicer_url: format!("/slicer/p/{pid}"),
+            sha256: req.sha256.to_string(),
+            triangles: req.triangles,
+            warning: None,
+        }),
+        Err(err) => Ok(SendToSlicerResponse {
+            pancake_project_id: None,
+            slicer_url: "/slicer/".to_string(),
+            sha256: req.sha256.to_string(),
+            triangles: req.triangles,
+            warning: Some(format!("{err:#}")),
+        }),
+    }
+}
+
+async fn try_sync_project<T: PancakeTransport + ?Sized>(
+    transport: &T,
+    sanitized_project: &str,
+    pancake_project_id: &str,
+    req: &ProjectSyncRequest<'_>,
+) -> Result<()> {
+    let short_len = req.sha256.len().min(12);
+    let short_sha = &req.sha256[..short_len];
+    let asset_key = format!("ocad-{sanitized_project}-{short_sha}.{}", req.ext);
+
+    transport.put_asset(&asset_key, req.bytes).await?;
+    transport
+        .take_lease(pancake_project_id, SLICER_SESSION_ID)
+        .await?;
+    let expected_revision = transport.get_project_revision(pancake_project_id).await;
+    let payload = build_project_record(req, pancake_project_id, &asset_key, expected_revision, now_ms());
+    transport
+        .put_project(pancake_project_id, SLICER_SESSION_ID, &payload)
+        .await?;
+    Ok(())
+}
+
 pub struct PancakeClient {
     url: Option<String>,
     token: Option<String>,
@@ -109,238 +414,19 @@ impl PancakeClient {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn upload_and_sync_project(
         &self,
-        project_id: &str,
-        project_name: &str,
-        existing_pancake_id: Option<&str>,
-        bytes: &[u8],
-        ext: &str,
-        sha256: &str,
-        triangles: usize,
-        overrides: &SliceOverrides,
+        req: &ProjectSyncRequest<'_>,
     ) -> Result<SendToSlicerResponse> {
         let base = self
             .base_url()
             .context("PANCAKE_URL is not configured")?;
-
-        let files_url = format!("{base}/api/v1/files");
-        let upload_resp = self
-            .apply_auth(self.http.post(&files_url))
-            .header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(bytes.to_vec())
-            .send()
-            .await
-            .with_context(|| format!("uploading file to {files_url}"))?;
-
-        if !upload_resp.status().is_success() {
-            let status = upload_resp.status();
-            let text = upload_resp.text().await.unwrap_or_default();
-            bail!("PancakeSlicer /api/v1/files returned {status}: {text}");
-        }
-
-        let sanitized = sanitize_id(project_id);
-        let pid = existing_pancake_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("ocad-{sanitized}"));
-
-        match self
-            .try_sync_project(
-                base,
-                &sanitized,
-                project_name,
-                &pid,
-                bytes,
-                ext,
-                sha256,
-                overrides,
-            )
-            .await
-        {
-            Ok(()) => Ok(SendToSlicerResponse {
-                pancake_project_id: Some(pid.clone()),
-                slicer_url: format!("/slicer/p/{pid}"),
-                sha256: sha256.to_string(),
-                triangles,
-                warning: None,
-            }),
-            Err(err) => Ok(SendToSlicerResponse {
-                pancake_project_id: None,
-                slicer_url: "/slicer/".to_string(),
-                sha256: sha256.to_string(),
-                triangles,
-                warning: Some(format!("{err:#}")),
-            }),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn try_sync_project(
-        &self,
-        base: &str,
-        sanitized_project: &str,
-        project_name: &str,
-        pancake_project_id: &str,
-        bytes: &[u8],
-        ext: &str,
-        sha256: &str,
-        overrides: &SliceOverrides,
-    ) -> Result<()> {
-        let short_len = sha256.len().min(12);
-        let short_sha = &sha256[..short_len];
-        let asset_key = format!("ocad-{sanitized_project}-{short_sha}.{ext}");
-
-        let asset_url = format!("{base}/api/assets/{asset_key}");
-        let asset_resp = self
-            .apply_auth(self.http.put(&asset_url))
-            .header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(bytes.to_vec())
-            .send()
-            .await
-            .with_context(|| format!("uploading asset to {asset_url}"))?;
-        if !asset_resp.status().is_success() {
-            let status = asset_resp.status();
-            let text = asset_resp.text().await.unwrap_or_default();
-            bail!("PUT /api/assets/{asset_key} returned {status}: {text}");
-        }
-
-        let lease_url = format!("{base}/api/project-leases/{pancake_project_id}");
-        let lease_resp = self
-            .apply_auth(self.http.post(&lease_url))
-            .header("x-orca-session", SLICER_SESSION_ID)
-            .json(&json!({ "session": SLICER_SESSION_ID, "take": true }))
-            .send()
-            .await
-            .with_context(|| format!("acquiring lease at {lease_url}"))?;
-        if !lease_resp.status().is_success() && lease_resp.status() != StatusCode::NOT_FOUND {
-            let status = lease_resp.status();
-            let text = lease_resp.text().await.unwrap_or_default();
-            bail!("POST /api/project-leases/{pancake_project_id} returned {status}: {text}");
-        }
-
-        let project_url = format!("{base}/api/projects/{pancake_project_id}");
-        let expected_revision = match self
-            .apply_auth(self.http.get(&project_url))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => resp
-                .json::<Value>()
-                .await
-                .ok()
-                .and_then(|v| {
-                    v.get("revision")
-                        .or_else(|| v.get("meta").and_then(|m| m.get("revision")))
-                        .and_then(Value::as_u64)
-                })
-                .unwrap_or(0),
-            _ => 0,
+        let transport = HttpPancakeTransport {
+            base,
+            token: self.token.as_deref(),
+            http: &self.http,
         };
-
-        let process_dirty = overrides
-            .settings
-            .as_ref()
-            .map(|m| Value::Object(m.clone()))
-            .unwrap_or_else(|| json!({}));
-        let printer_val = overrides
-            .printer
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| Value::String(s.to_string()))
-            .unwrap_or(Value::Null);
-        let process_val = overrides
-            .process
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| Value::String(s.to_string()))
-            .unwrap_or(Value::Null);
-
-        let saved_at = now_ms();
-        let operation_id = format!("ocad-{short_sha}-{saved_at}");
-        let payload = json!({
-            "operationId": operation_id,
-            "expectedRevision": expected_revision,
-            "record": {
-                "meta": {
-                    "id": pancake_project_id,
-                    "name": project_name,
-                    "objects": 1,
-                    "savedAt": saved_at,
-                },
-                "doc": {
-                    "objects": [
-                        {
-                            "id": 1,
-                            "name": format!("{project_name}.{ext}"),
-                            "rotX": 0,
-                            "rotY": 0,
-                            "scale": [1, 1, 1],
-                            "extruder": 1,
-                            "settings": {},
-                            "instances": [
-                                {
-                                    "id": 2,
-                                    "x": 128,
-                                    "y": 128,
-                                    "rotZ": 0,
-                                }
-                            ],
-                            "source": asset_key,
-                        }
-                    ],
-                    "projectPlates": [],
-                    "plateIndex": 1,
-                    "project": null,
-                    "projectName": null,
-                    "projectMaterials": null,
-                    "projectPresets": {
-                        "machine": {},
-                        "process": {},
-                        "filaments": [],
-                    },
-                    "projectSlotValues": null,
-                    "events": [],
-                    "printer": printer_val,
-                    "process": process_val,
-                    "dirty": {
-                        "machine": {},
-                        "process": process_dirty,
-                    },
-                    "filamentEdits": {},
-                    "selected": {
-                        "object": 1,
-                        "instance": 2,
-                        "allInstances": true,
-                    },
-                    "wipeTowerPos": {},
-                    "processVariant": null,
-                    "projectProfileContexts": {},
-                    "files": {
-                        asset_key.clone(): format!("{project_name}.{ext}"),
-                    },
-                }
-            }
-        });
-
-        let put_resp = self
-            .apply_auth(self.http.put(&project_url))
-            .header("x-orca-session", SLICER_SESSION_ID)
-            .json(&payload)
-            .send()
-            .await
-            .with_context(|| format!("updating project at {project_url}"))?;
-        if !put_resp.status().is_success() {
-            let status = put_resp.status();
-            let text = put_resp.text().await.unwrap_or_default();
-            bail!("PUT /api/projects/{pancake_project_id} returned {status}: {text}");
-        }
-
-        Ok(())
+        sync_project_with(&transport, req).await
     }
 }
 
@@ -548,20 +634,18 @@ pub async fn send_to_slicer_handler(
         settings: body.settings,
     };
 
-    let result = match state
-        .pancake
-        .upload_and_sync_project(
-            &project,
-            project_name,
-            existing_pancake_id,
-            &bytes,
-            ext,
-            &sha256,
-            triangles,
-            &overrides,
-        )
-        .await
-    {
+    let sync_req = ProjectSyncRequest {
+        project_id: &project,
+        project_name,
+        existing_pancake_id,
+        bytes: &bytes,
+        ext,
+        sha256: &sha256,
+        triangles,
+        overrides: &overrides,
+    };
+
+    let result = match state.pancake.upload_and_sync_project(&sync_req).await {
         Ok(res) => res,
         Err(err) => {
             return (
@@ -870,16 +954,16 @@ mod tests {
         };
 
         let res = client
-            .upload_and_sync_project(
-                "my-proj",
-                "My Proj",
-                None,
+            .upload_and_sync_project(&ProjectSyncRequest {
+                project_id: "my-proj",
+                project_name: "My Proj",
+                existing_pancake_id: None,
                 bytes,
-                "stl",
-                &sha,
-                42,
-                &overrides,
-            )
+                ext: "stl",
+                sha256: &sha,
+                triangles: 42,
+                overrides: &overrides,
+            })
             .await
             .expect("sync ok");
 
@@ -945,16 +1029,16 @@ mod tests {
         let sha = sha256_hex(bytes);
 
         let res = client
-            .upload_and_sync_project(
-                "my-proj",
-                "My Proj",
-                None,
+            .upload_and_sync_project(&ProjectSyncRequest {
+                project_id: "my-proj",
+                project_name: "My Proj",
+                existing_pancake_id: None,
                 bytes,
-                "stl",
-                &sha,
-                12,
-                &SliceOverrides::default(),
-            )
+                ext: "stl",
+                sha256: &sha,
+                triangles: 12,
+                overrides: &SliceOverrides::default(),
+            })
             .await
             .expect("graceful fallback");
 
@@ -967,5 +1051,173 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct InMemoryTransport {
+        steps: Mutex<Vec<String>>,
+        revision: u64,
+        fail_upload: Option<String>,
+        fail_put_project: Option<String>,
+        captured_payload: Mutex<Option<Value>>,
+    }
+
+    impl InMemoryTransport {
+        fn ok(revision: u64) -> Self {
+            Self {
+                steps: Mutex::new(Vec::new()),
+                revision,
+                fail_upload: None,
+                fail_put_project: None,
+                captured_payload: Mutex::new(None),
+            }
+        }
+    }
+
+    impl PancakeTransport for InMemoryTransport {
+        fn upload_file<'a>(&'a self, _bytes: &'a [u8]) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                self.steps.lock().expect("lock").push("upload".to_string());
+                if let Some(ref msg) = self.fail_upload {
+                    bail!("{msg}");
+                }
+                Ok(())
+            })
+        }
+
+        fn put_asset<'a>(
+            &'a self,
+            asset_key: &'a str,
+            _bytes: &'a [u8],
+        ) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                self.steps
+                    .lock()
+                    .expect("lock")
+                    .push(format!("put_asset:{asset_key}"));
+                Ok(())
+            })
+        }
+
+        fn take_lease<'a>(
+            &'a self,
+            project_id: &'a str,
+            session_id: &'a str,
+        ) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                self.steps
+                    .lock()
+                    .expect("lock")
+                    .push(format!("lease:{project_id}:{session_id}"));
+                Ok(())
+            })
+        }
+
+        fn get_project_revision<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, u64> {
+            Box::pin(async move {
+                self.steps
+                    .lock()
+                    .expect("lock")
+                    .push(format!("get_rev:{project_id}"));
+                self.revision
+            })
+        }
+
+        fn put_project<'a>(
+            &'a self,
+            project_id: &'a str,
+            session_id: &'a str,
+            payload: &'a Value,
+        ) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                self.steps
+                    .lock()
+                    .expect("lock")
+                    .push(format!("put_project:{project_id}:{session_id}"));
+                *self.captured_payload.lock().expect("lock") = Some(payload.clone());
+                if let Some(ref msg) = self.fail_put_project {
+                    bail!("{msg}");
+                }
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_project_with_runs_protocol_and_preserves_existing_id() {
+        let transport = InMemoryTransport::ok(5);
+        let req = ProjectSyncRequest {
+            project_id: "My Project",
+            project_name: "Bracket",
+            existing_pancake_id: Some("custom-id"),
+            bytes: b"solid b",
+            ext: "stl",
+            sha256: "abcdef1234567890",
+            triangles: 100,
+            overrides: &SliceOverrides {
+                printer: Some("  P1S  ".to_string()),
+                process: Some("".to_string()),
+                settings: None,
+            },
+        };
+
+        let res = sync_project_with(&transport, &req).await.expect("sync");
+        assert_eq!(res.pancake_project_id.as_deref(), Some("custom-id"));
+        assert_eq!(res.slicer_url, "/slicer/p/custom-id");
+        assert!(res.warning.is_none());
+
+        let steps = transport.steps.lock().expect("lock").clone();
+        assert_eq!(
+            steps,
+            vec![
+                "upload",
+                "put_asset:ocad-my-project-abcdef123456.stl",
+                "lease:custom-id:ocad-web-sync",
+                "get_rev:custom-id",
+                "put_project:custom-id:ocad-web-sync",
+            ]
+        );
+
+        let payload = transport
+            .captured_payload
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("payload");
+        assert_eq!(payload["expectedRevision"], json!(5));
+        assert_eq!(payload["record"]["meta"]["id"], json!("custom-id"));
+        assert_eq!(payload["record"]["doc"]["printer"], json!("P1S"));
+        assert_eq!(payload["record"]["doc"]["process"], Value::Null);
+        assert_eq!(
+            payload["record"]["doc"]["objects"][0]["source"],
+            json!("ocad-my-project-abcdef123456.stl")
+        );
+        assert_eq!(
+            payload["record"]["doc"]["files"]["ocad-my-project-abcdef123456.stl"],
+            json!("Bracket.stl")
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_project_with_propagates_upload_error_and_warns_on_sync_error() {
+        let mut failing_upload = InMemoryTransport::ok(0);
+        failing_upload.fail_upload = Some("boom".to_string());
+        let req = ProjectSyncRequest {
+            project_id: "proj",
+            project_name: "Proj",
+            existing_pancake_id: None,
+            bytes: b"x",
+            ext: "stl",
+            sha256: "1234",
+            triangles: 1,
+            overrides: &SliceOverrides::default(),
+        };
+        assert!(sync_project_with(&failing_upload, &req).await.is_err());
+
+        let mut failing_put = InMemoryTransport::ok(2);
+        failing_put.fail_put_project = Some("rejected".to_string());
+        let res = sync_project_with(&failing_put, &req).await.expect("fallback");
+        assert!(res.pancake_project_id.is_none());
+        assert_eq!(res.slicer_url, "/slicer/");
+        assert!(res.warning.unwrap_or_default().contains("rejected"));
     }
 }

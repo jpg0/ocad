@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,9 +37,58 @@ pub struct SendChatRequest {
     pub session_id: Option<String>,
 }
 
+const FORWARDED_TOOL_INPUT_SUFFIXES: &[&str] = &[
+    "set_viewport",
+    "slicer_slice",
+    "slicer_send_to_plate",
+];
+
+fn should_forward_tool_input(tool_name: &str) -> bool {
+    FORWARDED_TOOL_INPUT_SUFFIXES
+        .iter()
+        .any(|suffix| tool_name.ends_with(suffix))
+}
+
+struct ActiveTurn {
+    token: u64,
+    pid: Option<u32>,
+}
+
+pub struct TurnGuard {
+    active_turns: Arc<Mutex<HashMap<String, ActiveTurn>>>,
+    project: String,
+    token: u64,
+}
+
+impl TurnGuard {
+    pub fn set_pid(&self, pid: u32) -> bool {
+        let Ok(mut map) = self.active_turns.lock() else {
+            return false;
+        };
+        if let Some(turn) = map.get_mut(&self.project) {
+            if turn.token == self.token {
+                turn.pid = Some(pid);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.active_turns.lock() {
+            if map.get(&self.project).map(|t| t.token) == Some(self.token) {
+                map.remove(&self.project);
+            }
+        }
+    }
+}
+
 pub struct ChatManager {
     config: AppConfig,
-    active_pids: Arc<Mutex<HashMap<String, u32>>>,
+    active_turns: Arc<Mutex<HashMap<String, ActiveTurn>>>,
+    next_turn_token: AtomicU64,
     sessions_lock: Mutex<()>,
 }
 
@@ -46,7 +96,8 @@ impl ChatManager {
     pub fn new(config: AppConfig) -> Self {
         Self {
             config,
-            active_pids: Arc::new(Mutex::new(HashMap::new())),
+            active_turns: Arc::new(Mutex::new(HashMap::new())),
+            next_turn_token: AtomicU64::new(1),
             sessions_lock: Mutex::new(()),
         }
     }
@@ -56,10 +107,24 @@ impl ChatManager {
     }
 
     pub fn is_streaming(&self, project: &str) -> bool {
-        self.active_pids
+        self.active_turns
             .lock()
             .map(|m| m.contains_key(project))
             .unwrap_or(false)
+    }
+
+    pub fn try_begin_turn(&self, project: &str) -> Option<TurnGuard> {
+        let mut map = self.active_turns.lock().ok()?;
+        if map.contains_key(project) {
+            return None;
+        }
+        let token = self.next_turn_token.fetch_add(1, Ordering::Relaxed);
+        map.insert(project.to_string(), ActiveTurn { token, pid: None });
+        Some(TurnGuard {
+            active_turns: Arc::clone(&self.active_turns),
+            project: project.to_string(),
+            token,
+        })
     }
 
     fn find_claude_binary(&self) -> Option<PathBuf> {
@@ -139,15 +204,17 @@ impl ChatManager {
     }
 
     fn stop_project(&self, project: &str) -> bool {
-        let pid = self
-            .active_pids
+        let turn = self
+            .active_turns
             .lock()
             .ok()
             .and_then(|mut m| m.remove(project));
-        let Some(pid) = pid else {
+        let Some(turn) = turn else {
             return false;
         };
-        kill_pid(pid);
+        if let Some(pid) = turn.pid {
+            kill_pid(pid);
+        }
         true
     }
 }
@@ -445,10 +512,7 @@ fn handle_stream_line(
                         }
                         Some("tool_use") => {
                             if let Some(name) = item.get("name").and_then(Value::as_str) {
-                                let include_input = name.ends_with("set_viewport")
-                                    || name.ends_with("slicer_slice")
-                                    || name.ends_with("slicer_send_to_plate");
-                                let payload = if include_input {
+                                let payload = if should_forward_tool_input(name) {
                                     if let Some(input) = item.get("input") {
                                         json!({ "type": "tool", "name": name, "input": input })
                                     } else {
@@ -611,13 +675,13 @@ pub async fn send_chat_handler(
             .into_response();
     };
 
-    if state.chat.is_streaming(&project) {
+    let Some(turn_guard) = state.chat.try_begin_turn(&project) else {
         return (
             StatusCode::CONFLICT,
             Json(json!({ "error": "chat stream already active for this project" })),
         )
             .into_response();
-    }
+    };
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -724,9 +788,12 @@ pub async fn send_chat_handler(
             }
         };
 
+        let _turn_guard = turn_guard;
         let pid = child.id();
-        if let Ok(mut map) = state_bg.chat.active_pids.lock() {
-            map.insert(project_bg.clone(), pid);
+        if !_turn_guard.set_pid(pid) {
+            kill_pid(pid);
+            let _ = child.wait();
+            return;
         }
 
         if let Some(mut stdin) = child.stdin.take() {
@@ -766,11 +833,7 @@ pub async fn send_chat_handler(
             .and_then(|h| h.join().ok())
             .unwrap_or_default();
 
-        if let Ok(mut map) = state_bg.chat.active_pids.lock() {
-            if map.get(&project_bg).copied() == Some(pid) {
-                map.remove(&project_bg);
-            }
-        }
+        drop(_turn_guard);
 
         match status {
             Ok(s) if s.success() => {
@@ -849,4 +912,201 @@ pub async fn reset_chat_handler(
     let _ = state.chat.stop_project(&project);
     state.chat.clear_session(&project);
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config() -> AppConfig {
+        AppConfig {
+            listen: "127.0.0.1:0".to_string(),
+            workspace_dir: PathBuf::from("/tmp/ocad-chat-test-ws"),
+            data_dir: PathBuf::from("/tmp/ocad-chat-test-data"),
+            static_dir: PathBuf::from("/tmp/ocad-web"),
+            engine: PathBuf::from("/tmp/ocad-engine"),
+            lib: PathBuf::from("/tmp/ocad-lib"),
+            mcp: PathBuf::from("/tmp/ocad-mcp"),
+            auth_token: None,
+            pancake_url: None,
+            pancake_token: None,
+            bambuddy_url: None,
+            manyfold_url: None,
+            manyfold_client_id: None,
+            manyfold_client_secret: None,
+            manyfold_ocad_mime: "text/x-ocad".to_string(),
+            claude_bin: None,
+        }
+    }
+
+    #[test]
+    fn turn_guard_prevents_concurrent_turns_and_releases_on_drop() {
+        let mgr = ChatManager::new(test_config());
+        assert!(!mgr.is_streaming("alpha"));
+
+        let guard_a = mgr.try_begin_turn("alpha").expect("first turn succeeds");
+        assert!(mgr.is_streaming("alpha"));
+        assert!(mgr.try_begin_turn("alpha").is_none());
+
+        let guard_b = mgr
+            .try_begin_turn("beta")
+            .expect("independent project succeeds");
+        assert!(guard_a.set_pid(1234));
+        assert!(guard_b.set_pid(5678));
+
+        drop(guard_a);
+        assert!(!mgr.is_streaming("alpha"));
+        assert!(mgr.is_streaming("beta"));
+
+        let guard_a2 = mgr
+            .try_begin_turn("alpha")
+            .expect("turn allowed after previous drop");
+        assert!(mgr.stop_project("alpha"));
+        assert!(!guard_a2.set_pid(9999));
+        assert!(!mgr.is_streaming("alpha"));
+    }
+
+    #[test]
+    fn should_forward_tool_input_matches_ui_suffixes() {
+        assert!(should_forward_tool_input("set_viewport"));
+        assert!(should_forward_tool_input("mcp__ocad__set_viewport"));
+        assert!(should_forward_tool_input("mcp__ocad__slicer_slice"));
+        assert!(should_forward_tool_input("mcp__ocad__slicer_send_to_plate"));
+        assert!(!should_forward_tool_input("mcp__ocad__render"));
+        assert!(!should_forward_tool_input("set_viewport_extra"));
+    }
+
+    #[test]
+    fn active_claude_branch_follows_parent_chain_and_handles_cycles() {
+        let ordered = vec![
+            json!({ "type": "user", "uuid": "u1" }),
+            json!({ "type": "assistant", "uuid": "a-old", "parentUuid": "u1" }),
+            json!({ "type": "assistant", "uuid": "a1", "parentUuid": "u1" }),
+            json!({ "type": "user", "uuid": "u2", "parentUuid": "a1" }),
+        ];
+        let mut by_uuid = HashMap::new();
+        for (idx, item) in ordered.iter().enumerate() {
+            if let Some(u) = item.get("uuid").and_then(Value::as_str) {
+                by_uuid.insert(u.to_string(), idx);
+            }
+        }
+        assert_eq!(active_claude_branch(&ordered, &by_uuid), vec![0, 2, 3]);
+
+        let cyclic = vec![
+            json!({ "type": "user", "uuid": "c1", "parentUuid": "c2" }),
+            json!({ "type": "assistant", "uuid": "c2", "parentUuid": "c1" }),
+        ];
+        let mut cyclic_map = HashMap::new();
+        cyclic_map.insert("c1".to_string(), 0);
+        cyclic_map.insert("c2".to_string(), 1);
+        assert_eq!(active_claude_branch(&cyclic, &cyclic_map), vec![0, 1]);
+
+        let no_uuid = vec![
+            json!({ "type": "user" }),
+            json!({ "type": "assistant" }),
+        ];
+        assert_eq!(active_claude_branch(&no_uuid, &HashMap::new()), vec![0, 1]);
+    }
+
+    #[test]
+    fn parse_claude_jsonl_messages_merges_assistant_text_and_filters_branches() {
+        let input = [
+            json!({ "type": "user", "uuid": "u1", "message": { "content": "Hello" } }).to_string(),
+            "not json".to_string(),
+            json!({ "type": "assistant", "uuid": "side", "parentUuid": "u1", "isSidechain": true, "message": { "content": [{ "type": "text", "text": "skip" }] } }).to_string(),
+            json!({ "type": "user", "uuid": "meta", "parentUuid": "u1", "isMeta": true, "message": { "content": "meta" } }).to_string(),
+            json!({ "type": "assistant", "uuid": "a1", "parentUuid": "meta", "message": { "content": [{ "type": "text", "text": "Part 1 " }, { "type": "text", "text": "Part 2" }] } }).to_string(),
+            json!({ "type": "assistant", "uuid": "a2", "parentUuid": "a1", "message": { "content": [{ "type": "tool_use", "name": "render" }] } }).to_string(),
+            json!({ "type": "user", "uuid": "u2", "parentUuid": "a2", "message": { "content": [{ "type": "text", "text": "Line A" }, { "type": "text", "text": "Line B" }] } }).to_string(),
+        ]
+        .join("\n");
+
+        let msgs = parse_claude_jsonl_messages(&input);
+        assert_eq!(
+            msgs,
+            vec![
+                ChatThreadMessage {
+                    role: "user".to_string(),
+                    text: "Hello".to_string(),
+                },
+                ChatThreadMessage {
+                    role: "assistant".to_string(),
+                    text: "Part 1 Part 2".to_string(),
+                },
+                ChatThreadMessage {
+                    role: "tool".to_string(),
+                    text: "Tool: render".to_string(),
+                },
+                ChatThreadMessage {
+                    role: "user".to_string(),
+                    text: "Line A\nLine B".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn handle_stream_line_emits_expected_events() {
+        let events = EventHub::new();
+        let mut rx = events.subscribe();
+        let mut last_sid = None;
+
+        let drain = |rx: &mut tokio::sync::broadcast::Receiver<ServerEvent>| -> Vec<Value> {
+            let mut out = Vec::new();
+            while let Ok(ServerEvent::Chat { event, .. }) = rx.try_recv() {
+                out.push(event);
+            }
+            out
+        };
+
+        let assistant_line = json!({
+            "session_id": "s-1",
+            "type": "assistant",
+            "message": {
+                "content": [
+                    { "type": "text", "text": "hi" },
+                    { "type": "tool_use", "name": "mcp__ocad__set_viewport", "input": { "tab": "slice" } },
+                    { "type": "tool_use", "name": "mcp__ocad__render", "input": { "secret": true } }
+                ]
+            }
+        })
+        .to_string();
+        handle_stream_line(&events, "proj", "req-1", &assistant_line, &mut last_sid);
+        handle_stream_line(
+            &events,
+            "proj",
+            "req-1",
+            &json!({ "session_id": "s-1", "type": "content_block_delta", "delta": { "type": "text_delta", "text": "!" } }).to_string(),
+            &mut last_sid,
+        );
+        handle_stream_line(
+            &events,
+            "proj",
+            "req-1",
+            &json!({ "type": "result", "is_error": true, "result": "boom" }).to_string(),
+            &mut last_sid,
+        );
+        handle_stream_line(
+            &events,
+            "proj",
+            "req-1",
+            &json!({ "type": "error", "error": { "data": { "message": "bad" } } }).to_string(),
+            &mut last_sid,
+        );
+
+        let emitted = drain(&mut rx);
+        assert_eq!(last_sid.as_deref(), Some("s-1"));
+        assert_eq!(
+            emitted,
+            vec![
+                json!({ "type": "session", "session_id": "s-1" }),
+                json!({ "type": "text", "text": "hi" }),
+                json!({ "type": "tool", "name": "mcp__ocad__set_viewport", "input": { "tab": "slice" } }),
+                json!({ "type": "tool", "name": "mcp__ocad__render" }),
+                json!({ "type": "text", "text": "!" }),
+                json!({ "type": "error", "message": "boom" }),
+                json!({ "type": "error", "message": "bad" }),
+            ]
+        );
+    }
 }

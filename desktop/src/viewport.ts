@@ -202,15 +202,27 @@ export class CadViewport {
     return sprite;
   }
 
+  private disposeMaterial(material: THREE.Material | THREE.Material[]): void {
+    if (Array.isArray(material)) {
+      for (const mat of material) mat.dispose();
+    } else {
+      material.dispose();
+    }
+  }
+
+  private disposeMeshObject(): void {
+    if (!this.meshObject) return;
+    this.scene.remove(this.meshObject);
+    this.meshObject.geometry.dispose();
+    this.disposeMaterial(this.meshObject.material);
+    this.meshObject = null;
+  }
+
   private disposeAxesGroup(group: THREE.Group): void {
     for (const child of group.children) {
       if (child instanceof THREE.LineSegments) {
         child.geometry.dispose();
-        if (Array.isArray(child.material)) {
-          for (const mat of child.material) mat.dispose();
-        } else {
-          child.material.dispose();
-        }
+        this.disposeMaterial(child.material);
       } else if (child instanceof THREE.Sprite) {
         child.material.map?.dispose();
         child.material.dispose();
@@ -363,10 +375,7 @@ export class CadViewport {
   }
 
   setMesh(positions: Float32Array, indices: Uint32Array): void {
-    if (this.meshObject) {
-      this.scene.remove(this.meshObject);
-      this.meshObject.geometry.dispose();
-    }
+    this.disposeMeshObject();
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
@@ -407,11 +416,7 @@ export class CadViewport {
   }
 
   clearMesh(): void {
-    if (this.meshObject) {
-      this.scene.remove(this.meshObject);
-      this.meshObject.geometry.dispose();
-      this.meshObject = null;
-    }
+    this.disposeMeshObject();
     this.rebuildAxes(0);
     this.needsRender = true;
   }
@@ -528,6 +533,9 @@ export class CadViewport {
   destroy(): void {
     cancelAnimationFrame(this.animationFrameId);
     this.resizeObserver.disconnect();
+    this.disposeMeshObject();
+    this.gridHelper.geometry.dispose();
+    this.disposeMaterial(this.gridHelper.material);
     this.disposeAxesGroup(this.axesGroup);
     for (const item of this.compassDisposables) {
       item.dispose();

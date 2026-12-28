@@ -1,38 +1,19 @@
 import "./styles.css";
-import { CodeEditor } from "./editor";
+import { ChatStore, type ChatEffect, type SlicerOverrides } from "./chatStore";
 import {
-  ApiError,
-  convertScadToOcad,
-  createProject,
-  deleteProject,
-  deleteProjectFile,
-  exportStep,
-  exportStl,
-  getChatInfo,
-  getHealth,
-  getProjectChat,
-  listManyfoldModels,
-  listProjects,
-  login,
-  openManyfoldModel,
-  readProjectFile,
-  renameProjectFile,
-  renderModel,
-  resetProjectChat,
-  sendProjectChat,
-  sendToSlicer,
-  setUnauthorizedHandler,
-  stopProjectChat,
-  subscribeEvents,
-  syncPull,
-  syncPush,
-  uploadProjectFile,
-  writeProjectFile,
-} from "./ipc";
+  DEFAULT_OCAD_SOURCE,
+  DocumentController,
+  isEditableCadFile,
+  languageForPath,
+  pickInitialFile,
+} from "./documentController";
+import { CodeEditor } from "./editor";
+import { ApiError, HttpApiClient, type ApiClient } from "./ipc";
 import { renderMarkdown } from "./markdown";
+import { escapeHtml, ModalHost } from "./modals";
+import { SlicerController } from "./slicerController";
 import type {
   ChatInfo,
-  ChatMessage,
   DecodedRender,
   DocumentLanguage,
   HealthInfo,
@@ -74,17 +55,6 @@ const STORAGE_SIDEBAR_OPEN_KEY = "ocad.web.sidebar.open";
 const STORAGE_CHAT_OPEN_KEY = "ocad.web.chat.open";
 const STORAGE_LEFT_TAB_KEY = "ocad.web.left.tab";
 
-const DEFAULT_OCAD_SOURCE = `cube ~size:(v 20. 20. 20.) ()
-`;
-
-interface ProjectChatState {
-  sessionId: string | null;
-  messages: ChatMessage[];
-  streaming: boolean;
-  activeRequestId: string | null;
-  loaded: boolean;
-}
-
 function readStorage(key: string): string | null {
   try {
     return window.localStorage.getItem(key);
@@ -100,64 +70,24 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
-function languageForPath(path: string): DocumentLanguage {
-  return path.toLowerCase().endsWith(".scad") ? "openscad" : "ocad";
-}
-
-function isEditableCadFile(path: string): boolean {
-  const lower = path.toLowerCase();
-  return (
-    lower.endsWith(".ocad") ||
-    lower.endsWith(".ml") ||
-    lower.endsWith(".scad")
-  );
-}
-
-function fileExtLabel(path: string): string {
-  const idx = path.lastIndexOf(".");
-  return idx >= 0 ? path.slice(idx).toLowerCase() : "";
-}
-
-function pickInitialFile(files: string[]): string | null {
-  if (files.length === 0) return null;
-  const preferred = files.find((f) => isEditableCadFile(f));
-  return preferred ?? files[0];
-}
-
-function escapeHtml(text: string): string {
-  const div = document.createElement("div");
-  div.textContent = text;
-  return div.innerHTML;
-}
-
-interface SlicerOverrides {
-  printer?: string;
-  process?: string;
-  settings?: Record<string, unknown>;
-}
-
-function extractSlicerOverrides(
-  input?: Record<string, unknown>
-): SlicerOverrides {
-  if (!input) return {};
-  const out: SlicerOverrides = {};
-  if (typeof input.printer === "string" && input.printer.trim()) {
-    out.printer = input.printer.trim();
-  }
-  if (typeof input.process === "string" && input.process.trim()) {
-    out.process = input.process.trim();
-  }
-  if (
-    input.settings &&
-    typeof input.settings === "object" &&
-    !Array.isArray(input.settings)
-  ) {
-    out.settings = input.settings as Record<string, unknown>;
-  }
-  return out;
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 class OcadWebApp {
+  private api: ApiClient;
+  private chat = new ChatStore();
+  private slicer = new SlicerController();
+  private docs: DocumentController;
+  private modals!: ModalHost;
+
   private health: HealthInfo = {
     ok: true,
     manyfold_configured: false,
@@ -167,39 +97,17 @@ class OcadWebApp {
     auth_required: false,
   };
   private projects: ProjectSummary[] = [];
-  private activeProjectId: string | null = null;
-  private activeFilePath: string | null = null;
-  private source = DEFAULT_OCAD_SOURCE;
-  private savedSource = DEFAULT_OCAD_SOURCE;
-  private lastMtimeMs: number | null = null;
-  private dirty = false;
   private mode: StudioMode = "design";
   private sidebarOpen = true;
   private chatOpen = true;
   private leftTab: "chat" | "code" = "chat";
   private consoleOpen = false;
-  private tessellationDeg = 15;
   private axesVisible = true;
   private compassVisible = true;
   private sseConnected = true;
-  private lastSentSourceByProject = new Map<string, string>();
-  private lastRenderByFile = new Map<string, DecodedRender>();
-  private slicerUrlByProject = new Map<string, string>();
-  private slicerSyncInFlight = false;
-  private autoSliceAttempt = 0;
-  private currentSlicerUrl = "";
   private currentPrintUrl = "";
-  private renderSeq = 0;
-  private renderDebounceTimer: number | null = null;
-  private autoSaveTimer: number | null = null;
-  private saveInFlight: Promise<void> | null = null;
-  private indicatorTimer: number | null = null;
-  private isRendering = false;
   private unsubscribeEvents: (() => void) | null = null;
-  private authModalOpen = false;
   private chatInfo: ChatInfo = { available: false, models: [] };
-  private chatStateByProject = new Map<string, ProjectChatState>();
-  private pendingAutoSliceSync = new Map<string, SlicerOverrides>();
 
   private editor!: CodeEditor;
   private viewport!: CadViewport;
@@ -275,7 +183,85 @@ class OcadWebApp {
   private consolePane!: HTMLElement;
   private consoleBody!: HTMLElement;
   private statusBar!: HTMLElement;
-  private modalRoot!: HTMLElement;
+
+  constructor(api: ApiClient = new HttpApiClient()) {
+    this.api = api;
+    this.docs = new DocumentController(this.api, {
+      onDocumentOpened: ({
+        filePath,
+        contents,
+        language,
+        badgeLabel,
+        editable,
+        cachedRender,
+      }) => {
+        this.editor.setDocument(contents, language);
+        this.langBadge.textContent = badgeLabel;
+        this.langBadge.classList.remove("hidden");
+        this.persistSelection();
+        this.renderSidebar();
+        this.updateHeaderState();
+        this.updateSlicerStaleUI();
+
+        if (cachedRender && editable) {
+          this.viewport.setMesh(cachedRender.positions, cachedRender.indices);
+          this.updateMeasurements();
+          this.updateStatusSuccess(cachedRender);
+        } else if (editable) {
+          this.measurementsBadge.classList.add("hidden");
+        } else {
+          this.measurementsBadge.classList.add("hidden");
+          this.statusBar.className = "statusbar";
+          this.statusBar.textContent = `Viewing ${filePath}`;
+        }
+      },
+      onDocumentCleared: ({ projectCleared }) => {
+        this.editor.setDocument("", "ocad");
+        this.viewport.clearMesh();
+        this.measurementsBadge.classList.add("hidden");
+        this.measurementsBadge.textContent = "";
+        if (projectCleared) {
+          this.persistSelection();
+          this.updateChatUI();
+        }
+        this.updateHeaderState();
+        this.updateSlicerStaleUI();
+      },
+      onDirtyChanged: () => {
+        this.updateHeaderState();
+        this.updateSlicerStaleUI();
+      },
+      onRenderStarted: () => {
+        this.statusBar.className = "statusbar";
+        this.statusBar.textContent =
+          "rendering… the viewport still shows the previous mesh";
+      },
+      onRenderSuccess: (decoded, diagnostics) => {
+        this.viewport.setMesh(decoded.positions, decoded.indices);
+        this.updateMeasurements();
+        this.editor.setDiagnostics(diagnostics);
+        this.updateStatusSuccess(decoded);
+      },
+      onRenderError: (message) => {
+        this.updateStatusError(message);
+      },
+      onSyncStatusUpdated: (projectId, status) => {
+        const project = this.projects.find((p) => p.id === projectId);
+        if (project) {
+          project.sync_status = status;
+          this.updateSyncBadge();
+        }
+      },
+      onLog: (level, text) => {
+        this.log(level, text);
+      },
+      onFileReloaded: (_filePath, contents, language) => {
+        this.editor.setDocument(contents, language);
+        this.updateHeaderState();
+        this.updateSlicerStaleUI();
+      },
+    });
+  }
 
   async init(): Promise<void> {
     this.sidebarOpen = readStorage(STORAGE_SIDEBAR_OPEN_KEY) !== "0";
@@ -286,9 +272,9 @@ class OcadWebApp {
 
     this.editor = new CodeEditor(
       this.editorHost,
-      this.source,
+      this.docs.source,
       "ocad",
-      (nextSource) => this.onSourceChanged(nextSource)
+      (nextSource) => this.docs.onSourceChanged(nextSource)
     );
     this.viewport = new CadViewport(this.viewportPane);
 
@@ -300,8 +286,8 @@ class OcadWebApp {
     this.applyLeftTabVisibility();
     this.applyModeVisibility();
 
-    setUnauthorizedHandler(() => {
-      if (!this.authModalOpen) {
+    this.api.setUnauthorizedHandler(() => {
+      if (!this.modals.isAuthModalOpen) {
         this.showAuthModal();
       }
     });
@@ -556,7 +542,7 @@ class OcadWebApp {
     this.consolePane = document.getElementById("console-pane")!;
     this.consoleBody = document.getElementById("console-body")!;
     this.statusBar = document.getElementById("statusbar")!;
-    this.modalRoot = document.getElementById("modal-root")!;
+    this.modals = new ModalHost(document.getElementById("modal-root")!);
 
     this.sidebarBtn.addEventListener("click", () => this.toggleSidebar());
     this.modeDesignBtn.addEventListener("click", () => this.setMode("design"));
@@ -564,7 +550,7 @@ class OcadWebApp {
     this.modePrintBtn.addEventListener("click", () => this.setMode("print"));
     this.newFileBtn.addEventListener("click", () => this.showNewFileModal());
     this.uploadStepBtn.addEventListener("click", () => this.triggerFileUpload());
-    this.saveBtn.addEventListener("click", () => void this.flushAutoSave(true));
+    this.saveBtn.addEventListener("click", () => void this.docs.flushAutoSave(true));
 
     this.exportBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -581,8 +567,7 @@ class OcadWebApp {
     this.convertBtn.addEventListener("click", () => void this.handleConvertToOcad());
 
     this.tessSelect.addEventListener("change", () => {
-      this.tessellationDeg = Number(this.tessSelect.value);
-      this.scheduleRender(0);
+      this.docs.setTessellationDeg(Number(this.tessSelect.value));
     });
     this.slicerBtn.addEventListener("click", () => void this.handleSendToSlicer());
     this.manyfoldBtn.addEventListener("click", () => this.showManyfoldModal());
@@ -681,7 +666,7 @@ class OcadWebApp {
       const key = e.key.toLowerCase();
       if (key === "s") {
         e.preventDefault();
-        void this.flushAutoSave(true);
+        void this.docs.flushAutoSave(true);
       } else if (key === "o") {
         e.preventDefault();
         this.toggleSidebar();
@@ -697,7 +682,7 @@ class OcadWebApp {
 
   private async bootstrapSession(): Promise<void> {
     try {
-      this.health = await getHealth();
+      this.health = await this.api.getHealth();
     } catch (err) {
       this.log("error", `Failed to reach backend: ${String(err)}`);
     }
@@ -706,7 +691,7 @@ class OcadWebApp {
     this.updatePrintStripState();
 
     try {
-      this.projects = await listProjects();
+      this.projects = await this.api.listProjects();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         this.showAuthModal();
@@ -733,7 +718,7 @@ class OcadWebApp {
         this.projects.find((p) => p.manyfold_id === urlManyfold) ?? null;
       if (!manyfoldProject && this.health.manyfold_configured) {
         try {
-          const opened = await openManyfoldModel(urlManyfold);
+          const opened = await this.api.openManyfoldModel(urlManyfold);
           await this.refreshProjects();
           manyfoldProject =
             this.projects.find((p) => p.id === opened.id) ?? opened;
@@ -786,7 +771,7 @@ class OcadWebApp {
     if (this.unsubscribeEvents) {
       this.unsubscribeEvents();
     }
-    this.unsubscribeEvents = subscribeEvents(
+    this.unsubscribeEvents = this.api.subscribeEvents(
       (event) => this.handleServerEvent(event),
       (connected) => {
         this.sseConnected = connected;
@@ -797,7 +782,7 @@ class OcadWebApp {
 
   private async loadChatInfo(): Promise<void> {
     try {
-      this.chatInfo = await getChatInfo();
+      this.chatInfo = await this.api.getChatInfo();
     } catch (err) {
       this.log("warn", `Failed to load chat info: ${String(err)}`);
       this.chatInfo = { available: false, models: [] };
@@ -829,21 +814,21 @@ class OcadWebApp {
   }
 
   private activeProject(): ProjectSummary | null {
-    if (!this.activeProjectId) return null;
-    return this.projects.find((p) => p.id === this.activeProjectId) ?? null;
+    if (!this.docs.activeProjectId) return null;
+    return this.projects.find((p) => p.id === this.docs.activeProjectId) ?? null;
   }
 
   private persistSelection(): void {
     const url = new URL(window.location.href);
-    if (this.activeProjectId) {
-      writeStorage(STORAGE_PROJECT_KEY, this.activeProjectId);
-      url.searchParams.set("project", this.activeProjectId);
+    if (this.docs.activeProjectId) {
+      writeStorage(STORAGE_PROJECT_KEY, this.docs.activeProjectId);
+      url.searchParams.set("project", this.docs.activeProjectId);
     } else {
       url.searchParams.delete("project");
     }
-    if (this.activeFilePath) {
-      writeStorage(STORAGE_FILE_KEY, this.activeFilePath);
-      url.searchParams.set("file", this.activeFilePath);
+    if (this.docs.activeFilePath) {
+      writeStorage(STORAGE_FILE_KEY, this.docs.activeFilePath);
+      url.searchParams.set("file", this.docs.activeFilePath);
     } else {
       url.searchParams.delete("file");
     }
@@ -927,37 +912,26 @@ class OcadWebApp {
     this.modePrintBtn.classList.toggle("active", isPrint);
   }
 
-  private getChatState(projectId: string): ProjectChatState {
-    let state = this.chatStateByProject.get(projectId);
-    if (!state) {
-      state = {
-        sessionId: null,
-        messages: [],
-        streaming: false,
-        activeRequestId: null,
-        loaded: false,
-      };
-      this.chatStateByProject.set(projectId, state);
-    }
-    return state;
-  }
-
   private async selectProject(
     projectId: string,
     filePath: string | null
   ): Promise<void> {
-    if (this.activeProjectId && this.activeProjectId !== projectId && this.dirty) {
-      await this.flushAutoSave(false);
+    if (
+      this.docs.activeProjectId &&
+      this.docs.activeProjectId !== projectId &&
+      this.docs.dirty
+    ) {
+      await this.docs.flushAutoSave(false);
     }
 
-    this.activeProjectId = projectId;
+    this.docs.activeProjectId = projectId;
     const project = this.activeProject();
     const nextFile =
       filePath && project?.files.includes(filePath)
         ? filePath
         : pickInitialFile(project?.files ?? []);
 
-    this.activeFilePath = null;
+    this.docs.activeFilePath = null;
     this.persistSelection();
     this.renderSidebar();
     this.updateHeaderState();
@@ -969,69 +943,9 @@ class OcadWebApp {
     this.updateChatUI();
 
     if (nextFile) {
-      await this.openFile(projectId, nextFile);
+      await this.docs.openFile(projectId, nextFile);
     } else {
-      this.source = "";
-      this.savedSource = "";
-      this.dirty = false;
-      this.editor.setDocument("", "ocad");
-      this.measurementsBadge.classList.add("hidden");
-      this.updateHeaderState();
-    }
-  }
-
-  private async openFile(projectId: string, filePath: string): Promise<void> {
-    if (
-      this.activeProjectId === projectId &&
-      this.activeFilePath &&
-      this.activeFilePath !== filePath &&
-      this.dirty
-    ) {
-      await this.flushAutoSave(false);
-    }
-
-    try {
-      const content = await readProjectFile(projectId, filePath);
-      if (this.activeProjectId !== projectId) return;
-
-      this.activeFilePath = content.path;
-      this.source = content.contents;
-      this.savedSource = content.contents;
-      this.lastMtimeMs = content.mtime_ms;
-      this.dirty = false;
-
-      if (isEditableCadFile(content.path)) {
-        const lang = languageForPath(content.path);
-        this.editor.setDocument(content.contents, lang);
-        this.langBadge.textContent = lang === "openscad" ? ".scad" : ".ocad";
-        this.langBadge.classList.remove("hidden");
-      } else {
-        this.editor.setDocument(content.contents, "ocad");
-        this.langBadge.textContent = fileExtLabel(content.path) || "file";
-        this.langBadge.classList.remove("hidden");
-      }
-
-      this.persistSelection();
-      this.renderSidebar();
-      this.updateHeaderState();
-      this.updateSlicerStaleUI();
-
-      const cacheKey = `${projectId}:${content.path}`;
-      const cached = this.lastRenderByFile.get(cacheKey);
-      if (cached && isEditableCadFile(content.path)) {
-        this.viewport.setMesh(cached.positions, cached.indices);
-        this.updateMeasurements();
-        this.updateStatusSuccess(cached);
-      } else if (isEditableCadFile(content.path)) {
-        this.measurementsBadge.classList.add("hidden");
-        this.scheduleRender(0);
-      } else {
-        this.measurementsBadge.classList.add("hidden");
-        this.statusBar.className = "statusbar";
-        this.statusBar.textContent = `Viewing ${content.path}`;
-      }
-    } catch (err) {
-      this.log("error", `Failed to open ${filePath}: ${String(err)}`);
+      this.docs.clearActiveDocument();
     }
   }
 
@@ -1045,9 +959,9 @@ class OcadWebApp {
     } else {
       for (const proj of this.projects) {
         const row = document.createElement("div");
-        row.className = `sidebar-item${proj.id === this.activeProjectId ? " active" : ""}`;
+        row.className = `sidebar-item${proj.id === this.docs.activeProjectId ? " active" : ""}`;
         row.addEventListener("click", () => {
-          if (proj.id !== this.activeProjectId) {
+          if (proj.id !== this.docs.activeProjectId) {
             void this.selectProject(proj.id, null);
           }
         });
@@ -1095,9 +1009,9 @@ class OcadWebApp {
 
     for (const file of activeProj.files) {
       const row = document.createElement("div");
-      row.className = `sidebar-item${file === this.activeFilePath ? " active" : ""}`;
+      row.className = `sidebar-item${file === this.docs.activeFilePath ? " active" : ""}`;
       row.addEventListener("click", () => {
-        void this.openFile(activeProj.id, file);
+        void this.docs.openFile(activeProj.id, file);
       });
 
       const name = document.createElement("span");
@@ -1152,10 +1066,10 @@ class OcadWebApp {
     this.sidebarNewFileBtn.disabled = false;
     this.sidebarUploadBtn.disabled = false;
 
-    const hasFile = Boolean(this.activeFilePath);
-    const editable = hasFile && isEditableCadFile(this.activeFilePath!);
+    const hasFile = Boolean(this.docs.activeFilePath);
+    const editable = hasFile && isEditableCadFile(this.docs.activeFilePath!);
     const isScad =
-      hasFile && languageForPath(this.activeFilePath!) === "openscad";
+      hasFile && languageForPath(this.docs.activeFilePath!) === "openscad";
 
     this.saveBtn.disabled = !hasFile;
     this.exportBtn.disabled = !editable;
@@ -1167,16 +1081,16 @@ class OcadWebApp {
     projSpan.textContent = project.name;
     this.headerTitle.appendChild(projSpan);
 
-    if (this.activeFilePath) {
+    if (this.docs.activeFilePath) {
       const sep = document.createElement("span");
       sep.textContent = "/";
       this.headerTitle.appendChild(sep);
 
       const fileStrong = document.createElement("strong");
-      fileStrong.textContent = this.activeFilePath;
+      fileStrong.textContent = this.docs.activeFilePath;
       this.headerTitle.appendChild(fileStrong);
 
-      if (this.dirty) {
+      if (this.docs.dirty) {
         const dot = document.createElement("span");
         dot.className = "dirty-dot";
         dot.title = "Unsaved changes";
@@ -1202,64 +1116,48 @@ class OcadWebApp {
     this.syncBadge.title = project?.sync_error ?? `Sync status: ${status}`;
   }
 
-  private isSliceStale(): boolean {
-    if (!this.activeProjectId || !this.activeFilePath) return false;
-    if (!isEditableCadFile(this.activeFilePath)) return false;
-    const lastSent = this.lastSentSourceByProject.get(this.activeProjectId);
-    if (lastSent === undefined) return false;
-    return lastSent !== this.source;
-  }
-
   private updateSlicerStaleUI(): void {
-    const stale = this.isSliceStale();
-    this.slicerStaleDot.classList.toggle("hidden", !stale);
-    this.sliceStrip.classList.toggle("stale", stale);
-    this.sliceResyncBtn.classList.toggle("hidden", !stale);
-    const project = this.activeProject();
-    if (this.slicerSyncInFlight) {
-      this.sliceStripText.textContent = "Sending model to Slicer…";
-    } else if (stale) {
-      this.sliceStripText.textContent = "Design changed — Re-sync to Slicer";
-    } else if (project?.pancake_project_id) {
-      this.sliceStripText.textContent = `Slicer project: ${project.pancake_project_id}`;
-    } else {
-      this.sliceStripText.textContent = "PancakeSlicer workspace";
-    }
+    const editable =
+      this.docs.activeFilePath !== null &&
+      isEditableCadFile(this.docs.activeFilePath);
+    const ui = this.slicer.getUiState(
+      this.activeProject(),
+      this.docs.activeFilePath,
+      this.docs.source,
+      editable
+    );
+    this.slicerStaleDot.classList.toggle("hidden", !ui.stale);
+    this.sliceStrip.classList.toggle("stale", ui.stale);
+    this.sliceResyncBtn.classList.toggle("hidden", !ui.stale);
+    this.sliceStripText.textContent = ui.stripText;
   }
 
   private maybeAutoSendToSlicer(): void {
-    if (!this.health.pancake_configured) return;
-    if (this.slicerSyncInFlight) return;
-    if (!this.activeProjectId || !this.activeFilePath) return;
-    if (!isEditableCadFile(this.activeFilePath)) return;
-    const project = this.activeProject();
-    if (!project) return;
-    if (project.pancake_project_id || this.slicerUrlByProject.has(project.id)) {
-      return;
+    const editable =
+      this.docs.activeFilePath !== null &&
+      isEditableCadFile(this.docs.activeFilePath);
+    if (
+      this.slicer.shouldAutoSend(
+        this.activeProject(),
+        this.docs.activeFilePath,
+        editable,
+        this.health.pancake_configured
+      )
+    ) {
+      void this.handleSendToSlicer();
     }
-    void this.handleSendToSlicer();
   }
 
   private syncSlicerFrameForActiveProject(): void {
-    const project = this.activeProject();
-    const cachedUrl = project
-      ? this.slicerUrlByProject.get(project.id)
-      : undefined;
-    const targetUrl =
-      cachedUrl ??
-      (project?.pancake_project_id
-        ? `/slicer/p/${encodeURIComponent(project.pancake_project_id)}`
-        : "/slicer/");
-
-    this.sliceOpenTabLink.href = targetUrl;
-    if (this.currentSlicerUrl !== targetUrl) {
-      this.currentSlicerUrl = targetUrl;
-      this.slicerFrame.src = targetUrl;
+    const { url, changed } = this.slicer.syncFrameUrl(this.activeProject());
+    this.sliceOpenTabLink.href = url;
+    if (changed) {
+      this.slicerFrame.src = url;
     }
   }
 
   private reloadSlicerFrame(): void {
-    const url = this.currentSlicerUrl || "/slicer/";
+    const url = this.slicer.activeUrl || "/slicer/";
     this.slicerFrame.src = url;
   }
 
@@ -1297,156 +1195,6 @@ class OcadWebApp {
     if (!url) return;
     this.currentPrintUrl = url;
     this.printFrame.src = url;
-  }
-
-  private onSourceChanged(nextSource: string): void {
-    if (!this.activeProjectId || !this.activeFilePath) return;
-    if (nextSource === this.source) return;
-
-    this.source = nextSource;
-    this.dirty = nextSource !== this.savedSource;
-    this.updateHeaderState();
-    this.updateSlicerStaleUI();
-
-    if (isEditableCadFile(this.activeFilePath)) {
-      this.scheduleRender(350);
-    }
-    this.scheduleAutoSave(500);
-  }
-
-  private scheduleAutoSave(delayMs: number): void {
-    if (this.autoSaveTimer !== null) {
-      window.clearTimeout(this.autoSaveTimer);
-    }
-    this.autoSaveTimer = window.setTimeout(() => {
-      this.autoSaveTimer = null;
-      void this.flushAutoSave(false);
-    }, delayMs);
-  }
-
-  private async flushAutoSave(syncNow: boolean): Promise<void> {
-    if (this.autoSaveTimer !== null) {
-      window.clearTimeout(this.autoSaveTimer);
-      this.autoSaveTimer = null;
-    }
-
-    const projectId = this.activeProjectId;
-    const filePath = this.activeFilePath;
-    if (!projectId || !filePath) return;
-    if (!this.dirty && !syncNow) return;
-
-    const contents = this.source;
-    const runSave = async (): Promise<void> => {
-      try {
-        const res = await writeProjectFile(projectId, filePath, contents, syncNow);
-        if (
-          this.activeProjectId === projectId &&
-          this.activeFilePath === filePath
-        ) {
-          this.lastMtimeMs = res.mtime_ms;
-          if (this.source === contents) {
-            this.savedSource = contents;
-            this.dirty = false;
-            this.updateHeaderState();
-          }
-        }
-        const project = this.projects.find((p) => p.id === projectId);
-        if (project) {
-          project.sync_status = res.sync_status;
-          this.updateSyncBadge();
-        }
-        if (syncNow) {
-          this.log("info", `Saved ${filePath} (sync: ${res.sync_status})`);
-        }
-      } catch (err) {
-        this.log("error", `Save failed for ${filePath}: ${String(err)}`);
-      }
-    };
-
-    const previous = this.saveInFlight;
-    const current = (previous ?? Promise.resolve()).then(runSave);
-    this.saveInFlight = current;
-    await current;
-    if (this.saveInFlight === current) {
-      this.saveInFlight = null;
-    }
-  }
-
-  private scheduleRender(delayMs: number): void {
-    if (this.renderDebounceTimer !== null) {
-      window.clearTimeout(this.renderDebounceTimer);
-    }
-    this.renderDebounceTimer = window.setTimeout(() => {
-      this.renderDebounceTimer = null;
-      void this.executeRender();
-    }, delayMs);
-  }
-
-  private async executeRender(): Promise<void> {
-    const projectId = this.activeProjectId;
-    const filePath = this.activeFilePath;
-    if (!projectId || !filePath || !isEditableCadFile(filePath)) return;
-
-    const language = languageForPath(filePath);
-    const seq = ++this.renderSeq;
-    this.isRendering = true;
-
-    if (this.indicatorTimer !== null) {
-      window.clearTimeout(this.indicatorTimer);
-    }
-    this.indicatorTimer = window.setTimeout(() => {
-      if (this.isRendering && seq === this.renderSeq) {
-        this.statusBar.className = "statusbar";
-        this.statusBar.textContent =
-          "rendering… the viewport still shows the previous mesh";
-      }
-    }, 150);
-
-    try {
-      const decoded = await renderModel({
-        project: projectId,
-        file: filePath,
-        source: this.source,
-        language,
-        tessellationDeg: this.tessellationDeg,
-      });
-      if (
-        seq !== this.renderSeq ||
-        projectId !== this.activeProjectId ||
-        filePath !== this.activeFilePath
-      ) {
-        return;
-      }
-
-      this.lastRenderByFile.set(`${projectId}:${filePath}`, decoded);
-      this.viewport.setMesh(decoded.positions, decoded.indices);
-      this.updateMeasurements();
-      this.editor.setDiagnostics(decoded.meta.diagnostics);
-      this.updateStatusSuccess(decoded);
-
-      for (const deg of decoded.meta.degradations) {
-        this.log("warn", `[${deg.op}] ${deg.message}`);
-      }
-    } catch (err) {
-      if (
-        seq !== this.renderSeq ||
-        projectId !== this.activeProjectId ||
-        filePath !== this.activeFilePath
-      ) {
-        return;
-      }
-      const message = String(err);
-      this.updateStatusError(message);
-      this.log("error", message);
-    } finally {
-      if (seq === this.renderSeq) {
-        this.isRendering = false;
-        if (this.indicatorTimer !== null) {
-          window.clearTimeout(this.indicatorTimer);
-          this.indicatorTimer = null;
-        }
-      }
-    }
   }
 
   private updateStatusSuccess(render: DecodedRender): void {
@@ -1496,60 +1244,58 @@ class OcadWebApp {
   }
 
   private async handleExport(format: "stl" | "step"): Promise<void> {
-    if (!this.activeProjectId || !this.activeFilePath) return;
-    if (!isEditableCadFile(this.activeFilePath)) return;
-    const language = languageForPath(this.activeFilePath);
+    if (!this.docs.activeProjectId || !this.docs.activeFilePath) return;
+    if (!isEditableCadFile(this.docs.activeFilePath)) return;
+    const language = languageForPath(this.docs.activeFilePath);
+    const params = {
+      project: this.docs.activeProjectId,
+      file: this.docs.activeFilePath,
+      source: this.docs.source,
+      language,
+    };
     try {
-      const filename =
+      const result =
         format === "stl"
-          ? await exportStl({
-              project: this.activeProjectId,
-              file: this.activeFilePath,
-              source: this.source,
-              language,
-            })
-          : await exportStep({
-              project: this.activeProjectId,
-              file: this.activeFilePath,
-              source: this.source,
-              language,
-            });
-      this.log("info", `Downloaded ${filename}`);
+          ? await this.api.exportStl(params)
+          : await this.api.exportStep(params);
+      triggerBlobDownload(result.blob, result.filename);
+      this.log("info", `Downloaded ${result.filename}`);
     } catch (err) {
       this.log("error", `${format.toUpperCase()} export failed: ${String(err)}`);
     }
   }
 
   private async handleConvertToOcad(): Promise<void> {
-    if (!this.activeProjectId || !this.activeFilePath) return;
-    if (languageForPath(this.activeFilePath) !== "openscad") return;
+    if (!this.docs.activeProjectId || !this.docs.activeFilePath) return;
+    if (languageForPath(this.docs.activeFilePath) !== "openscad") return;
     try {
-      const convertedSource = await convertScadToOcad({
-        project: this.activeProjectId,
-        file: this.activeFilePath,
-        source: this.source,
+      const convertedSource = await this.api.convertScadToOcad({
+        project: this.docs.activeProjectId,
+        file: this.docs.activeFilePath,
+        source: this.docs.source,
       });
-      const targetName = this.activeFilePath.replace(/\.scad$/i, "") + ".ocad";
-      await writeProjectFile(
-        this.activeProjectId,
+      const targetName =
+        this.docs.activeFilePath.replace(/\.scad$/i, "") + ".ocad";
+      await this.api.writeProjectFile(
+        this.docs.activeProjectId,
         targetName,
         convertedSource,
         false
       );
       await this.refreshProjects();
-      await this.openFile(this.activeProjectId, targetName);
-      this.log("info", `Converted ${this.activeFilePath} to ${targetName}`);
+      await this.docs.openFile(this.docs.activeProjectId, targetName);
+      this.log("info", `Converted ${this.docs.activeFilePath} to ${targetName}`);
     } catch (err) {
       this.log("error", `Convert to OCAD failed: ${String(err)}`);
     }
   }
 
   private triggerSlicerAutoSlice(): void {
-    const attempt = ++this.autoSliceAttempt;
+    const attempt = this.slicer.nextAutoSliceAttempt();
     const startPolling = (): void => {
       const deadline = Date.now() + 15000;
       const tick = (): void => {
-        if (attempt !== this.autoSliceAttempt) return;
+        if (!this.slicer.isCurrentAutoSliceAttempt(attempt)) return;
         if (Date.now() > deadline) {
           this.log("warn", "Timed out waiting for PancakeSlicer Slice plate button");
           return;
@@ -1579,7 +1325,7 @@ class OcadWebApp {
     this.slicerFrame.addEventListener(
       "load",
       () => {
-        if (attempt === this.autoSliceAttempt) {
+        if (this.slicer.isCurrentAutoSliceAttempt(attempt)) {
           startPolling();
         }
       },
@@ -1591,37 +1337,39 @@ class OcadWebApp {
     overrides?: SlicerOverrides,
     autoSlice = false
   ): Promise<void> {
-    if (this.slicerSyncInFlight) return;
-    if (!this.activeProjectId || !this.activeFilePath) return;
-    if (!isEditableCadFile(this.activeFilePath)) return;
+    if (!this.docs.activeProjectId || !this.docs.activeFilePath) return;
+    if (!isEditableCadFile(this.docs.activeFilePath)) return;
 
-    this.slicerSyncInFlight = true;
+    const projectId = this.docs.activeProjectId;
+    const filePath = this.docs.activeFilePath;
+    const sentSource = this.docs.source;
+
     this.slicerBtn.disabled = true;
     this.sliceResyncBtn.disabled = true;
-    this.updateSlicerStaleUI();
-    await this.flushAutoSave(false);
-    const sentSource = this.source;
-    const projectId = this.activeProjectId;
-
     try {
-      const res = await sendToSlicer({
-        project: projectId,
-        file: this.activeFilePath,
-        source: sentSource,
-        language: languageForPath(this.activeFilePath),
-        format: "stl",
-        printer: overrides?.printer,
-        process: overrides?.process,
-        settings: overrides?.settings,
-      });
-      this.lastSentSourceByProject.set(projectId, sentSource);
-      this.slicerUrlByProject.set(projectId, res.slicer_url);
+      const res = await this.slicer.send(
+        this.api,
+        {
+          projectId,
+          filePath,
+          source: sentSource,
+          language: languageForPath(filePath),
+          overrides,
+          autoSlice,
+        },
+        {
+          beforeSend: () => this.docs.flushAutoSave(false),
+          onStateChange: () => this.updateSlicerStaleUI(),
+        }
+      );
+      if (!res) return;
+
       const project = this.projects.find((p) => p.id === projectId);
       if (project) {
         project.pancake_project_id = res.pancake_project_id;
       }
-      if (this.activeProjectId === projectId) {
-        this.currentSlicerUrl = res.slicer_url;
+      if (this.docs.activeProjectId === projectId) {
+        this.slicer.setCurrentUrl(res.slicer_url);
         this.sliceOpenTabLink.href = res.slicer_url;
         if (autoSlice) {
           this.triggerSlicerAutoSlice();
@@ -1641,7 +1389,6 @@ class OcadWebApp {
     } catch (err) {
       this.log("error", `Send to Slicer failed: ${String(err)}`);
     } finally {
-      this.slicerSyncInFlight = false;
       this.slicerBtn.disabled = false;
       this.sliceResyncBtn.disabled = false;
       this.updateSlicerStaleUI();
@@ -1649,23 +1396,23 @@ class OcadWebApp {
   }
 
   private triggerFileUpload(): void {
-    if (!this.activeProjectId) return;
+    if (!this.docs.activeProjectId) return;
     this.uploadInput.value = "";
     this.uploadInput.click();
   }
 
   private async handleUploadInputChange(): Promise<void> {
-    const projectId = this.activeProjectId;
+    const projectId = this.docs.activeProjectId;
     const file = this.uploadInput.files?.[0];
     if (!projectId || !file) return;
 
     try {
       const buf = await file.arrayBuffer();
-      const res = await uploadProjectFile(projectId, file.name, buf);
+      const res = await this.api.uploadProjectFile(projectId, file.name, buf);
       this.log("info", `Uploaded ${res.path} (${res.bytes.toLocaleString()} bytes)`);
       await this.refreshProjects();
       if (isEditableCadFile(res.path)) {
-        await this.openFile(projectId, res.path);
+        await this.docs.openFile(projectId, res.path);
       }
     } catch (err) {
       this.log("error", `Upload failed: ${String(err)}`);
@@ -1674,7 +1421,7 @@ class OcadWebApp {
 
   private async refreshProjects(): Promise<void> {
     try {
-      this.projects = await listProjects();
+      this.projects = await this.api.listProjects();
       this.renderSidebar();
       this.updateHeaderState();
       this.updateSyncBadge();
@@ -1684,16 +1431,11 @@ class OcadWebApp {
   }
 
   private async restoreChatForProject(projectId: string): Promise<void> {
-    const state = this.getChatState(projectId);
-    if (state.streaming) return;
+    if (this.chat.get(projectId).streaming) return;
     try {
-      const thread = await getProjectChat(projectId);
-      if (state.streaming) return;
-      state.sessionId = thread.session_id;
-      state.messages = thread.messages;
-      state.streaming = thread.streaming;
-      state.loaded = true;
-      if (this.activeProjectId === projectId) {
+      const thread = await this.api.getProjectChat(projectId);
+      this.chat.setLoaded(projectId, thread);
+      if (this.docs.activeProjectId === projectId) {
         this.updateChatUI();
       }
     } catch (err) {
@@ -1703,7 +1445,7 @@ class OcadWebApp {
 
   private updateChatUI(): void {
     const project = this.activeProject();
-    const state = project ? this.getChatState(project.id) : null;
+    const state = project ? this.chat.get(project.id) : null;
     const unavailable = !this.chatInfo.available;
 
     if (!project) {
@@ -1764,136 +1506,96 @@ class OcadWebApp {
   }
 
   private async handleChatSend(): Promise<void> {
-    const projectId = this.activeProjectId;
+    const projectId = this.docs.activeProjectId;
     if (!projectId || !this.chatInfo.available) return;
-    const state = this.getChatState(projectId);
-    if (state.streaming) return;
+    if (this.chat.get(projectId).streaming) return;
 
     const prompt = this.chatInput.value.trim();
     if (!prompt) return;
 
-    await this.flushAutoSave(false);
+    await this.docs.flushAutoSave(false);
 
     this.chatInput.value = "";
-    state.messages.push({ role: "user", text: prompt });
-    state.streaming = true;
-    state.activeRequestId = null;
+    const state = this.chat.beginSend(projectId, prompt);
     this.updateChatUI();
 
     try {
-      const res = await sendProjectChat(projectId, {
+      const res = await this.api.sendProjectChat(projectId, {
         prompt,
-        active_file: this.activeFilePath ?? undefined,
+        active_file: this.docs.activeFilePath ?? undefined,
         active_mode: this.mode,
         model: this.chatModelSelect.value || undefined,
         session_id: state.sessionId,
       });
-      state.activeRequestId = res.request_id;
+      this.chat.setRequestId(projectId, res.request_id);
     } catch (err) {
-      state.streaming = false;
-      state.activeRequestId = null;
-      state.messages.push({ role: "error", text: String(err) });
+      this.chat.failSend(projectId, String(err));
       this.updateChatUI();
     }
   }
 
   private async handleChatStop(): Promise<void> {
-    if (!this.activeProjectId) return;
+    if (!this.docs.activeProjectId) return;
     try {
-      await stopProjectChat(this.activeProjectId);
+      await this.api.stopProjectChat(this.docs.activeProjectId);
     } catch (err) {
       this.log("error", `Failed to stop chat: ${String(err)}`);
     }
   }
 
   private async handleChatReset(): Promise<void> {
-    const projectId = this.activeProjectId;
+    const projectId = this.docs.activeProjectId;
     if (!projectId) return;
     try {
-      await resetProjectChat(projectId);
-      const state = this.getChatState(projectId);
-      state.sessionId = null;
-      state.messages = [];
-      state.streaming = false;
-      state.activeRequestId = null;
+      await this.api.resetProjectChat(projectId);
+      this.chat.reset(projectId);
       this.updateChatUI();
     } catch (err) {
       this.log("error", `Failed to reset chat: ${String(err)}`);
     }
   }
 
-  private appendAssistantText(messages: ChatMessage[], text: string): void {
-    if (!text) return;
-    const last = messages[messages.length - 1];
-    if (last && last.role === "assistant") {
-      last.text += text;
-    } else {
-      messages.push({ role: "assistant", text });
+  private applyChatEffects(projectId: string, effects: ChatEffect[]): void {
+    for (const effect of effects) {
+      switch (effect.type) {
+        case "queueSlicerSync":
+          this.slicer.queuePendingAutoSliceSync(
+            effect.projectId,
+            effect.overrides
+          );
+          break;
+        case "clearSlicerSync":
+          this.slicer.clearPendingAutoSliceSync(effect.projectId);
+          break;
+        case "setMode":
+          if (projectId === this.docs.activeProjectId) {
+            this.setMode(effect.mode);
+          }
+          break;
+        case "triggerSlicerSync": {
+          const pendingOverrides = this.slicer.consumePendingAutoSliceSync(
+            effect.projectId
+          );
+          if (
+            pendingOverrides !== undefined &&
+            effect.projectId === this.docs.activeProjectId &&
+            this.health.pancake_configured
+          ) {
+            void this.handleSendToSlicer(pendingOverrides, true);
+          }
+          break;
+        }
+      }
     }
   }
 
   private handleServerEvent(ev: ServerEvent): void {
     switch (ev.kind) {
       case "chat": {
-        const state = this.getChatState(ev.project);
-        if (state.activeRequestId && state.activeRequestId !== ev.request_id) {
-          return;
-        }
-        state.activeRequestId = ev.request_id;
-        switch (ev.event.type) {
-          case "session":
-            state.sessionId = ev.event.session_id;
-            break;
-          case "text":
-            this.appendAssistantText(state.messages, ev.event.text);
-            break;
-          case "tool":
-            state.messages.push({
-              role: "tool",
-              text: `Tool: ${ev.event.name}`,
-            });
-            if (
-              ev.event.name.endsWith("slicer_slice") ||
-              ev.event.name.endsWith("slicer_send_to_plate")
-            ) {
-              if (ev.event.input?.target !== "headless") {
-                this.pendingAutoSliceSync.set(
-                  ev.project,
-                  extractSlicerOverrides(ev.event.input)
-                );
-              }
-            } else if (
-              ev.event.name.endsWith("set_viewport") &&
-              ev.project === this.activeProjectId
-            ) {
-              const mode = ev.event.input?.mode;
-              if (mode === "design" || mode === "slice" || mode === "print") {
-                this.setMode(mode);
-              }
-            }
-            break;
-          case "error":
-            this.pendingAutoSliceSync.delete(ev.project);
-            state.streaming = false;
-            state.activeRequestId = null;
-            state.messages.push({ role: "error", text: ev.event.message });
-            break;
-          case "finished": {
-            state.streaming = false;
-            state.activeRequestId = null;
-            const pendingOverrides = this.pendingAutoSliceSync.get(ev.project);
-            this.pendingAutoSliceSync.delete(ev.project);
-            if (
-              pendingOverrides !== undefined &&
-              ev.project === this.activeProjectId &&
-              this.health.pancake_configured
-            ) {
-              void this.handleSendToSlicer(pendingOverrides, true);
-            }
-            break;
-          }
-        }
-        if (ev.project === this.activeProjectId) {
+        const result = this.chat.applyEvent(ev.project, ev.request_id, ev.event);
+        if (result.ignored) return;
+        this.applyChatEffects(ev.project, result.effects);
+        if (ev.project === this.docs.activeProjectId) {
           this.updateChatUI();
         }
         break;
@@ -1906,11 +1608,11 @@ class OcadWebApp {
           this.renderSidebar();
         }
         if (
-          ev.project === this.activeProjectId &&
-          ev.path === this.activeFilePath &&
-          ev.mtime_ms !== this.lastMtimeMs
+          ev.project === this.docs.activeProjectId &&
+          ev.path === this.docs.activeFilePath &&
+          ev.mtime_ms !== this.docs.lastMtimeMs
         ) {
-          void this.reloadActiveFileFromEvent(ev.project, ev.path);
+          void this.docs.reloadActiveFileFromEvent(ev.project, ev.path);
         }
         break;
       }
@@ -1920,7 +1622,7 @@ class OcadWebApp {
           proj.sync_status = ev.status;
           proj.sync_error = ev.message ?? null;
         }
-        if (ev.project === this.activeProjectId) {
+        if (ev.project === this.docs.activeProjectId) {
           this.updateSyncBadge();
         }
         if (ev.message) {
@@ -1933,10 +1635,15 @@ class OcadWebApp {
         if (proj) {
           proj.pancake_project_id = ev.pancake_project_id;
         }
-        this.slicerUrlByProject.set(ev.project, ev.slicer_url);
-        if (ev.project === this.activeProjectId) {
-          this.lastSentSourceByProject.set(ev.project, this.source);
-          this.currentSlicerUrl = ev.slicer_url;
+        const isActive = ev.project === this.docs.activeProjectId;
+        this.slicer.recordSlicerUpdated(
+          ev.project,
+          isActive ? this.docs.activeFilePath : null,
+          this.docs.source,
+          ev.slicer_url,
+          isActive
+        );
+        if (isActive) {
           this.sliceOpenTabLink.href = ev.slicer_url;
           this.slicerFrame.src = ev.slicer_url;
           this.updateSlicerStaleUI();
@@ -1946,61 +1653,21 @@ class OcadWebApp {
     }
   }
 
-  private async reloadActiveFileFromEvent(
-    projectId: string,
-    filePath: string
-  ): Promise<void> {
-    try {
-      const fresh = await readProjectFile(projectId, filePath);
-      if (
-        this.activeProjectId !== projectId ||
-        this.activeFilePath !== filePath
-      ) {
-        return;
-      }
-      this.lastMtimeMs = fresh.mtime_ms;
-      if (fresh.contents !== this.source) {
-        this.source = fresh.contents;
-        this.savedSource = fresh.contents;
-        this.dirty = false;
-        this.editor.setDocument(fresh.contents, languageForPath(filePath));
-        this.updateHeaderState();
-        this.updateSlicerStaleUI();
-        if (isEditableCadFile(filePath)) {
-          this.scheduleRender(0);
-        }
-        this.log("info", `Reloaded ${filePath} from workspace`);
-      }
-    } catch {
-    }
-  }
-
-  private closeModal(): void {
-    this.modalRoot.innerHTML = "";
-    this.authModalOpen = false;
-  }
-
   private showAuthModal(): void {
-    this.authModalOpen = true;
-    this.modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-card">
-          <div class="modal-header"><span>Sign In to OCAD Studio</span></div>
-          <form id="auth-form">
-            <div class="modal-body">
-              <div class="modal-field">
-                <label for="auth-token-input">Access token</label>
-                <input type="password" id="auth-token-input" autocomplete="current-password" required />
-              </div>
-              <div class="modal-error hidden" id="auth-error"></div>
-            </div>
-            <div class="modal-footer">
-              <button type="submit" class="primary">Sign In</button>
-            </div>
-          </form>
+    this.modals.setAuthModalOpen(true);
+    this.modals.openModal({
+      title: "Sign In to OCAD Studio",
+      closable: false,
+      formId: "auth-form",
+      bodyHtml: `
+        <div class="modal-field">
+          <label for="auth-token-input">Access token</label>
+          <input type="password" id="auth-token-input" autocomplete="current-password" required />
         </div>
-      </div>
-    `;
+        <div class="modal-error hidden" id="auth-error"></div>
+      `,
+      footerHtml: `<button type="submit" class="primary">Sign In</button>`,
+    });
     const input = document.getElementById("auth-token-input") as HTMLInputElement;
     const errorEl = document.getElementById("auth-error")!;
     const form = document.getElementById("auth-form") as HTMLFormElement;
@@ -2010,8 +1677,8 @@ class OcadWebApp {
       void (async () => {
         errorEl.classList.add("hidden");
         try {
-          await login(input.value.trim());
-          this.closeModal();
+          await this.api.login(input.value.trim());
+          this.modals.close();
           await this.bootstrapSession();
         } catch (err) {
           errorEl.textContent =
@@ -2025,42 +1692,32 @@ class OcadWebApp {
   }
 
   private showNewProjectModal(): void {
-    this.modalRoot.innerHTML = `
-      <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-card">
-          <div class="modal-header">
-            <span>New Project</span>
-            <button class="ghost" id="modal-close">×</button>
-          </div>
-          <form id="new-project-form">
-            <div class="modal-body">
-              <div class="modal-field">
-                <label for="proj-name-input">Project name</label>
-                <input type="text" id="proj-name-input" placeholder="my-bracket" required />
-              </div>
-              <div class="modal-field">
-                <label for="proj-lang-select">Initial file language</label>
-                <select id="proj-lang-select">
-                  <option value="ocad">OCAD (.ocad)</option>
-                  <option value="openscad">OpenSCAD (.scad)</option>
-                </select>
-              </div>
-              <div class="modal-error hidden" id="proj-error"></div>
-            </div>
-            <div class="modal-footer">
-              <button type="button" id="modal-cancel">Cancel</button>
-              <button type="submit" class="primary">Create</button>
-            </div>
-          </form>
+    this.modals.openModal({
+      title: "New Project",
+      formId: "new-project-form",
+      bodyHtml: `
+        <div class="modal-field">
+          <label for="proj-name-input">Project name</label>
+          <input type="text" id="proj-name-input" placeholder="my-bracket" required />
         </div>
-      </div>
-    `;
+        <div class="modal-field">
+          <label for="proj-lang-select">Initial file language</label>
+          <select id="proj-lang-select">
+            <option value="ocad">OCAD (.ocad)</option>
+            <option value="openscad">OpenSCAD (.scad)</option>
+          </select>
+        </div>
+        <div class="modal-error hidden" id="proj-error"></div>
+      `,
+      footerHtml: `
+        <button type="button" id="modal-cancel">Cancel</button>
+        <button type="submit" class="primary">Create</button>
+      `,
+    });
     const nameInput = document.getElementById("proj-name-input") as HTMLInputElement;
     const langSelect = document.getElementById("proj-lang-select") as HTMLSelectElement;
     const errorEl = document.getElementById("proj-error")!;
     nameInput.focus();
-    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
-    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
     document.getElementById("new-project-form")!.addEventListener("submit", (e) => {
       e.preventDefault();
       void (async () => {
@@ -2069,12 +1726,12 @@ class OcadWebApp {
         const language = langSelect.value as DocumentLanguage;
         const ext = language === "openscad" ? ".scad" : ".ocad";
         try {
-          const created = await createProject({
+          const created = await this.api.createProject({
             name,
             initial_file: `main${ext}`,
             language,
           });
-          this.closeModal();
+          this.modals.close();
           await this.refreshProjects();
           await this.selectProject(created.id, pickInitialFile(created.files));
         } catch (err) {
@@ -2086,36 +1743,26 @@ class OcadWebApp {
   }
 
   private showNewFileModal(): void {
-    const projectId = this.activeProjectId;
+    const projectId = this.docs.activeProjectId;
     if (!projectId) return;
-    this.modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-card">
-          <div class="modal-header">
-            <span>New File</span>
-            <button class="ghost" id="modal-close">×</button>
-          </div>
-          <form id="new-file-form">
-            <div class="modal-body">
-              <div class="modal-field">
-                <label for="file-name-input">File name</label>
-                <input type="text" id="file-name-input" placeholder="part.ocad" required />
-              </div>
-              <div class="modal-error hidden" id="file-error"></div>
-            </div>
-            <div class="modal-footer">
-              <button type="button" id="modal-cancel">Cancel</button>
-              <button type="submit" class="primary">Create</button>
-            </div>
-          </form>
+    this.modals.openModal({
+      title: "New File",
+      formId: "new-file-form",
+      bodyHtml: `
+        <div class="modal-field">
+          <label for="file-name-input">File name</label>
+          <input type="text" id="file-name-input" placeholder="part.ocad" required />
         </div>
-      </div>
-    `;
+        <div class="modal-error hidden" id="file-error"></div>
+      `,
+      footerHtml: `
+        <button type="button" id="modal-cancel">Cancel</button>
+        <button type="submit" class="primary">Create</button>
+      `,
+    });
     const input = document.getElementById("file-name-input") as HTMLInputElement;
     const errorEl = document.getElementById("file-error")!;
     input.focus();
-    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
-    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
     document.getElementById("new-file-form")!.addEventListener("submit", (e) => {
       e.preventDefault();
       void (async () => {
@@ -2129,10 +1776,10 @@ class OcadWebApp {
             ? "cube([20, 20, 20], center = true);\n"
             : DEFAULT_OCAD_SOURCE;
         try {
-          await writeProjectFile(projectId, filename, initial, false);
-          this.closeModal();
+          await this.api.writeProjectFile(projectId, filename, initial, false);
+          this.modals.close();
           await this.refreshProjects();
-          await this.openFile(projectId, filename);
+          await this.docs.openFile(projectId, filename);
         } catch (err) {
           errorEl.textContent = String(err);
           errorEl.classList.remove("hidden");
@@ -2142,53 +1789,45 @@ class OcadWebApp {
   }
 
   private showRenameFileModal(projectId: string, currentPath: string): void {
-    this.modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-card">
-          <div class="modal-header">
-            <span>Rename File</span>
-            <button class="ghost" id="modal-close">×</button>
-          </div>
-          <form id="rename-file-form">
-            <div class="modal-body">
-              <div class="modal-field">
-                <label for="rename-input">New path</label>
-                <input type="text" id="rename-input" required />
-              </div>
-              <div class="modal-error hidden" id="rename-error"></div>
-            </div>
-            <div class="modal-footer">
-              <button type="button" id="modal-cancel">Cancel</button>
-              <button type="submit" class="primary">Rename</button>
-            </div>
-          </form>
+    this.modals.openModal({
+      title: "Rename File",
+      formId: "rename-file-form",
+      bodyHtml: `
+        <div class="modal-field">
+          <label for="rename-input">New path</label>
+          <input type="text" id="rename-input" required />
         </div>
-      </div>
-    `;
+        <div class="modal-error hidden" id="rename-error"></div>
+      `,
+      footerHtml: `
+        <button type="button" id="modal-cancel">Cancel</button>
+        <button type="submit" class="primary">Rename</button>
+      `,
+    });
     const input = document.getElementById("rename-input") as HTMLInputElement;
     const errorEl = document.getElementById("rename-error")!;
     input.value = currentPath;
     input.focus();
     input.select();
-    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
-    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
     document.getElementById("rename-file-form")!.addEventListener("submit", (e) => {
       e.preventDefault();
       void (async () => {
         const nextPath = input.value.trim();
         if (!nextPath || nextPath === currentPath) {
-          this.closeModal();
+          this.modals.close();
           return;
         }
         try {
-          await renameProjectFile(projectId, currentPath, nextPath);
-          this.closeModal();
+          await this.api.renameProjectFile(projectId, currentPath, nextPath);
+          this.docs.deleteFileCache(projectId, currentPath);
+          this.slicer.deleteFile(projectId, currentPath);
+          this.modals.close();
           await this.refreshProjects();
           if (
-            this.activeProjectId === projectId &&
-            this.activeFilePath === currentPath
+            this.docs.activeProjectId === projectId &&
+            this.docs.activeFilePath === currentPath
           ) {
-            await this.openFile(projectId, nextPath);
+            await this.docs.openFile(projectId, nextPath);
           }
         } catch (err) {
           errorEl.textContent = String(err);
@@ -2199,155 +1838,103 @@ class OcadWebApp {
   }
 
   private showConfirmDeleteFile(projectId: string, filePath: string): void {
-    this.modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-card">
-          <div class="modal-header">
-            <span>Delete File</span>
-            <button class="ghost" id="modal-close">×</button>
-          </div>
-          <div class="modal-body">
-            <div>Delete <strong>${escapeHtml(filePath)}</strong> from this project?</div>
-          </div>
-          <div class="modal-footer">
-            <button type="button" id="modal-cancel">Cancel</button>
-            <button type="button" id="modal-confirm" class="danger">Delete</button>
-          </div>
-        </div>
-      </div>
-    `;
-    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
-    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
-    document.getElementById("modal-confirm")!.addEventListener("click", () => {
-      void (async () => {
+    this.modals.confirmModal({
+      title: "Delete File",
+      messageHtml: `Delete <strong>${escapeHtml(filePath)}</strong> from this project?`,
+      confirmLabel: "Delete",
+      onConfirm: async () => {
         try {
-          await deleteProjectFile(projectId, filePath);
-          this.closeModal();
+          await this.api.deleteProjectFile(projectId, filePath);
+          this.docs.deleteFileCache(projectId, filePath);
+          this.slicer.deleteFile(projectId, filePath);
+          this.modals.close();
           await this.refreshProjects();
           if (
-            this.activeProjectId === projectId &&
-            this.activeFilePath === filePath
+            this.docs.activeProjectId === projectId &&
+            this.docs.activeFilePath === filePath
           ) {
             const proj = this.activeProject();
             const next = pickInitialFile(proj?.files ?? []);
             if (next) {
-              await this.openFile(projectId, next);
+              await this.docs.openFile(projectId, next);
             } else {
-              this.activeFilePath = null;
-              this.source = "";
-              this.savedSource = "";
-              this.dirty = false;
-              this.editor.setDocument("", "ocad");
-              this.updateHeaderState();
+              this.docs.clearActiveDocument();
             }
           }
         } catch (err) {
-          this.closeModal();
+          this.modals.close();
           this.log("error", `Delete file failed: ${String(err)}`);
         }
-      })();
+      },
     });
   }
 
   private showConfirmDeleteProject(project: ProjectSummary): void {
-    this.modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-card">
-          <div class="modal-header">
-            <span>Delete Project</span>
-            <button class="ghost" id="modal-close">×</button>
-          </div>
-          <div class="modal-body">
-            <div>Delete project <strong>${escapeHtml(project.name)}</strong> and all its files?</div>
-          </div>
-          <div class="modal-footer">
-            <button type="button" id="modal-cancel">Cancel</button>
-            <button type="button" id="modal-confirm" class="danger">Delete</button>
-          </div>
-        </div>
-      </div>
-    `;
-    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
-    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
-    document.getElementById("modal-confirm")!.addEventListener("click", () => {
-      void (async () => {
+    this.modals.confirmModal({
+      title: "Delete Project",
+      messageHtml: `Delete project <strong>${escapeHtml(project.name)}</strong> and all its files?`,
+      confirmLabel: "Delete",
+      onConfirm: async () => {
         try {
-          await deleteProject(project.id);
-          this.chatStateByProject.delete(project.id);
-          this.closeModal();
+          await this.api.deleteProject(project.id);
+          this.chat.delete(project.id);
+          this.docs.deleteProjectCache(project.id);
+          this.slicer.deleteProject(project.id);
+          this.modals.close();
           await this.refreshProjects();
-          if (this.activeProjectId === project.id) {
+          if (this.docs.activeProjectId === project.id) {
             const next = this.projects[0] ?? null;
             if (next) {
               await this.selectProject(next.id, null);
             } else {
-              this.activeProjectId = null;
-              this.activeFilePath = null;
-              this.source = "";
-              this.savedSource = "";
-              this.dirty = false;
-              this.editor.setDocument("", "ocad");
-              this.persistSelection();
-              this.updateHeaderState();
-              this.updateChatUI();
+              this.docs.clearActiveDocument({ clearProject: true });
             }
           }
         } catch (err) {
-          this.closeModal();
+          this.modals.close();
           this.log("error", `Delete project failed: ${String(err)}`);
         }
-      })();
+      },
     });
   }
 
   private showManyfoldModal(): void {
     const project = this.activeProject();
-    this.modalRoot.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal-card wide">
-          <div class="modal-header">
-            <span>Manyfold Library &amp; Sync</span>
-            <button class="ghost" id="modal-close">×</button>
-          </div>
-          <div class="modal-body">
-            ${
-              project
-                ? `
-              <div class="manyfold-sync-row">
-                <div>
-                  <strong>${escapeHtml(project.name)}</strong>
-                  <span class="sidebar-item-meta"> (${escapeHtml(project.sync_status)})</span>
-                </div>
-                <div class="manyfold-sync-actions">
-                  <button id="mf-pull" ${project.manyfold_id ? "" : "disabled"}>Pull</button>
-                  <button id="mf-push" class="primary">Push</button>
-                </div>
-              </div>
-            `
-                : ""
-            }
-            <div class="manyfold-search-row">
-              <input type="text" id="mf-search" placeholder="Search Manyfold models..." />
-              <button id="mf-search-btn">Search</button>
+    this.modals.openModal({
+      title: "Manyfold Library & Sync",
+      wide: true,
+      bodyHtml: `
+        ${
+          project
+            ? `
+          <div class="manyfold-sync-row">
+            <div>
+              <strong>${escapeHtml(project.name)}</strong>
+              <span class="sidebar-item-meta"> (${escapeHtml(project.sync_status)})</span>
             </div>
-            <div class="modal-error hidden" id="mf-error"></div>
-            <div class="manyfold-list" id="mf-list">
-              <div class="sidebar-empty">Loading models…</div>
+            <div class="manyfold-sync-actions">
+              <button id="mf-pull" ${project.manyfold_id ? "" : "disabled"}>Pull</button>
+              <button id="mf-push" class="primary">Push</button>
             </div>
           </div>
-          <div class="modal-footer">
-            <button type="button" id="modal-cancel">Close</button>
-          </div>
+        `
+            : ""
+        }
+        <div class="manyfold-search-row">
+          <input type="text" id="mf-search" placeholder="Search Manyfold models..." />
+          <button id="mf-search-btn">Search</button>
         </div>
-      </div>
-    `;
+        <div class="modal-error hidden" id="mf-error"></div>
+        <div class="manyfold-list" id="mf-list">
+          <div class="sidebar-empty">Loading models…</div>
+        </div>
+      `,
+      footerHtml: `<button type="button" id="modal-cancel">Close</button>`,
+    });
 
     const listEl = document.getElementById("mf-list")!;
     const errorEl = document.getElementById("mf-error")!;
     const searchInput = document.getElementById("mf-search") as HTMLInputElement;
-
-    document.getElementById("modal-close")!.addEventListener("click", () => this.closeModal());
-    document.getElementById("modal-cancel")!.addEventListener("click", () => this.closeModal());
 
     const renderModels = (models: ManyfoldModel[]) => {
       listEl.innerHTML = "";
@@ -2384,8 +1971,8 @@ class OcadWebApp {
           openBtn.disabled = true;
           void (async () => {
             try {
-              const opened = await openManyfoldModel(m.id);
-              this.closeModal();
+              const opened = await this.api.openManyfoldModel(m.id);
+              this.modals.close();
               await this.refreshProjects();
               await this.selectProject(opened.id, pickInitialFile(opened.files));
             } catch (err) {
@@ -2405,7 +1992,7 @@ class OcadWebApp {
     const loadModels = async (q?: string) => {
       errorEl.classList.add("hidden");
       try {
-        const models = await listManyfoldModels(q);
+        const models = await this.api.listManyfoldModels(q);
         renderModels(models);
       } catch (err) {
         listEl.innerHTML = "";
@@ -2428,10 +2015,10 @@ class OcadWebApp {
       document.getElementById("mf-pull")?.addEventListener("click", () => {
         void (async () => {
           try {
-            await syncPull(project.id);
+            await this.api.syncPull(project.id);
             await this.refreshProjects();
-            if (this.activeFilePath) {
-              await this.openFile(project.id, this.activeFilePath);
+            if (this.docs.activeFilePath) {
+              await this.docs.openFile(project.id, this.docs.activeFilePath);
             }
             this.log("info", `Pulled ${project.name} from Manyfold`);
           } catch (err) {
@@ -2443,8 +2030,8 @@ class OcadWebApp {
       document.getElementById("mf-push")?.addEventListener("click", () => {
         void (async () => {
           try {
-            await this.flushAutoSave(false);
-            await syncPush(project.id);
+            await this.docs.flushAutoSave(false);
+            await this.api.syncPush(project.id);
             await this.refreshProjects();
             this.log("info", `Pushed ${project.name} to Manyfold`);
           } catch (err) {

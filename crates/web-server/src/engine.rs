@@ -1,6 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
@@ -48,6 +48,60 @@ fn build_engine_command(binary: &Path, lib_dir: &Path) -> Command {
     cmd
 }
 
+pub(crate) fn eval_over_streams<W: Write, R: BufRead>(
+    writer: &mut W,
+    reader: &mut R,
+    id: u64,
+    model: &str,
+    deadline_ms: u64,
+    tessellation_deg: f64,
+) -> Result<EvalResult> {
+    let payload = model.as_bytes();
+    let header = format!(
+        "EVAL {} {} {} {}\n",
+        id,
+        deadline_ms,
+        tessellation_deg,
+        payload.len()
+    );
+    writer.write_all(header.as_bytes())?;
+    if !payload.is_empty() {
+        writer.write_all(payload)?;
+    }
+    writer.flush()?;
+
+    let mut line = String::new();
+    let n = reader.read_line(&mut line)?;
+    if n == 0 {
+        bail!("Engine closed the connection");
+    }
+    let trimmed = line.trim_end_matches(['\n', '\r']);
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.len() < 3 {
+        bail!("unexpected Engine header: {}", trimmed);
+    }
+    let length: usize = parts[2]
+        .parse()
+        .map_err(|_| anyhow!("invalid Engine length in header: {}", trimmed))?;
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body)?;
+    let text = String::from_utf8_lossy(&body).into_owned();
+    match parts[0] {
+        "OK" => Ok(EvalResult::Request(text)),
+        "ERR" => {
+            let diagnostic =
+                serde_json::from_slice::<EngineDiagnostic>(&body).unwrap_or_else(|_| {
+                    EngineDiagnostic {
+                        phase: "engine".to_string(),
+                        message: text,
+                    }
+                });
+            Ok(EvalResult::Diagnostic(diagnostic))
+        }
+        other => bail!("unexpected Engine status: {}", other),
+    }
+}
+
 impl EngineProcess {
     fn spawn(binary: &Path, lib_dir: &Path) -> Result<Self> {
         if !binary.exists() {
@@ -78,46 +132,14 @@ impl EngineProcess {
     ) -> Result<EvalResult> {
         let id = self.next_id;
         self.next_id += 1;
-        let payload = model.as_bytes();
-        let header = format!(
-            "EVAL {} {} {} {}\n",
+        eval_over_streams(
+            &mut self.stdin,
+            &mut self.stdout,
             id,
+            model,
             deadline_ms,
             tessellation_deg,
-            payload.len()
-        );
-        self.stdin.write_all(header.as_bytes())?;
-        if !payload.is_empty() {
-            self.stdin.write_all(payload)?;
-        }
-        self.stdin.flush()?;
-
-        let mut line = String::new();
-        let n = self.stdout.read_line(&mut line)?;
-        if n == 0 {
-            bail!("Engine closed the connection");
-        }
-        let parts: Vec<&str> = line.trim_end().split(' ').collect();
-        if parts.len() < 3 {
-            bail!("unexpected Engine header: {}", line.trim_end());
-        }
-        let length: usize = parts[2]
-            .parse()
-            .map_err(|_| anyhow!("invalid Engine length in header: {}", line.trim_end()))?;
-        let mut body = vec![0u8; length];
-        self.stdout.read_exact(&mut body)?;
-        let text = String::from_utf8_lossy(&body).into_owned();
-        if parts[0] == "OK" {
-            Ok(EvalResult::Request(text))
-        } else {
-            let diagnostic = serde_json::from_slice::<EngineDiagnostic>(&body).unwrap_or_else(|_| {
-                EngineDiagnostic {
-                    phase: "engine".to_string(),
-                    message: text,
-                }
-            });
-            Ok(EvalResult::Diagnostic(diagnostic))
-        }
+        )
     }
 }
 
@@ -201,6 +223,74 @@ mod tests {
         assert_eq!(args[2], std::ffi::OsStr::new("100"));
         for key in secret_keys {
             std::env::remove_var(key);
+        }
+    }
+
+    #[test]
+    fn eval_over_streams_handles_ok_and_empty_payload() {
+        let mut writer = Vec::new();
+        let body = r#"{"ok":true}"#;
+        let reply = format!("OK 7 {}\n{}", body.len(), body);
+        let mut reader = BufReader::new(reply.as_bytes());
+        let res = eval_over_streams(&mut writer, &mut reader, 7, "box 1", 2500, 1.5).unwrap();
+        assert_eq!(
+            String::from_utf8(writer).unwrap(),
+            "EVAL 7 2500 1.5 5\nbox 1"
+        );
+        match res {
+            EvalResult::Request(text) => assert_eq!(text, body),
+            EvalResult::Diagnostic(d) => panic!("unexpected diagnostic: {d:?}"),
+        }
+
+        let mut writer = Vec::new();
+        let mut reader = BufReader::new(&b"OK 8 0\n"[..]);
+        let res = eval_over_streams(&mut writer, &mut reader, 8, "", 100, 2.0).unwrap();
+        assert_eq!(String::from_utf8(writer).unwrap(), "EVAL 8 100 2 0\n");
+        match res {
+            EvalResult::Request(text) => assert_eq!(text, ""),
+            EvalResult::Diagnostic(d) => panic!("unexpected diagnostic: {d:?}"),
+        }
+    }
+
+    #[test]
+    fn eval_over_streams_handles_diagnostic_json_and_text_fallback() {
+        let json_body = r#"{"phase":"typecheck","message":"bad type"}"#;
+        let reply = format!("ERR 1 {}\n{}", json_body.len(), json_body);
+        let mut writer = Vec::new();
+        let mut reader = BufReader::new(reply.as_bytes());
+        match eval_over_streams(&mut writer, &mut reader, 1, "x", 500, 2.0).unwrap() {
+            EvalResult::Diagnostic(d) => {
+                assert_eq!(d.phase, "typecheck");
+                assert_eq!(d.message, "bad type");
+            }
+            EvalResult::Request(_) => panic!("expected diagnostic"),
+        }
+
+        let text_body = "boom";
+        let reply = format!("ERR 2 {}\r\n{}", text_body.len(), text_body);
+        let mut writer = Vec::new();
+        let mut reader = BufReader::new(reply.as_bytes());
+        match eval_over_streams(&mut writer, &mut reader, 2, "x", 500, 2.0).unwrap() {
+            EvalResult::Diagnostic(d) => {
+                assert_eq!(d.phase, "engine");
+                assert_eq!(d.message, "boom");
+            }
+            EvalResult::Request(_) => panic!("expected diagnostic"),
+        }
+    }
+
+    #[test]
+    fn eval_over_streams_rejects_malformed_protocol() {
+        for raw in [
+            b"".as_slice(),
+            b"OK 1\n".as_slice(),
+            b"OK 1 notanumber\n".as_slice(),
+            b"OK 1 10\nhi".as_slice(),
+            b"WAIT 1 2\nhi".as_slice(),
+        ] {
+            let mut writer = Vec::new();
+            let mut reader = BufReader::new(raw);
+            assert!(eval_over_streams(&mut writer, &mut reader, 1, "m", 100, 1.0).is_err());
         }
     }
 }

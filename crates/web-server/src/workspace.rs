@@ -42,6 +42,21 @@ pub struct StoredProject {
     pub updated_at_ms: u64,
 }
 
+impl StoredProject {
+    fn to_summary(&self, files: Vec<String>) -> ProjectSummary {
+        ProjectSummary {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            files,
+            manyfold_id: self.manyfold_id.clone(),
+            pancake_project_id: self.pancake_project_id.clone(),
+            sync_status: self.sync_status.clone(),
+            sync_error: self.sync_error.clone(),
+            updated_at_ms: self.updated_at_ms,
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct ProjectsFile {
     #[serde(default)]
@@ -177,16 +192,7 @@ impl WorkspaceStore {
             } else {
                 Vec::new()
             };
-            summaries.push(ProjectSummary {
-                id: stored.id.clone(),
-                name: stored.name.clone(),
-                files,
-                manyfold_id: stored.manyfold_id.clone(),
-                pancake_project_id: stored.pancake_project_id.clone(),
-                sync_status: stored.sync_status.clone(),
-                sync_error: stored.sync_error.clone(),
-                updated_at_ms: stored.updated_at_ms,
-            });
+            summaries.push(stored.to_summary(files));
         }
         summaries.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then(a.id.cmp(&b.id)));
         Ok(summaries)
@@ -207,16 +213,7 @@ impl WorkspaceStore {
         } else {
             Vec::new()
         };
-        Ok(Some(ProjectSummary {
-            id: stored.id.clone(),
-            name: stored.name.clone(),
-            files,
-            manyfold_id: stored.manyfold_id.clone(),
-            pancake_project_id: stored.pancake_project_id.clone(),
-            sync_status: stored.sync_status.clone(),
-            sync_error: stored.sync_error.clone(),
-            updated_at_ms: stored.updated_at_ms,
-        }))
+        Ok(Some(stored.to_summary(files)))
     }
 
     pub fn create_project(
@@ -279,16 +276,7 @@ impl WorkspaceStore {
         drop(inner);
         let _ = self.rebuild_index();
 
-        Ok(ProjectSummary {
-            id: stored.id,
-            name: stored.name,
-            files: vec![rel],
-            manyfold_id: stored.manyfold_id,
-            pancake_project_id: stored.pancake_project_id,
-            sync_status: stored.sync_status,
-            sync_error: stored.sync_error,
-            updated_at_ms: stored.updated_at_ms,
-        })
+        Ok(stored.to_summary(vec![rel]))
     }
 
     pub fn delete_project(&self, project_id: &str) -> Result<bool> {
@@ -649,16 +637,7 @@ impl WorkspaceStore {
                 std::fs::create_dir_all(&dir)?;
                 Vec::new()
             };
-            return Ok(ProjectSummary {
-                id: existing.id,
-                name: existing.name,
-                files,
-                manyfold_id: existing.manyfold_id,
-                pancake_project_id: existing.pancake_project_id,
-                sync_status: existing.sync_status,
-                sync_error: existing.sync_error,
-                updated_at_ms: existing.updated_at_ms,
-            });
+            return Ok(existing.to_summary(files));
         }
         let base_slug = slugify(slug_hint.unwrap_or(name));
         let mut slug = base_slug.clone();
@@ -688,16 +667,7 @@ impl WorkspaceStore {
         save_projects_file(&self.projects_file, &inner.projects)?;
         drop(inner);
         let _ = self.rebuild_index();
-        Ok(ProjectSummary {
-            id: stored.id,
-            name: stored.name,
-            files: Vec::new(),
-            manyfold_id: stored.manyfold_id,
-            pancake_project_id: stored.pancake_project_id,
-            sync_status: stored.sync_status,
-            sync_error: stored.sync_error,
-            updated_at_ms: stored.updated_at_ms,
-        })
+        Ok(stored.to_summary(Vec::new()))
     }
 
     pub fn list_project_files(&self, project_id: &str) -> Result<Vec<String>> {
@@ -1125,8 +1095,11 @@ mod tests {
     use super::*;
 
     fn temp_store() -> (WorkspaceStore, PathBuf) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "ocad-ws-test-{}-{}",
+            "ocad-ws-test-{}-{}-{seq}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1241,6 +1214,86 @@ mod tests {
             root: 1,
         };
         assert!(rewrite_step_imports(&mut abs_tree, &sub_dir, &proj_dir).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_changes_suppresses_self_writes_and_emits_external_edits() {
+        let (store, root) = temp_store();
+        let events = EventHub::new();
+        let mut rx = events.subscribe();
+
+        let proj = store.create_project("Watch Box", None, None).unwrap();
+        store.scan_changes(&events);
+        assert!(rx.try_recv().is_err());
+
+        store
+            .write_file(&proj.id, "main.ml", b"cube ~size:(v 15. 15. 15.) ()\n")
+            .unwrap();
+        store.scan_changes(&events);
+        assert!(rx.try_recv().is_err());
+
+        let full = store.resolve_project_file(&proj.id, "main.ml").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&full, b"cube ~size:(v 30. 30. 30.) ()\n").unwrap();
+        store.scan_changes(&events);
+
+        let ev = rx.try_recv().expect("external edit should emit event");
+        match ev {
+            ServerEvent::FileChanged { project, path, .. } => {
+                assert_eq!(project, proj.id);
+                assert_eq!(path, "main.ml");
+            }
+            _ => panic!("unexpected event"),
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rebuild_index_indexes_model_files_and_sessions() {
+        let (store, root) = temp_store();
+        let ocad = store
+            .create_project("Bracket", Some("main.ml"), Some("ocad"))
+            .unwrap();
+        store
+            .write_file(&ocad.id, "helper.scad", b"sphere(5);\n")
+            .unwrap();
+        store
+            .write_file(&ocad.id, "notes.txt", b"ignored\n")
+            .unwrap();
+
+        let mut sessions = HashMap::new();
+        sessions.insert(ocad.id.clone(), "sess-42".to_string());
+        std::fs::write(
+            &store.chat_sessions_file,
+            serde_json::to_vec(&sessions).unwrap(),
+        )
+        .unwrap();
+
+        store.rebuild_index().unwrap();
+        let raw = std::fs::read_to_string(&store.index_file).unwrap();
+        let index: IndexFile = serde_json::from_str(&raw).unwrap();
+        assert_eq!(index.projects.len(), 2);
+
+        let scad = index
+            .projects
+            .iter()
+            .find(|e| e.path.ends_with("helper.scad"))
+            .unwrap();
+        assert_eq!(scad.language.as_deref(), Some("openscad"));
+        assert_eq!(scad.name.as_deref(), Some("Bracket/helper.scad"));
+        assert_eq!(scad.session_id.as_deref(), Some("sess-42"));
+
+        let ml = index
+            .projects
+            .iter()
+            .find(|e| e.path.ends_with("main.ml"))
+            .unwrap();
+        assert_eq!(ml.language.as_deref(), Some("ocad"));
+        assert_eq!(ml.name.as_deref(), Some("Bracket/main.ml"));
+        assert_eq!(ml.session_id.as_deref(), Some("sess-42"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

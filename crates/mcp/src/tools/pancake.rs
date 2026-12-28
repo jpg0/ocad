@@ -4,7 +4,9 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::{spec_from_tool_args, Renderer};
-use crate::pancake::client::{slice_id, PancakeClient};
+use crate::pancake::client::{
+    slice_id, PancakeClient, PancakeTransport, ProjectSyncRequest, SliceOverrides,
+};
 use crate::pancake::http::url_encode;
 use crate::tools::{backend, boolean, integer, optional_number, RenderedImage, ToolResult};
 
@@ -164,127 +166,27 @@ fn env_project_id() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sync_model_to_project(
-    client: &PancakeClient,
-    project_id: &str,
-    model_name: &str,
-    ext: &str,
-    asset_key: &str,
-    bytes: &[u8],
-    session_id: &str,
-    args: &Map<String, Value>,
-) -> Result<()> {
-    let _ = client.put_asset(asset_key, bytes)?;
-    let _ = client.take_lease(project_id, session_id);
-
-    let expected_revision = client
-        .get_project(project_id)
-        .ok()
-        .and_then(|v| {
-            v.get("revision")
-                .or_else(|| v.get("meta").and_then(|m| m.get("revision")))
-                .and_then(Value::as_u64)
-        })
-        .unwrap_or(0);
-
-    let printer_val = optional_str(args, "printer")
-        .map(|s| Value::String(s.to_string()))
-        .unwrap_or(Value::Null);
-    let process_val = optional_str(args, "process")
-        .map(|s| Value::String(s.to_string()))
-        .unwrap_or(Value::Null);
-    let process_dirty = args
-        .get("settings")
-        .and_then(Value::as_object)
-        .map(|m| Value::Object(m.clone()))
-        .unwrap_or_else(|| json!({}));
-
-    let saved_at = now_ms();
-    let operation_id = format!("ocad-mcp-{saved_at}");
-    let display_file = format!("{model_name}.{ext}");
-    let payload = json!({
-        "operationId": operation_id,
-        "expectedRevision": expected_revision,
-        "record": {
-            "meta": {
-                "id": project_id,
-                "name": model_name,
-                "objects": 1,
-                "savedAt": saved_at,
-            },
-            "doc": {
-                "objects": [
-                    {
-                        "id": 1,
-                        "name": display_file,
-                        "rotX": 0,
-                        "rotY": 0,
-                        "scale": [1, 1, 1],
-                        "extruder": 1,
-                        "settings": {},
-                        "instances": [
-                            {
-                                "id": 2,
-                                "x": 128,
-                                "y": 128,
-                                "rotZ": 0,
-                            }
-                        ],
-                        "source": asset_key,
-                    }
-                ],
-                "projectPlates": [],
-                "plateIndex": 1,
-                "project": null,
-                "projectName": null,
-                "projectMaterials": null,
-                "projectPresets": {
-                    "machine": {},
-                    "process": {},
-                    "filaments": [],
-                },
-                "projectSlotValues": null,
-                "events": [],
-                "printer": printer_val,
-                "process": process_val,
-                "dirty": {
-                    "machine": {},
-                    "process": process_dirty,
-                },
-                "filamentEdits": {},
-                "selected": {
-                    "object": 1,
-                    "instance": 2,
-                    "allInstances": true,
-                },
-                "wipeTowerPos": {},
-                "processVariant": null,
-                "projectProfileContexts": {},
-                "files": {
-                    asset_key: display_file,
-                },
-            }
-        }
-    });
-
-    let _ = client.put_project(project_id, &payload, session_id)?;
-    Ok(())
-}
-
 pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value> {
     let client = PancakeClient::connect()?;
     let format = optional_str(args, "format")
         .unwrap_or("stl")
         .to_ascii_lowercase();
-    let mut exported_model: Option<(String, Vec<u8>)> = None;
+    let exported = if optional_str(args, "sha256").is_some() {
+        None
+    } else {
+        Some(export_model_bytes(renderer, args, &format)?)
+    };
+    slice_with_transport(&client, exported, args)
+}
+
+fn slice_with_transport<T: PancakeTransport + ?Sized>(
+    transport: &T,
+    exported_model: Option<(String, Vec<u8>)>,
+    args: &Map<String, Value>,
+) -> Result<Value> {
+    let format = optional_str(args, "format")
+        .unwrap_or("stl")
+        .to_ascii_lowercase();
     let (sha256, filename) = if let Some(existing) = optional_str(args, "sha256") {
         let name = optional_str(args, "name")
             .or_else(|| optional_str(args, "filename"))
@@ -292,8 +194,10 @@ pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value
             .unwrap_or_else(|| format!("model.{format}"));
         (existing.to_string(), name)
     } else {
-        let (label, bytes) = export_model_bytes(renderer, args, &format)?;
-        let uploaded = client.upload_file(&bytes)?;
+        let (label, bytes) = exported_model
+            .as_ref()
+            .context("missing exported model bytes")?;
+        let uploaded = transport.upload_file(bytes)?;
         let sha = uploaded
             .get("sha256")
             .and_then(Value::as_str)
@@ -313,7 +217,6 @@ pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value
                     format!("{label}{ext}")
                 }
             });
-        exported_model = Some((label, bytes));
         (sha, name)
     };
 
@@ -338,6 +241,7 @@ pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value
     } else {
         None
     };
+    let overrides = SliceOverrides::from_args(args);
     let mut sync_warning: Option<String> = None;
     let mut synced_project_id: Option<String> = None;
     if let (Some(project_id), Some((label, bytes))) =
@@ -347,23 +251,23 @@ pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value
         let short_len = sha256.len().min(12);
         let asset_key = format!("{project_id}-{}.{format}", &sha256[..short_len]);
         let session_id = format!("ocad-mcp-{}", unique_stamp());
-        match sync_model_to_project(
-            &client,
+        let req = ProjectSyncRequest {
             project_id,
-            &stem,
-            &format,
-            &asset_key,
+            model_name: &stem,
+            ext: &format,
+            asset_key: &asset_key,
             bytes,
-            &session_id,
-            args,
-        ) {
+            session_id: &session_id,
+            overrides: &overrides,
+        };
+        match transport.sync_project(&req) {
             Ok(()) => synced_project_id = Some(project_id.to_string()),
             Err(err) => sync_warning = Some(format!("foreground project sync failed: {err:#}")),
         }
     }
 
     let timeout = integer(args, "timeout", DEFAULT_SLICE_TIMEOUT)? as u64;
-    let result = client.slice_and_wait(&Value::Object(spec), timeout)?;
+    let result = transport.slice_and_wait(&Value::Object(spec), timeout)?;
     let job_id = slice_id(&result).map(str::to_string);
 
     let mut response = json!({
@@ -480,9 +384,19 @@ pub fn printers(args: &Map<String, Value>) -> Result<Value> {
 }
 
 pub fn send_to_plate(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value> {
-    let ui_target = use_ui_target(args)?;
+    let client = PancakeClient::connect()?;
     let (label, bytes) = export_model_bytes(renderer, args, "stl")?;
-    let stem = safe_stem(&label);
+    send_to_plate_with_transport(&client, &label, &bytes, args)
+}
+
+fn send_to_plate_with_transport<T: PancakeTransport + ?Sized>(
+    transport: &T,
+    label: &str,
+    bytes: &[u8],
+    args: &Map<String, Value>,
+) -> Result<Value> {
+    let ui_target = use_ui_target(args)?;
+    let stem = safe_stem(label);
     let stamp = unique_stamp();
     let asset_key = optional_str(args, "asset_key")
         .map(str::to_string)
@@ -495,19 +409,17 @@ pub fn send_to_plate(renderer: &mut Renderer, args: &Map<String, Value>) -> Resu
         .map(str::to_string)
         .unwrap_or_else(|| format!("ocad-mcp-{stamp}"));
 
-    let client = PancakeClient::connect()?;
-    let warning = sync_model_to_project(
-        &client,
-        &project_id,
-        &stem,
-        "stl",
-        &asset_key,
-        &bytes,
-        &session_id,
-        args,
-    )
-    .err()
-    .map(|err| {
+    let overrides = SliceOverrides::from_args(args);
+    let req = ProjectSyncRequest {
+        project_id: &project_id,
+        model_name: &stem,
+        ext: "stl",
+        asset_key: &asset_key,
+        bytes,
+        session_id: &session_id,
+        overrides: &overrides,
+    };
+    let warning = transport.sync_project(&req).err().map(|err| {
         format!(
             "syncing model asset {asset_key:?} to project {project_id:?} failed: {err:#}"
         )
@@ -527,4 +439,208 @@ pub fn send_to_plate(renderer: &mut Renderer, args: &Map<String, Value>) -> Resu
     }
 
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pancake::sync::sync_project;
+    use std::cell::RefCell;
+
+    struct FakeTransport {
+        steps: RefCell<Vec<String>>,
+        revision: u64,
+        fail_put_project: Option<String>,
+        fail_take_lease: bool,
+        captured_project_body: RefCell<Option<Value>>,
+        captured_slice_spec: RefCell<Option<Value>>,
+    }
+
+    impl FakeTransport {
+        fn new(revision: u64) -> Self {
+            Self {
+                steps: RefCell::new(Vec::new()),
+                revision,
+                fail_put_project: None,
+                fail_take_lease: false,
+                captured_project_body: RefCell::new(None),
+                captured_slice_spec: RefCell::new(None),
+            }
+        }
+    }
+
+    impl PancakeTransport for FakeTransport {
+        fn upload_file(&self, _bytes: &[u8]) -> Result<Value> {
+            self.steps.borrow_mut().push("upload".to_string());
+            Ok(json!({ "sha256": "deadbeef12345678", "name": "box.stl" }))
+        }
+
+        fn slice_and_wait(&self, spec: &Value, _timeout_secs: u64) -> Result<Value> {
+            self.steps.borrow_mut().push("slice".to_string());
+            *self.captured_slice_spec.borrow_mut() = Some(spec.clone());
+            Ok(json!({ "id": "job-42", "state": "done" }))
+        }
+
+        fn put_asset(&self, key: &str, _bytes: &[u8]) -> Result<Value> {
+            self.steps.borrow_mut().push(format!("put_asset:{key}"));
+            Ok(json!({ "key": key }))
+        }
+
+        fn take_lease(&self, id: &str, session_id: &str) -> Result<Value> {
+            self.steps
+                .borrow_mut()
+                .push(format!("lease:{id}:{session_id}"));
+            if self.fail_take_lease {
+                bail!("lease unavailable");
+            }
+            Ok(json!({ "leased": true }))
+        }
+
+        fn get_project(&self, id: &str) -> Result<Value> {
+            self.steps.borrow_mut().push(format!("get_project:{id}"));
+            Ok(json!({ "revision": self.revision }))
+        }
+
+        fn put_project(&self, id: &str, body: &Value, session_id: &str) -> Result<Value> {
+            self.steps
+                .borrow_mut()
+                .push(format!("put_project:{id}:{session_id}"));
+            *self.captured_project_body.borrow_mut() = Some(body.clone());
+            if let Some(ref msg) = self.fail_put_project {
+                bail!("{msg}");
+            }
+            Ok(json!({ "id": id }))
+        }
+    }
+
+    fn json_map(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn sync_project_executes_protocol_and_tolerates_lease_failure() {
+        let mut fake = FakeTransport::new(9);
+        fake.fail_take_lease = true;
+        let overrides = SliceOverrides {
+            printer: Some("P1S".to_string()),
+            process: Some("0.20mm".to_string()),
+            settings: Some(json_map(json!({ "infill": 20 }))),
+        };
+        let req = ProjectSyncRequest {
+            project_id: "proj-1",
+            model_name: "widget",
+            ext: "stl",
+            asset_key: "widget-abc.stl",
+            bytes: b"solid w",
+            session_id: "sess-1",
+            overrides: &overrides,
+        };
+
+        sync_project(&fake, &req).expect("sync succeeds despite lease error");
+        assert_eq!(
+            *fake.steps.borrow(),
+            vec![
+                "put_asset:widget-abc.stl",
+                "lease:proj-1:sess-1",
+                "get_project:proj-1",
+                "put_project:proj-1:sess-1",
+            ]
+        );
+        let body = fake.captured_project_body.borrow().clone().expect("body");
+        assert_eq!(body["expectedRevision"], json!(9));
+        assert_eq!(body["record"]["meta"]["id"], json!("proj-1"));
+        assert_eq!(body["record"]["doc"]["printer"], json!("P1S"));
+        assert_eq!(body["record"]["doc"]["process"], json!("0.20mm"));
+        assert_eq!(body["record"]["doc"]["dirty"]["process"]["infill"], json!(20));
+        assert_eq!(
+            body["record"]["doc"]["files"]["widget-abc.stl"],
+            json!("widget.stl")
+        );
+    }
+
+    #[test]
+    fn slice_ui_target_syncs_project_and_slices() {
+        let fake = FakeTransport::new(3);
+        let args = json_map(json!({
+            "project_id": "ui-proj",
+            "target": "ui",
+            "printer": "X1C",
+            "settings": { "layer_height": 0.16 }
+        }));
+
+        let res = slice_with_transport(
+            &fake,
+            Some(("my box".to_string(), b"solid b".to_vec())),
+            &args,
+        )
+        .expect("slice");
+
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["target"], json!("ui"));
+        assert_eq!(res["job_id"], json!("job-42"));
+        assert_eq!(res["project_id"], json!("ui-proj"));
+        assert_eq!(res["slicer_url"], json!("/slicer/p/ui-proj"));
+        assert!(res.get("sync_warning").is_none());
+
+        let steps = fake.steps.borrow().clone();
+        assert_eq!(steps[0], "upload");
+        assert!(steps[1].starts_with("put_asset:ui-proj-deadbeef1234.stl"));
+        assert!(steps[2].starts_with("lease:ui-proj:"));
+        assert_eq!(steps[3], "get_project:ui-proj");
+        assert!(steps[4].starts_with("put_project:ui-proj:"));
+        assert_eq!(steps[5], "slice");
+
+        let spec = fake.captured_slice_spec.borrow().clone().expect("spec");
+        assert_eq!(spec["printer"], json!("X1C"));
+        assert_eq!(spec["settings"]["layer_height"], json!(0.16));
+    }
+
+    #[test]
+    fn slice_headless_target_skips_project_sync() {
+        let fake = FakeTransport::new(3);
+        let args = json_map(json!({
+            "project_id": "ignored-proj",
+            "target": "headless",
+        }));
+
+        let res = slice_with_transport(
+            &fake,
+            Some(("part".to_string(), b"solid p".to_vec())),
+            &args,
+        )
+        .expect("slice");
+
+        assert_eq!(res["target"], json!("headless"));
+        assert!(res.get("project_id").is_none());
+        assert_eq!(*fake.steps.borrow(), vec!["upload", "slice"]);
+    }
+
+    #[test]
+    fn send_to_plate_reports_warning_when_put_project_fails() {
+        let mut fake = FakeTransport::new(1);
+        fake.fail_put_project = Some("bad schema".to_string());
+        let args = json_map(json!({
+            "project_id": "plate-1",
+            "asset_key": "part-1.stl",
+            "session_id": "sess-1",
+            "target": "ui",
+        }));
+
+        let res = send_to_plate_with_transport(&fake, "part.ocad", b"solid p", &args)
+            .expect("send_to_plate");
+
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["target"], json!("ui"));
+        assert_eq!(res["project_id"], json!("plate-1"));
+        assert_eq!(res["asset_key"], json!("part-1.stl"));
+        assert!(res["warning"].as_str().unwrap_or("").contains("bad schema"));
+    }
+
+    #[test]
+    fn use_ui_target_rejects_invalid_value() {
+        let args = json_map(json!({ "target": "invalid" }));
+        assert!(use_ui_target(&args).is_err());
+        assert!(use_ui_target(&Map::new()).unwrap());
+        assert!(!use_ui_target(&json_map(json!({ "target": "headless" }))).unwrap());
+    }
 }

@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 use crate::pancake::http::{self, url_encode, HttpResponse};
+pub use crate::pancake::sync::{
+    PancakeTransport, ProjectSyncRequest, SliceOverrides,
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -247,6 +250,32 @@ impl PancakeClient {
         }
         let method_upper = method.trim().to_ascii_uppercase();
         self.request_json_body(&method_upper, path, &[], body, DEFAULT_READ_TIMEOUT)
+    }
+}
+
+impl PancakeTransport for PancakeClient {
+    fn upload_file(&self, bytes: &[u8]) -> Result<Value> {
+        PancakeClient::upload_file(self, bytes)
+    }
+
+    fn slice_and_wait(&self, spec: &Value, timeout_secs: u64) -> Result<Value> {
+        PancakeClient::slice_and_wait(self, spec, timeout_secs)
+    }
+
+    fn put_asset(&self, key: &str, bytes: &[u8]) -> Result<Value> {
+        PancakeClient::put_asset(self, key, bytes)
+    }
+
+    fn take_lease(&self, id: &str, session_id: &str) -> Result<Value> {
+        PancakeClient::take_lease(self, id, session_id)
+    }
+
+    fn get_project(&self, id: &str) -> Result<Value> {
+        PancakeClient::get_project(self, id)
+    }
+
+    fn put_project(&self, id: &str, body: &Value, session_id: &str) -> Result<Value> {
+        PancakeClient::put_project(self, id, body, session_id)
     }
 }
 

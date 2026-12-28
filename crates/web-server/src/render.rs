@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
 use crate::engine::{EngineClient, EvalResult};
-use crate::ipc::{encode_mesh_frame, RenderMeta, ScadDiagnostic, SourcePosition};
+use crate::ipc::{encode_mesh_frame, RenderMeta, ScadDiagnostic};
 use crate::workspace::{normalize_rel_path, rewrite_step_imports};
 use crate::AppState;
 
@@ -229,13 +229,6 @@ pub fn evaluate_request(
         _ => match engine.evaluate(source, deadline_ms, deg)? {
             EvalResult::Request(json) => (json, Vec::new()),
             EvalResult::Diagnostic(diag) => {
-                let d = ScadDiagnostic {
-                    kind: "error".to_string(),
-                    phase: Some(diag.phase.clone()),
-                    message: diag.message.clone(),
-                    position: None::<SourcePosition>,
-                };
-                let _ = d;
                 bail!("{}: {}", diag.phase, diag.message);
             }
         },
@@ -452,15 +445,78 @@ pub async fn convert_handler(
     }
 }
 
-pub(crate) fn export_stl_bytes_blocking(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExportFormat {
+    Stl,
+    Step,
+}
+
+impl ExportFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Stl => "stl",
+            Self::Step => "step",
+        }
+    }
+
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Stl => "model/stl",
+            Self::Step => "model/step",
+        }
+    }
+
+    fn temp_prefix(self) -> &'static str {
+        match self {
+            Self::Stl => "ocad-export-stl",
+            Self::Step => "ocad-export-step",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExportArtifact {
+    pub bytes: Vec<u8>,
+    pub backend: String,
+    pub fidelity: String,
+    pub triangles: Option<usize>,
+    pub degradations: usize,
+}
+
+fn build_export_response(artifact: ExportArtifact, format: ExportFormat, filename: &str) -> Response {
+    let mut resp = (StatusCode::OK, artifact.bytes).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(format.content_type()),
+    );
+    if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        resp.headers_mut()
+            .insert(header::CONTENT_DISPOSITION, val);
+    }
+    insert_header(&mut resp, "x-ocad-backend", &artifact.backend);
+    insert_header(&mut resp, "x-ocad-fidelity", &artifact.fidelity);
+    if let Some(triangles) = artifact.triangles {
+        insert_header(&mut resp, "x-ocad-triangles", &triangles.to_string());
+    }
+    insert_header(
+        &mut resp,
+        "x-ocad-degradations",
+        &artifact.degradations.to_string(),
+    );
+    resp
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn export_model_artifact(
     engine: &EngineClient,
+    format: ExportFormat,
     source: &str,
     language: &str,
     file_dir: Option<&Path>,
     project_dir: Option<&Path>,
     deadline_ms: u64,
     deg: f64,
-) -> Result<(Vec<u8>, String, String, usize, usize)> {
+) -> Result<ExportArtifact> {
     let backend = kernel_host::default_backend();
     let (request, _) = evaluate_request(
         engine,
@@ -471,16 +527,74 @@ pub(crate) fn export_stl_bytes_blocking(
         deadline_ms,
         deg,
     )?;
-    let eval = kernel_host::realize_with(backend, &request.tree, request.tessellation)?;
-    if eval.mesh.triangles.is_empty() {
-        bail!("kernel produced an empty mesh");
+    match format {
+        ExportFormat::Stl => {
+            let eval = kernel_host::realize_with(backend, &request.tree, request.tessellation)?;
+            if eval.mesh.triangles.is_empty() {
+                bail!("kernel produced an empty mesh");
+            }
+            Ok(ExportArtifact {
+                bytes: stl::binary_stl(&eval.mesh),
+                backend: backend.name().to_string(),
+                fidelity: eval.fidelity.as_str().to_string(),
+                triangles: Some(eval.mesh.triangles.len()),
+                degradations: eval.degradations.len(),
+            })
+        }
+        ExportFormat::Step => {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp_path = std::env::temp_dir()
+                .join(format!("ocad-export-{}-{nanos}.step", std::process::id()));
+            let tmp_str = tmp_path.to_string_lossy().into_owned();
+            let degradations = match kernel_host::export_step(backend, &request.tree, &tmp_str) {
+                Ok(degs) => degs,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(e);
+                }
+            };
+            let bytes = std::fs::read(&tmp_path).with_context(|| format!("reading {tmp_str}"));
+            let _ = std::fs::remove_file(&tmp_path);
+            bytes.map(|b| ExportArtifact {
+                bytes: b,
+                backend: backend.name().to_string(),
+                fidelity: "analytic".to_string(),
+                triangles: None,
+                degradations: degradations.len(),
+            })
+        }
     }
+}
+
+#[allow(dead_code)]
+pub(crate) fn export_stl_bytes_blocking(
+    engine: &EngineClient,
+    source: &str,
+    language: &str,
+    file_dir: Option<&Path>,
+    project_dir: Option<&Path>,
+    deadline_ms: u64,
+    deg: f64,
+) -> Result<(Vec<u8>, String, String, usize, usize)> {
+    let artifact = export_model_artifact(
+        engine,
+        ExportFormat::Stl,
+        source,
+        language,
+        file_dir,
+        project_dir,
+        deadline_ms,
+        deg,
+    )?;
     Ok((
-        stl::binary_stl(&eval.mesh),
-        backend.name().to_string(),
-        eval.fidelity.as_str().to_string(),
-        eval.mesh.triangles.len(),
-        eval.degradations.len(),
+        artifact.bytes,
+        artifact.backend,
+        artifact.fidelity,
+        artifact.triangles.unwrap_or(0),
+        artifact.degradations,
     ))
 }
 
@@ -498,8 +612,9 @@ pub(crate) async fn export_stl_bytes_for_file(
     let deg = resolve_tessellation_deg(None)?;
     let deadline_ms = resolve_deadline_ms(None);
     let res = tokio::task::spawn_blocking(move || {
-        export_stl_bytes_blocking(
+        export_model_artifact(
             &engine,
+            ExportFormat::Stl,
             &source,
             &language,
             file_dir.as_deref(),
@@ -507,7 +622,7 @@ pub(crate) async fn export_stl_bytes_for_file(
             deadline_ms,
             deg,
         )
-        .map(|(bytes, _, _, _, _)| bytes)
+        .map(|artifact| artifact.bytes)
     })
     .await;
     drop(permit);
@@ -518,9 +633,10 @@ pub(crate) async fn export_stl_bytes_for_file(
     }
 }
 
-pub async fn export_stl_handler(
-    State(state): State<AppState>,
-    Json(body): Json<ExportRequest>,
+async fn export_handler_inner(
+    state: AppState,
+    body: ExportRequest,
+    format: ExportFormat,
 ) -> Response {
     let permit = match tokio::time::timeout(
         Duration::from_secs(2),
@@ -561,7 +677,7 @@ pub async fn export_stl_handler(
             }
         };
     let temp_dir = if project_dir.is_none() {
-        let tmp = match TempRequestDir::new("ocad-export-stl") {
+        let tmp = match TempRequestDir::new(format.temp_prefix()) {
             Ok(tmp) => tmp,
             Err(e) => {
                 return (
@@ -593,13 +709,14 @@ pub async fn export_stl_handler(
     let filename = safe_attachment_name(
         body.filename.as_deref().or(body.file.as_deref()),
         "model",
-        "stl",
+        format.extension(),
     );
 
     let res = tokio::task::spawn_blocking(move || {
         let _temp_guard = temp_dir;
-        export_stl_bytes_blocking(
+        export_model_artifact(
             &engine,
+            format,
             &source,
             &language,
             file_dir.as_deref(),
@@ -612,23 +729,11 @@ pub async fn export_stl_handler(
     drop(permit);
 
     match res {
-        Ok(Ok((bytes, backend, fidelity, triangles, degradations))) => {
+        Ok(Ok(artifact)) => {
             if let Some(proj_id) = project {
                 state.manyfold.schedule_push(proj_id, false);
             }
-            let mut resp = (StatusCode::OK, bytes).into_response();
-            resp.headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static("model/stl"));
-            if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
-            {
-                resp.headers_mut()
-                    .insert(header::CONTENT_DISPOSITION, val);
-            }
-            insert_header(&mut resp, "x-ocad-backend", &backend);
-            insert_header(&mut resp, "x-ocad-fidelity", &fidelity);
-            insert_header(&mut resp, "x-ocad-triangles", &triangles.to_string());
-            insert_header(&mut resp, "x-ocad-degradations", &degradations.to_string());
-            resp
+            build_export_response(artifact, format, &filename)
         }
         Ok(Err(e)) => (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -643,146 +748,18 @@ pub async fn export_stl_handler(
     }
 }
 
+pub async fn export_stl_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ExportRequest>,
+) -> Response {
+    export_handler_inner(state, body, ExportFormat::Stl).await
+}
+
 pub async fn export_step_handler(
     State(state): State<AppState>,
     Json(body): Json<ExportRequest>,
 ) -> Response {
-    let permit = match tokio::time::timeout(
-        Duration::from_secs(2),
-        export_semaphore().acquire_owned(),
-    )
-    .await
-    {
-        Ok(Ok(permit)) => permit,
-        Ok(Err(_)) | Err(_) => {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                [(header::RETRY_AFTER, "2")],
-                Json(json!({ "error": "export busy" })),
-            )
-                .into_response();
-        }
-    };
-    let deg = match resolve_tessellation_deg(body.tessellation_deg) {
-        Ok(d) => d,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("{e:#}") })),
-            )
-                .into_response();
-        }
-    };
-    let deadline_ms = resolve_deadline_ms(body.deadline_ms);
-    let (mut file_dir, mut project_dir) =
-        match resolve_dirs(&state, body.project.as_deref(), body.file.as_deref()) {
-            Ok(dirs) => dirs,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": format!("{e:#}") })),
-                )
-                    .into_response();
-            }
-        };
-    let temp_dir = if project_dir.is_none() {
-        let tmp = match TempRequestDir::new("ocad-export-step") {
-            Ok(tmp) => tmp,
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": format!("{e:#}") })),
-                )
-                    .into_response();
-            }
-        };
-        if let Some(files) = body.files.as_ref() {
-            if let Err(e) = stage_companion_files(tmp.path(), files) {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": format!("{e:#}") })),
-                )
-                    .into_response();
-            }
-        }
-        file_dir = Some(tmp.path().to_path_buf());
-        project_dir = Some(tmp.path().to_path_buf());
-        Some(tmp)
-    } else {
-        None
-    };
-    let engine = Arc::clone(&state.engine);
-    let source = body.source;
-    let language = body.language;
-    let project = body.project.clone();
-    let filename = safe_attachment_name(
-        body.filename.as_deref().or(body.file.as_deref()),
-        "model",
-        "step",
-    );
-
-    let res = tokio::task::spawn_blocking(move || {
-        let _temp_guard = temp_dir;
-        let backend = kernel_host::default_backend();
-        let (request, _) = evaluate_request(
-            &engine,
-            &source,
-            &language,
-            file_dir.as_deref(),
-            project_dir.as_deref(),
-            deadline_ms,
-            deg,
-        )?;
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let tmp_path =
-            std::env::temp_dir().join(format!("ocad-export-{}-{nanos}.step", std::process::id()));
-        let tmp_str = tmp_path.to_string_lossy().into_owned();
-        let degradations = match kernel_host::export_step(backend, &request.tree, &tmp_str) {
-            Ok(degs) => degs,
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(e);
-            }
-        };
-        let bytes = std::fs::read(&tmp_path).with_context(|| format!("reading {tmp_str}"));
-        let _ = std::fs::remove_file(&tmp_path);
-        bytes.map(|b| (b, backend.name().to_string(), degradations.len()))
-    })
-    .await;
-    drop(permit);
-
-    match res {
-        Ok(Ok((bytes, backend, degradations))) => {
-            if let Some(proj_id) = project {
-                state.manyfold.schedule_push(proj_id, false);
-            }
-            let mut resp = (StatusCode::OK, bytes).into_response();
-            resp.headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static("model/step"));
-            if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
-            {
-                resp.headers_mut()
-                    .insert(header::CONTENT_DISPOSITION, val);
-            }
-            insert_header(&mut resp, "x-ocad-backend", &backend);
-            insert_header(&mut resp, "x-ocad-fidelity", "analytic");
-            insert_header(&mut resp, "x-ocad-degradations", &degradations.to_string());
-            resp
-        }
-        Ok(Err(e)) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "error": format!("{e:#}") })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("{e}") })),
-        )
-            .into_response(),
-    }
+    export_handler_inner(state, body, ExportFormat::Step).await
 }
 
 #[cfg(test)]
@@ -923,5 +900,63 @@ mod tests {
                 .map(String::as_str),
             Some("c3RlcA==")
         );
+    }
+
+    #[test]
+    fn export_format_and_response_headers() {
+        assert_eq!(ExportFormat::Stl.extension(), "stl");
+        assert_eq!(ExportFormat::Stl.content_type(), "model/stl");
+        assert_eq!(ExportFormat::Stl.temp_prefix(), "ocad-export-stl");
+        assert_eq!(ExportFormat::Step.extension(), "step");
+        assert_eq!(ExportFormat::Step.content_type(), "model/step");
+        assert_eq!(ExportFormat::Step.temp_prefix(), "ocad-export-step");
+
+        let stl_resp = build_export_response(
+            ExportArtifact {
+                bytes: vec![1, 2, 3],
+                backend: "occt".to_string(),
+                fidelity: "brep".to_string(),
+                triangles: Some(42),
+                degradations: 1,
+            },
+            ExportFormat::Stl,
+            "part.stl",
+        );
+        assert_eq!(stl_resp.status(), StatusCode::OK);
+        assert_eq!(
+            stl_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "model/stl"
+        );
+        assert_eq!(
+            stl_resp.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            "attachment; filename=\"part.stl\""
+        );
+        assert_eq!(stl_resp.headers().get("x-ocad-backend").unwrap(), "occt");
+        assert_eq!(stl_resp.headers().get("x-ocad-fidelity").unwrap(), "brep");
+        assert_eq!(stl_resp.headers().get("x-ocad-triangles").unwrap(), "42");
+        assert_eq!(stl_resp.headers().get("x-ocad-degradations").unwrap(), "1");
+
+        let step_resp = build_export_response(
+            ExportArtifact {
+                bytes: vec![4, 5],
+                backend: "occt".to_string(),
+                fidelity: "analytic".to_string(),
+                triangles: None,
+                degradations: 0,
+            },
+            ExportFormat::Step,
+            "part.step",
+        );
+        assert_eq!(step_resp.status(), StatusCode::OK);
+        assert_eq!(
+            step_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "model/step"
+        );
+        assert_eq!(
+            step_resp.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            "attachment; filename=\"part.step\""
+        );
+        assert!(step_resp.headers().get("x-ocad-triangles").is_none());
+        assert_eq!(step_resp.headers().get("x-ocad-degradations").unwrap(), "0");
     }
 }
