@@ -4,7 +4,7 @@ import type {
   ProjectSummary,
   SendToSlicerResult,
 } from "./types";
-import type { SlicerOverrides } from "./chatStore";
+import type { SlicerOverrides, SlicerRefreshRequest } from "./chatStore";
 
 export interface SlicerUiState {
   stale: boolean;
@@ -28,7 +28,7 @@ function sourceKey(projectId: string, filePath: string): string {
 export class SlicerController {
   private lastSentSourceByFile = new Map<string, string>();
   private slicerUrlByProject = new Map<string, string>();
-  private pendingAutoSliceSync = new Map<string, SlicerOverrides>();
+  private pendingSlicerRefresh = new Map<string, SlicerRefreshRequest>();
   private slicerSyncInFlight = false;
   private localSyncProjectId: string | null = null;
   private suppressEchoByProject = new Map<
@@ -113,28 +113,37 @@ export class SlicerController {
     if (!pancakeConfigured) return false;
     if (this.slicerSyncInFlight) return false;
     if (!project || !filePath || !isEditable) return false;
-    if (this.pendingAutoSliceSync.has(project.id)) return false;
+    if (this.pendingSlicerRefresh.has(project.id)) return false;
     if (project.pancake_project_id || this.slicerUrlByProject.has(project.id)) {
       return false;
     }
     return true;
   }
 
-  hasPendingAutoSliceSync(projectId: string): boolean {
-    return this.pendingAutoSliceSync.has(projectId);
+  hasPendingSlicerRefresh(projectId: string): boolean {
+    return this.pendingSlicerRefresh.has(projectId);
   }
 
-  queuePendingAutoSliceSync(projectId: string, overrides: SlicerOverrides): void {
-    this.pendingAutoSliceSync.set(projectId, overrides);
+  queuePendingSlicerRefresh(
+    projectId: string,
+    request: SlicerRefreshRequest
+  ): void {
+    const existing = this.pendingSlicerRefresh.get(projectId);
+    this.pendingSlicerRefresh.set(projectId, {
+      pancakeProjectId: request.pancakeProjectId ?? existing?.pancakeProjectId,
+      autoSlice: Boolean(existing?.autoSlice || request.autoSlice),
+    });
   }
 
-  clearPendingAutoSliceSync(projectId: string): void {
-    this.pendingAutoSliceSync.delete(projectId);
+  clearPendingSlicerRefresh(projectId: string): void {
+    this.pendingSlicerRefresh.delete(projectId);
   }
 
-  consumePendingAutoSliceSync(projectId: string): SlicerOverrides | undefined {
-    const pending = this.pendingAutoSliceSync.get(projectId);
-    this.pendingAutoSliceSync.delete(projectId);
+  consumePendingSlicerRefresh(
+    projectId: string
+  ): SlicerRefreshRequest | undefined {
+    const pending = this.pendingSlicerRefresh.get(projectId);
+    this.pendingSlicerRefresh.delete(projectId);
     return pending;
   }
 
@@ -197,7 +206,7 @@ export class SlicerController {
 
   deleteProject(projectId: string): void {
     this.slicerUrlByProject.delete(projectId);
-    this.pendingAutoSliceSync.delete(projectId);
+    this.pendingSlicerRefresh.delete(projectId);
     this.suppressEchoByProject.delete(projectId);
     const prefix = `${projectId}:`;
     for (const key of this.lastSentSourceByFile.keys()) {

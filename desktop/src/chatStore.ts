@@ -11,25 +11,20 @@ export interface SlicerOverrides {
   settings?: Record<string, unknown>;
 }
 
-export function extractSlicerOverrides(
+export interface SlicerRefreshRequest {
+  pancakeProjectId?: string;
+  autoSlice: boolean;
+}
+
+function extractPancakeProjectId(
   input?: Record<string, unknown>
-): SlicerOverrides {
-  if (!input) return {};
-  const out: SlicerOverrides = {};
-  if (typeof input.printer === "string" && input.printer.trim()) {
-    out.printer = input.printer.trim();
+): string | undefined {
+  if (!input) return undefined;
+  const candidate = input.pancake_project_id ?? input.project_id;
+  if (typeof candidate === "string" && candidate.trim()) {
+    return candidate.trim();
   }
-  if (typeof input.process === "string" && input.process.trim()) {
-    out.process = input.process.trim();
-  }
-  if (
-    input.settings &&
-    typeof input.settings === "object" &&
-    !Array.isArray(input.settings)
-  ) {
-    out.settings = input.settings as Record<string, unknown>;
-  }
-  return out;
+  return undefined;
 }
 
 export interface ProjectChatState {
@@ -42,9 +37,9 @@ export interface ProjectChatState {
 
 export type ChatEffect =
   | { type: "setMode"; mode: StudioMode }
-  | { type: "queueSlicerSync"; projectId: string; overrides: SlicerOverrides }
-  | { type: "clearSlicerSync"; projectId: string }
-  | { type: "triggerSlicerSync"; projectId: string };
+  | { type: "queueSlicerRefresh"; projectId: string; request: SlicerRefreshRequest }
+  | { type: "clearSlicerRefresh"; projectId: string }
+  | { type: "triggerSlicerRefresh"; projectId: string };
 
 export interface ChatReduceResult {
   state: ProjectChatState;
@@ -114,9 +109,12 @@ export function reduceChatEvent(
       ) {
         if (event.input?.target !== "headless") {
           effects.push({
-            type: "queueSlicerSync",
+            type: "queueSlicerRefresh",
             projectId,
-            overrides: extractSlicerOverrides(event.input),
+            request: {
+              pancakeProjectId: extractPancakeProjectId(event.input),
+              autoSlice: event.name.endsWith("slicer_slice"),
+            },
           });
         }
       } else if (event.name.endsWith("set_viewport")) {
@@ -133,12 +131,12 @@ export function reduceChatEvent(
         ...state.messages,
         { role: "error", text: event.message },
       ];
-      effects.push({ type: "clearSlicerSync", projectId });
+      effects.push({ type: "clearSlicerRefresh", projectId });
       break;
     case "finished":
       next.streaming = false;
       next.activeRequestId = null;
-      effects.push({ type: "triggerSlicerSync", projectId });
+      effects.push({ type: "triggerSlicerRefresh", projectId });
       break;
   }
 

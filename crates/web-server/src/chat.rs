@@ -456,7 +456,9 @@ fn handle_stream_line(
     project: &str,
     request_id: &str,
     line: &str,
+    default_pancake_id: &str,
     last_session_id: &mut Option<String>,
+    synced_pancake_id: &mut Option<String>,
 ) {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -514,7 +516,30 @@ fn handle_stream_line(
                             if let Some(name) = item.get("name").and_then(Value::as_str) {
                                 let payload = if should_forward_tool_input(name) {
                                     if let Some(input) = item.get("input") {
-                                        json!({ "type": "tool", "name": name, "input": input })
+                                        let mut enriched = input.clone();
+                                        if (name.ends_with("slicer_slice")
+                                            || name.ends_with("slicer_send_to_plate"))
+                                            && enriched
+                                                .get("target")
+                                                .and_then(Value::as_str)
+                                                != Some("headless")
+                                        {
+                                            let effective_pid = enriched
+                                                .get("project_id")
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                                .map(str::to_string)
+                                                .unwrap_or_else(|| default_pancake_id.to_string());
+                                            if let Some(obj) = enriched.as_object_mut() {
+                                                obj.insert(
+                                                    "pancake_project_id".to_string(),
+                                                    Value::String(effective_pid.clone()),
+                                                );
+                                            }
+                                            *synced_pancake_id = Some(effective_pid);
+                                        }
+                                        json!({ "type": "tool", "name": name, "input": enriched })
                                     } else {
                                         json!({ "type": "tool", "name": name })
                                     }
@@ -714,7 +739,7 @@ pub async fn send_chat_handler(
             .and_then(|p| p.pancake_project_id)
             .unwrap_or_else(|| format!("ocad-{}", crate::pancake::sanitize_id(&project_bg)));
         let sys_prompt = format!(
-            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). The foreground PancakeSlicer project ID is `{pancake_project_id}`. Prefer the UI session (`target: \"ui\"`, the default) when calling `slicer_slice` or `slicer_send_to_plate`; use `target: \"headless\"` only when you intentionally want an isolated background run without changing the user's foreground model. Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
+            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). The foreground PancakeSlicer project ID is `{pancake_project_id}`. Call `slicer_project` to inspect the current foreground plate, printer, process, and settings before assuming what is loaded. Prefer the UI session (`target: \"ui\"`, the default) when calling `slicer_slice` or `slicer_send_to_plate`; `slicer_slice` inherits foreground printer/process/settings unless overridden, merges updates non-destructively, and can re-slice the current foreground plate directly when `model`, `source`, and `sha256` are omitted. Use `target: \"headless\"` only when you intentionally want an isolated background run without changing the user's foreground model. Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
             project_dir.display()
         );
 
@@ -809,20 +834,29 @@ pub async fn send_chat_handler(
         });
 
         let mut last_session_id: Option<String> = None;
+        let mut synced_pancake_id: Option<String> = None;
         if let Some(stdout) = child.stdout.take() {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
                 let prev = last_session_id.clone();
+                let prev_pancake = synced_pancake_id.clone();
                 handle_stream_line(
                     &state_bg.events,
                     &project_bg,
                     &request_id,
                     &line,
+                    &pancake_project_id,
                     &mut last_session_id,
+                    &mut synced_pancake_id,
                 );
                 if last_session_id != prev {
                     if let Some(sid) = last_session_id.as_deref() {
                         state_bg.chat.save_session(&project_bg, sid);
+                    }
+                }
+                if synced_pancake_id != prev_pancake {
+                    if let Some(pid) = synced_pancake_id.as_deref() {
+                        let _ = state_bg.workspace.set_pancake_project_id(&project_bg, pid);
                     }
                 }
             }
@@ -1050,6 +1084,7 @@ mod tests {
         let events = EventHub::new();
         let mut rx = events.subscribe();
         let mut last_sid = None;
+        let mut synced_pid = None;
 
         let drain = |rx: &mut tokio::sync::broadcast::Receiver<ServerEvent>| -> Vec<Value> {
             let mut out = Vec::new();
@@ -1066,42 +1101,59 @@ mod tests {
                 "content": [
                     { "type": "text", "text": "hi" },
                     { "type": "tool_use", "name": "mcp__ocad__set_viewport", "input": { "tab": "slice" } },
+                    { "type": "tool_use", "name": "mcp__ocad__slicer_slice", "input": { "printer": "P1S" } },
                     { "type": "tool_use", "name": "mcp__ocad__render", "input": { "secret": true } }
                 ]
             }
         })
         .to_string();
-        handle_stream_line(&events, "proj", "req-1", &assistant_line, &mut last_sid);
+        handle_stream_line(
+            &events,
+            "proj",
+            "req-1",
+            &assistant_line,
+            "ocad-proj",
+            &mut last_sid,
+            &mut synced_pid,
+        );
         handle_stream_line(
             &events,
             "proj",
             "req-1",
             &json!({ "session_id": "s-1", "type": "content_block_delta", "delta": { "type": "text_delta", "text": "!" } }).to_string(),
+            "ocad-proj",
             &mut last_sid,
+            &mut synced_pid,
         );
         handle_stream_line(
             &events,
             "proj",
             "req-1",
             &json!({ "type": "result", "is_error": true, "result": "boom" }).to_string(),
+            "ocad-proj",
             &mut last_sid,
+            &mut synced_pid,
         );
         handle_stream_line(
             &events,
             "proj",
             "req-1",
             &json!({ "type": "error", "error": { "data": { "message": "bad" } } }).to_string(),
+            "ocad-proj",
             &mut last_sid,
+            &mut synced_pid,
         );
 
         let emitted = drain(&mut rx);
         assert_eq!(last_sid.as_deref(), Some("s-1"));
+        assert_eq!(synced_pid.as_deref(), Some("ocad-proj"));
         assert_eq!(
             emitted,
             vec![
                 json!({ "type": "session", "session_id": "s-1" }),
                 json!({ "type": "text", "text": "hi" }),
                 json!({ "type": "tool", "name": "mcp__ocad__set_viewport", "input": { "tab": "slice" } }),
+                json!({ "type": "tool", "name": "mcp__ocad__slicer_slice", "input": { "printer": "P1S", "pancake_project_id": "ocad-proj" } }),
                 json!({ "type": "tool", "name": "mcp__ocad__render" }),
                 json!({ "type": "text", "text": "!" }),
                 json!({ "type": "error", "message": "boom" }),

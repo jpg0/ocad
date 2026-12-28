@@ -87,8 +87,8 @@ pub fn serve_with(
                                 leaktest to find where a basin stops holding, silhouette to see \
                                 the top, front and end outlines, xsection to produce cross-section images, \
                                 and view to produce shaded images from any direction, and rename to rename a model file in place. Use the slicer_* tools \
-                                (slicer_status, slicer_slice, slicer_inspect, slicer_render, \
-                                slicer_printers, slicer_send_to_plate) to slice models, inspect and \
+                                (slicer_status, slicer_project, slicer_slice, slicer_inspect, slicer_render, \
+                                slicer_printers, slicer_send_to_plate) to inspect the foreground plate, slice models, inspect and \
                                 render toolpaths, manage printers, and upload models to PancakeSlicer."
                         }),
                     )

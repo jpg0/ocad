@@ -41,6 +41,7 @@ const KNOWN_OCAD_TOOLS: Record<string, KnownTool> = {
   search_chats: { brand: "ocad", app: "OCAD", task: "Search chat history" },
   request_feature: { brand: "ocad", app: "OCAD", task: "Log feature request" },
   slicer_status: { brand: "slicer", app: "Slicer", task: "Check slicer status" },
+  slicer_project: { brand: "slicer", app: "Slicer", task: "Inspect slicer plate" },
   slicer_slice: { brand: "slicer", app: "Slicer", task: "Slice model" },
   slicer_inspect: { brand: "slicer", app: "Slicer", task: "Inspect slice" },
   slicer_render: { brand: "slicer", app: "Slicer", task: "Render slice preview" },

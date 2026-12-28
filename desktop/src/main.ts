@@ -1,5 +1,10 @@
 import "./styles.css";
-import { ChatStore, type ChatEffect, type SlicerOverrides } from "./chatStore";
+import {
+  ChatStore,
+  type ChatEffect,
+  type SlicerOverrides,
+  type SlicerRefreshRequest,
+} from "./chatStore";
 import {
   DEFAULT_OCAD_SOURCE,
   DocumentController,
@@ -1416,13 +1421,41 @@ class OcadWebApp {
         activeId &&
         this.health.pancake_configured &&
         !this.chat.get(activeId).streaming &&
-        this.slicer.hasPendingAutoSliceSync(activeId)
+        this.slicer.hasPendingSlicerRefresh(activeId)
       ) {
-        const pendingOverrides = this.slicer.consumePendingAutoSliceSync(activeId);
-        if (pendingOverrides !== undefined) {
-          void this.handleSendToSlicer(pendingOverrides, true);
+        const pendingRefresh = this.slicer.consumePendingSlicerRefresh(activeId);
+        if (pendingRefresh !== undefined) {
+          this.refreshSlicerFrameFromChat(activeId, pendingRefresh);
         }
       }
+    }
+  }
+
+  private refreshSlicerFrameFromChat(
+    projectId: string,
+    request: SlicerRefreshRequest
+  ): void {
+    const project = this.projects.find((p) => p.id === projectId) ?? null;
+    if (project && request.pancakeProjectId) {
+      project.pancake_project_id = request.pancakeProjectId;
+    }
+    const url = request.pancakeProjectId
+      ? `/slicer/p/${encodeURIComponent(request.pancakeProjectId)}`
+      : this.slicer.targetUrlForProject(project);
+    this.slicer.recordSlicerUpdated(
+      projectId,
+      null,
+      this.docs.source,
+      url,
+      projectId === this.docs.activeProjectId
+    );
+    if (projectId === this.docs.activeProjectId) {
+      this.sliceOpenTabLink.href = url;
+      if (request.autoSlice) {
+        this.triggerSlicerAutoSlice();
+      }
+      this.navigateSlicerFrame(url);
+      this.updateSlicerStaleUI();
     }
   }
 
@@ -1593,36 +1626,36 @@ class OcadWebApp {
   private applyChatEffects(projectId: string, effects: ChatEffect[]): void {
     for (const effect of effects) {
       switch (effect.type) {
-        case "queueSlicerSync":
-          this.slicer.queuePendingAutoSliceSync(
+        case "queueSlicerRefresh":
+          this.slicer.queuePendingSlicerRefresh(
             effect.projectId,
-            effect.overrides
+            effect.request
           );
           break;
-        case "clearSlicerSync":
-          this.slicer.clearPendingAutoSliceSync(effect.projectId);
+        case "clearSlicerRefresh":
+          this.slicer.clearPendingSlicerRefresh(effect.projectId);
           break;
         case "setMode":
           if (projectId === this.docs.activeProjectId) {
             this.setMode(effect.mode);
           }
           break;
-        case "triggerSlicerSync": {
+        case "triggerSlicerRefresh": {
           if (
             effect.projectId !== this.docs.activeProjectId ||
             !this.health.pancake_configured
           ) {
-            this.slicer.clearPendingAutoSliceSync(effect.projectId);
+            this.slicer.clearPendingSlicerRefresh(effect.projectId);
             break;
           }
           if (this.slicer.isSyncInFlight) {
             break;
           }
-          const pendingOverrides = this.slicer.consumePendingAutoSliceSync(
+          const pendingRefresh = this.slicer.consumePendingSlicerRefresh(
             effect.projectId
           );
-          if (pendingOverrides !== undefined) {
-            void this.handleSendToSlicer(pendingOverrides, true);
+          if (pendingRefresh !== undefined) {
+            this.refreshSlicerFrameFromChat(effect.projectId, pendingRefresh);
           }
           break;
         }

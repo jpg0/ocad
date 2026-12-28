@@ -220,10 +220,26 @@ impl PancakeClient {
         self.request_json("PUT", &path, &headers, Some(bytes), DEFAULT_READ_TIMEOUT)
     }
 
-    #[allow(dead_code)]
-    pub fn get_project(&self, id: &str) -> Result<Value> {
+    pub fn get_asset(&self, key: &str) -> Result<Vec<u8>> {
+        let path = format!("/api/assets/{}", url_encode(key));
+        self.request_bytes("GET", &path, DEFAULT_READ_TIMEOUT)
+    }
+
+    pub fn get_project(&self, id: &str) -> Result<Option<Value>> {
         let path = format!("/api/projects/{}", url_encode(id));
-        self.request_json("GET", &path, &[], None, DEFAULT_READ_TIMEOUT)
+        let resp = self.send("GET", &path, &[], None, DEFAULT_READ_TIMEOUT)?;
+        if resp.status == 404 {
+            return Ok(None);
+        }
+        if resp.status >= 400 {
+            bail!("{}", format_http_error(resp.status, &resp.body));
+        }
+        if resp.body.is_empty() {
+            return Ok(None);
+        }
+        let parsed = serde_json::from_slice(&resp.body)
+            .with_context(|| format!("parsing JSON from GET {path}"))?;
+        Ok(Some(parsed))
     }
 
     pub fn put_project(&self, id: &str, body: &Value, session_id: &str) -> Result<Value> {
@@ -266,11 +282,15 @@ impl PancakeTransport for PancakeClient {
         PancakeClient::put_asset(self, key, bytes)
     }
 
+    fn get_asset(&self, key: &str) -> Result<Vec<u8>> {
+        PancakeClient::get_asset(self, key)
+    }
+
     fn take_lease(&self, id: &str, session_id: &str) -> Result<Value> {
         PancakeClient::take_lease(self, id, session_id)
     }
 
-    fn get_project(&self, id: &str) -> Result<Value> {
+    fn get_project(&self, id: &str) -> Result<Option<Value>> {
         PancakeClient::get_project(self, id)
     }
 
@@ -510,7 +530,7 @@ mod tests {
                 .unwrap()["id"],
             "proj-1"
         );
-        assert_eq!(client.get_project("proj-1").unwrap()["id"], "proj-1");
+        assert_eq!(client.get_project("proj-1").unwrap().unwrap()["id"], "proj-1");
 
         let reqs = handle.join().unwrap();
         assert!(reqs[0]

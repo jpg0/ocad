@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
@@ -86,7 +87,7 @@ pub trait PancakeTransport: Send + Sync {
     fn upload_file<'a>(&'a self, bytes: &'a [u8]) -> BoxFuture<'a, Result<()>>;
     fn put_asset<'a>(&'a self, asset_key: &'a str, bytes: &'a [u8]) -> BoxFuture<'a, Result<()>>;
     fn take_lease<'a>(&'a self, project_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>>;
-    fn get_project_revision<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, u64>;
+    fn get_project<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, Option<Value>>;
     fn put_project<'a>(
         &'a self,
         project_id: &'a str,
@@ -174,21 +175,12 @@ impl PancakeTransport for HttpPancakeTransport<'_> {
         })
     }
 
-    fn get_project_revision<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, u64> {
+    fn get_project<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move {
             let project_url = format!("{}/api/projects/{project_id}", self.base);
             match self.apply_auth(self.http.get(&project_url)).send().await {
-                Ok(resp) if resp.status().is_success() => resp
-                    .json::<Value>()
-                    .await
-                    .ok()
-                    .and_then(|v| {
-                        v.get("revision")
-                            .or_else(|| v.get("meta").and_then(|m| m.get("revision")))
-                            .and_then(Value::as_u64)
-                    })
-                    .unwrap_or(0),
-                _ => 0,
+                Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
+                _ => None,
             }
         })
     }
@@ -218,8 +210,104 @@ impl PancakeTransport for HttpPancakeTransport<'_> {
     }
 }
 
+fn project_revision(value: &Value) -> u64 {
+    value
+        .get("revision")
+        .or_else(|| value.get("meta").and_then(|m| m.get("revision")))
+        .or_else(|| {
+            value
+                .get("record")
+                .and_then(|r| r.get("meta"))
+                .and_then(|m| m.get("revision"))
+        })
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+fn default_object(id: u64, instance_id: u64, display_name: &str, asset_key: &str) -> Value {
+    json!({
+        "id": id,
+        "name": display_name,
+        "rotX": 0,
+        "rotY": 0,
+        "scale": [1, 1, 1],
+        "extruder": 1,
+        "settings": {},
+        "instances": [
+            {
+                "id": instance_id,
+                "x": 128,
+                "y": 128,
+                "rotZ": 0,
+            }
+        ],
+        "source": asset_key,
+    })
+}
+
+fn default_doc() -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    map.insert("objects".to_string(), json!([]));
+    map.insert("projectPlates".to_string(), json!([]));
+    map.insert("plateIndex".to_string(), json!(1));
+    map.insert("project".to_string(), Value::Null);
+    map.insert("projectName".to_string(), Value::Null);
+    map.insert("projectMaterials".to_string(), Value::Null);
+    map.insert(
+        "projectPresets".to_string(),
+        json!({
+            "machine": {},
+            "process": {},
+            "filaments": [],
+        }),
+    );
+    map.insert("projectSlotValues".to_string(), Value::Null);
+    map.insert("events".to_string(), json!([]));
+    map.insert("printer".to_string(), Value::Null);
+    map.insert("process".to_string(), Value::Null);
+    map.insert(
+        "dirty".to_string(),
+        json!({
+            "machine": {},
+            "process": {},
+        }),
+    );
+    map.insert("filamentEdits".to_string(), json!({}));
+    map.insert(
+        "selected".to_string(),
+        json!({
+            "object": 1,
+            "instance": 2,
+            "allInstances": true,
+        }),
+    );
+    map.insert("wipeTowerPos".to_string(), json!({}));
+    map.insert("processVariant".to_string(), Value::Null);
+    map.insert("projectProfileContexts".to_string(), json!({}));
+    map.insert("files".to_string(), json!({}));
+    map
+}
+
+fn next_free_ids(objects: &[Value]) -> (u64, u64) {
+    let mut max_id = 0u64;
+    for obj in objects {
+        if let Some(id) = obj.get("id").and_then(Value::as_u64) {
+            max_id = max_id.max(id);
+        }
+        if let Some(instances) = obj.get("instances").and_then(Value::as_array) {
+            for inst in instances {
+                if let Some(id) = inst.get("id").and_then(Value::as_u64) {
+                    max_id = max_id.max(id);
+                }
+            }
+        }
+    }
+    (max_id + 1, max_id + 2)
+}
+
 pub fn build_project_record(
     req: &ProjectSyncRequest<'_>,
+    existing: Option<&Value>,
     pancake_project_id: &str,
     asset_key: &str,
     expected_revision: u64,
@@ -227,93 +315,131 @@ pub fn build_project_record(
 ) -> Value {
     let short_len = req.sha256.len().min(12);
     let short_sha = &req.sha256[..short_len];
-    let process_dirty = req
-        .overrides
-        .settings
-        .as_ref()
-        .map(|m| Value::Object(m.clone()))
-        .unwrap_or_else(|| json!({}));
-    let printer_val = req
+    let operation_id = format!("ocad-{short_sha}-{saved_at}");
+    let display_name = format!("{}.{}", req.project_name, req.ext);
+
+    let existing_record = existing.and_then(|v| v.get("record")).or(existing);
+    let mut doc = existing_record
+        .and_then(|r| r.get("doc"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_else(default_doc);
+
+    let mut meta = existing_record
+        .and_then(|r| r.get("meta"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    let objects_val = doc
+        .entry("objects".to_string())
+        .or_insert_with(|| json!([]));
+    if !objects_val.is_array() {
+        *objects_val = json!([]);
+    }
+    let objects = objects_val.as_array_mut().expect("objects array");
+
+    if objects.is_empty() {
+        objects.push(default_object(1, 2, &display_name, asset_key));
+    } else if let Some(existing_obj) = objects.iter_mut().find(|obj| {
+        obj.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.eq_ignore_ascii_case(&display_name))
+    }) {
+        if let Some(map) = existing_obj.as_object_mut() {
+            map.insert("name".to_string(), Value::String(display_name.clone()));
+            map.insert("source".to_string(), Value::String(asset_key.to_string()));
+        }
+    } else if objects.len() == 1 {
+        if let Some(map) = objects[0].as_object_mut() {
+            map.insert("name".to_string(), Value::String(display_name.clone()));
+            map.insert("source".to_string(), Value::String(asset_key.to_string()));
+        }
+    } else {
+        let (obj_id, inst_id) = next_free_ids(objects);
+        objects.push(default_object(obj_id, inst_id, &display_name, asset_key));
+    }
+
+    let referenced_sources: HashSet<String> = objects
+        .iter()
+        .filter_map(|obj| obj.get("source").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let object_count = objects.len();
+
+    let files_val = doc.entry("files".to_string()).or_insert_with(|| json!({}));
+    if !files_val.is_object() {
+        *files_val = json!({});
+    }
+    if let Some(files) = files_val.as_object_mut() {
+        files.retain(|k, _| referenced_sources.contains(k));
+        files.insert(asset_key.to_string(), Value::String(display_name));
+    }
+
+    if let Some(printer) = req
         .overrides
         .printer
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| Value::String(s.to_string()))
-        .unwrap_or(Value::Null);
-    let process_val = req
+    {
+        doc.insert("printer".to_string(), Value::String(printer.to_string()));
+    }
+    if let Some(process) = req
         .overrides
         .process
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| Value::String(s.to_string()))
-        .unwrap_or(Value::Null);
-    let operation_id = format!("ocad-{short_sha}-{saved_at}");
-    let display_name = format!("{}.{}", req.project_name, req.ext);
+    {
+        doc.insert("process".to_string(), Value::String(process.to_string()));
+    }
+    if let Some(settings) = req.overrides.settings.as_ref() {
+        let dirty = doc
+            .entry("dirty".to_string())
+            .or_insert_with(|| json!({ "machine": {}, "process": {} }));
+        if !dirty.is_object() {
+            *dirty = json!({ "machine": {}, "process": {} });
+        }
+        if let Some(dirty_obj) = dirty.as_object_mut() {
+            let process_dirty = dirty_obj
+                .entry("process".to_string())
+                .or_insert_with(|| json!({}));
+            if !process_dirty.is_object() {
+                *process_dirty = json!({});
+            }
+            if let Some(process_map) = process_dirty.as_object_mut() {
+                for (k, v) in settings {
+                    process_map.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
+    meta.insert(
+        "id".to_string(),
+        Value::String(pancake_project_id.to_string()),
+    );
+    let keep_name = meta
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+    if !keep_name {
+        meta.insert(
+            "name".to_string(),
+            Value::String(req.project_name.to_string()),
+        );
+    }
+    meta.insert("objects".to_string(), json!(object_count));
+    meta.insert("savedAt".to_string(), json!(saved_at));
 
     json!({
         "operationId": operation_id,
         "expectedRevision": expected_revision,
         "record": {
-            "meta": {
-                "id": pancake_project_id,
-                "name": req.project_name,
-                "objects": 1,
-                "savedAt": saved_at,
-            },
-            "doc": {
-                "objects": [
-                    {
-                        "id": 1,
-                        "name": display_name,
-                        "rotX": 0,
-                        "rotY": 0,
-                        "scale": [1, 1, 1],
-                        "extruder": 1,
-                        "settings": {},
-                        "instances": [
-                            {
-                                "id": 2,
-                                "x": 128,
-                                "y": 128,
-                                "rotZ": 0,
-                            }
-                        ],
-                        "source": asset_key,
-                    }
-                ],
-                "projectPlates": [],
-                "plateIndex": 1,
-                "project": null,
-                "projectName": null,
-                "projectMaterials": null,
-                "projectPresets": {
-                    "machine": {},
-                    "process": {},
-                    "filaments": [],
-                },
-                "projectSlotValues": null,
-                "events": [],
-                "printer": printer_val,
-                "process": process_val,
-                "dirty": {
-                    "machine": {},
-                    "process": process_dirty,
-                },
-                "filamentEdits": {},
-                "selected": {
-                    "object": 1,
-                    "instance": 2,
-                    "allInstances": true,
-                },
-                "wipeTowerPos": {},
-                "processVariant": null,
-                "projectProfileContexts": {},
-                "files": {
-                    asset_key: display_name,
-                },
-            }
+            "meta": Value::Object(meta),
+            "doc": Value::Object(doc),
         }
     })
 }
@@ -364,8 +490,16 @@ async fn try_sync_project<T: PancakeTransport + ?Sized>(
     transport
         .take_lease(pancake_project_id, SLICER_SESSION_ID)
         .await?;
-    let expected_revision = transport.get_project_revision(pancake_project_id).await;
-    let payload = build_project_record(req, pancake_project_id, &asset_key, expected_revision, now_ms());
+    let existing = transport.get_project(pancake_project_id).await;
+    let expected_revision = existing.as_ref().map(project_revision).unwrap_or(0);
+    let payload = build_project_record(
+        req,
+        existing.as_ref(),
+        pancake_project_id,
+        &asset_key,
+        expected_revision,
+        now_ms(),
+    );
     transport
         .put_project(pancake_project_id, SLICER_SESSION_ID, &payload)
         .await?;
@@ -1112,13 +1246,13 @@ mod tests {
             })
         }
 
-        fn get_project_revision<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, u64> {
+        fn get_project<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, Option<Value>> {
             Box::pin(async move {
                 self.steps
                     .lock()
                     .expect("lock")
                     .push(format!("get_rev:{project_id}"));
-                self.revision
+                Some(json!({ "revision": self.revision }))
             })
         }
 

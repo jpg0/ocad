@@ -8,6 +8,7 @@ use crate::pancake::client::{
     slice_id, PancakeClient, PancakeTransport, ProjectSyncRequest, SliceOverrides,
 };
 use crate::pancake::http::url_encode;
+use crate::pancake::sync::{extract_foreground_state, project_revision};
 use crate::tools::{backend, boolean, integer, optional_number, RenderedImage, ToolResult};
 
 const DEFAULT_SLICE_DEG: f64 = 2.0;
@@ -166,12 +167,103 @@ fn env_project_id() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+pub fn project(args: &Map<String, Value>) -> Result<Value> {
+    let client = PancakeClient::connect()?;
+    let project_id = optional_str(args, "project_id")
+        .map(str::to_string)
+        .or_else(env_project_id)
+        .context("missing `project_id` and PANCAKE_PROJECT_ID is not set")?;
+    project_with_transport(&client, &project_id)
+}
+
+fn project_with_transport<T: PancakeTransport + ?Sized>(
+    transport: &T,
+    project_id: &str,
+) -> Result<Value> {
+    let slicer_url = format!("/slicer/p/{project_id}");
+    let Some(raw) = transport.get_project(project_id)? else {
+        return Ok(json!({
+            "ok": true,
+            "exists": false,
+            "project_id": project_id,
+            "slicer_url": slicer_url,
+        }));
+    };
+
+    let revision = project_revision(&raw);
+    let record = raw.get("record").unwrap_or(&raw);
+    let meta = record.get("meta");
+    let doc = record.get("doc");
+
+    let name = meta
+        .and_then(|m| m.get("name"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let saved_at = meta
+        .and_then(|m| m.get("savedAt"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let plate_index = doc
+        .and_then(|d| d.get("plateIndex"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let printer = doc
+        .and_then(|d| d.get("printer"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let process = doc
+        .and_then(|d| d.get("process"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let dirty = doc
+        .and_then(|d| d.get("dirty"))
+        .cloned()
+        .unwrap_or_else(|| json!({ "machine": {}, "process": {} }));
+    let filaments = doc
+        .and_then(|d| d.get("projectPresets"))
+        .and_then(|p| p.get("filaments"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let filament_edits = doc
+        .and_then(|d| d.get("filamentEdits"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let objects = doc
+        .and_then(|d| d.get("objects"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let files = doc
+        .and_then(|d| d.get("files"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    Ok(json!({
+        "ok": true,
+        "exists": true,
+        "project_id": project_id,
+        "slicer_url": slicer_url,
+        "revision": revision,
+        "name": name,
+        "saved_at": saved_at,
+        "plate_index": plate_index,
+        "printer": printer,
+        "process": process,
+        "dirty": dirty,
+        "filaments": filaments,
+        "filament_edits": filament_edits,
+        "objects": objects,
+        "files": files,
+    }))
+}
+
 pub fn slice(renderer: &mut Renderer, args: &Map<String, Value>) -> Result<Value> {
     let client = PancakeClient::connect()?;
     let format = optional_str(args, "format")
         .unwrap_or("stl")
         .to_ascii_lowercase();
-    let exported = if optional_str(args, "sha256").is_some() {
+    let has_model_arg =
+        optional_str(args, "model").is_some() || optional_str(args, "source").is_some();
+    let exported = if optional_str(args, "sha256").is_some() || !has_model_arg {
         None
     } else {
         Some(export_model_bytes(renderer, args, &format)?)
@@ -187,16 +279,31 @@ fn slice_with_transport<T: PancakeTransport + ?Sized>(
     let format = optional_str(args, "format")
         .unwrap_or("stl")
         .to_ascii_lowercase();
-    let (sha256, filename) = if let Some(existing) = optional_str(args, "sha256") {
+    let ui_target = use_ui_target(args)?;
+    let target_project_id = if ui_target {
+        optional_str(args, "project_id")
+            .map(str::to_string)
+            .or_else(env_project_id)
+    } else {
+        None
+    };
+
+    let foreground = target_project_id
+        .as_deref()
+        .and_then(|pid| transport.get_project(pid).ok().flatten())
+        .map(|raw| extract_foreground_state(&raw));
+
+    let mut slice_files: Vec<Value> = Vec::new();
+    let mut primary_sha256: Option<String> = None;
+
+    if let Some(existing_sha) = optional_str(args, "sha256") {
         let name = optional_str(args, "name")
             .or_else(|| optional_str(args, "filename"))
             .map(str::to_string)
             .unwrap_or_else(|| format!("model.{format}"));
-        (existing.to_string(), name)
-    } else {
-        let (label, bytes) = exported_model
-            .as_ref()
-            .context("missing exported model bytes")?;
+        primary_sha256 = Some(existing_sha.to_string());
+        slice_files.push(json!({ "name": name, "sha256": existing_sha }));
+    } else if let Some((label, bytes)) = exported_model.as_ref() {
         let uploaded = transport.upload_file(bytes)?;
         let sha = uploaded
             .get("sha256")
@@ -217,52 +324,114 @@ fn slice_with_transport<T: PancakeTransport + ?Sized>(
                     format!("{label}{ext}")
                 }
             });
-        (sha, name)
-    };
+        primary_sha256 = Some(sha.clone());
+        slice_files.push(json!({ "name": name, "sha256": sha }));
+    } else if let Some(ref fg) = foreground {
+        if fg.plate_assets.is_empty() {
+            bail!("foreground PancakeSlicer project has no models on the plate; pass `model`, `source`, or `sha256`");
+        }
+        for (asset_key, display_name) in &fg.plate_assets {
+            let bytes = transport.get_asset(asset_key).with_context(|| {
+                format!("fetching foreground plate asset {asset_key:?}")
+            })?;
+            let uploaded = transport.upload_file(&bytes)?;
+            let sha = uploaded
+                .get("sha256")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .context("PancakeSlicer upload response missing `sha256`")?;
+            if primary_sha256.is_none() {
+                primary_sha256 = Some(sha.clone());
+            }
+            slice_files.push(json!({ "name": display_name, "sha256": sha }));
+        }
+    } else {
+        bail!("missing `model`, `source`, or `sha256` (and no foreground PancakeSlicer project is available)");
+    }
 
     let mut spec = Map::new();
-    spec.insert(
-        "files".to_string(),
-        json!([{ "name": filename, "sha256": sha256 }]),
-    );
-    for key in ["printer", "process", "filaments", "method", "output", "settings"] {
+    spec.insert("files".to_string(), Value::Array(slice_files));
+
+    if let Some(ref fg) = foreground {
+        if let Some(ref printer) = fg.printer {
+            spec.insert("printer".to_string(), Value::String(printer.clone()));
+        }
+        if let Some(ref process) = fg.process {
+            spec.insert("process".to_string(), Value::String(process.clone()));
+        }
+        if !fg.process_settings.is_empty() {
+            spec.insert(
+                "settings".to_string(),
+                Value::Object(fg.process_settings.clone()),
+            );
+        }
+    }
+
+    for key in ["printer", "process", "filaments", "method", "output"] {
         if let Some(value) = args.get(key) {
             if !value.is_null() {
                 spec.insert(key.to_string(), value.clone());
             }
         }
     }
+    if let Some(explicit_settings) = args.get("settings").and_then(Value::as_object) {
+        let merged = spec
+            .entry("settings".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !merged.is_object() {
+            *merged = Value::Object(Map::new());
+        }
+        if let Some(map) = merged.as_object_mut() {
+            for (k, v) in explicit_settings {
+                map.insert(k.clone(), v.clone());
+            }
+        }
+    }
 
-    let ui_target = use_ui_target(args)?;
-    let target_project_id = if ui_target {
-        optional_str(args, "project_id")
-            .map(str::to_string)
-            .or_else(env_project_id)
-    } else {
-        None
-    };
     let overrides = SliceOverrides::from_args(args);
+    let has_overrides = overrides.printer.is_some()
+        || overrides.process.is_some()
+        || overrides.settings.as_ref().is_some_and(|m| !m.is_empty());
+
     let mut sync_warning: Option<String> = None;
     let mut synced_project_id: Option<String> = None;
-    if let (Some(project_id), Some((label, bytes))) =
-        (target_project_id.as_deref(), exported_model.as_ref())
-    {
-        let stem = safe_stem(label);
-        let short_len = sha256.len().min(12);
-        let asset_key = format!("{project_id}-{}.{format}", &sha256[..short_len]);
+    if let Some(project_id) = target_project_id.as_deref() {
         let session_id = format!("ocad-mcp-{}", unique_stamp());
-        let req = ProjectSyncRequest {
-            project_id,
-            model_name: &stem,
-            ext: &format,
-            asset_key: &asset_key,
-            bytes,
-            session_id: &session_id,
-            overrides: &overrides,
-        };
-        match transport.sync_project(&req) {
-            Ok(()) => synced_project_id = Some(project_id.to_string()),
-            Err(err) => sync_warning = Some(format!("foreground project sync failed: {err:#}")),
+        if let Some((label, bytes)) = exported_model.as_ref() {
+            let stem = safe_stem(label);
+            let sha = primary_sha256.as_deref().unwrap_or("model");
+            let short_len = sha.len().min(12);
+            let asset_key = format!("{project_id}-{}.{format}", &sha[..short_len]);
+            let req = ProjectSyncRequest {
+                project_id,
+                model_name: &stem,
+                ext: &format,
+                asset_key: &asset_key,
+                bytes,
+                session_id: &session_id,
+                overrides: &overrides,
+            };
+            match transport.sync_project(&req) {
+                Ok(()) => synced_project_id = Some(project_id.to_string()),
+                Err(err) => sync_warning = Some(format!("foreground project sync failed: {err:#}")),
+            }
+        } else if has_overrides {
+            let req = ProjectSyncRequest {
+                project_id,
+                model_name: project_id,
+                ext: &format,
+                asset_key: "",
+                bytes: &[],
+                session_id: &session_id,
+                overrides: &overrides,
+            };
+            match transport.sync_project(&req) {
+                Ok(()) => synced_project_id = Some(project_id.to_string()),
+                Err(err) => sync_warning = Some(format!("foreground project sync failed: {err:#}")),
+            }
+        } else {
+            synced_project_id = Some(project_id.to_string());
         }
     }
 
@@ -274,7 +443,7 @@ fn slice_with_transport<T: PancakeTransport + ?Sized>(
         "ok": true,
         "target": if ui_target { "ui" } else { "headless" },
         "job_id": job_id,
-        "sha256": sha256,
+        "sha256": primary_sha256,
         "result": result,
     });
     if let Some(pid) = synced_project_id {
@@ -449,7 +618,8 @@ mod tests {
 
     struct FakeTransport {
         steps: RefCell<Vec<String>>,
-        revision: u64,
+        existing_project: Option<Value>,
+        assets: std::collections::HashMap<String, Vec<u8>>,
         fail_put_project: Option<String>,
         fail_take_lease: bool,
         captured_project_body: RefCell<Option<Value>>,
@@ -460,7 +630,20 @@ mod tests {
         fn new(revision: u64) -> Self {
             Self {
                 steps: RefCell::new(Vec::new()),
-                revision,
+                existing_project: Some(json!({ "revision": revision })),
+                assets: std::collections::HashMap::new(),
+                fail_put_project: None,
+                fail_take_lease: false,
+                captured_project_body: RefCell::new(None),
+                captured_slice_spec: RefCell::new(None),
+            }
+        }
+
+        fn with_project(project: Option<Value>) -> Self {
+            Self {
+                steps: RefCell::new(Vec::new()),
+                existing_project: project,
+                assets: std::collections::HashMap::new(),
                 fail_put_project: None,
                 fail_take_lease: false,
                 captured_project_body: RefCell::new(None),
@@ -486,6 +669,14 @@ mod tests {
             Ok(json!({ "key": key }))
         }
 
+        fn get_asset(&self, key: &str) -> Result<Vec<u8>> {
+            self.steps.borrow_mut().push(format!("get_asset:{key}"));
+            self.assets
+                .get(key)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing asset {key}"))
+        }
+
         fn take_lease(&self, id: &str, session_id: &str) -> Result<Value> {
             self.steps
                 .borrow_mut()
@@ -496,9 +687,9 @@ mod tests {
             Ok(json!({ "leased": true }))
         }
 
-        fn get_project(&self, id: &str) -> Result<Value> {
+        fn get_project(&self, id: &str) -> Result<Option<Value>> {
             self.steps.borrow_mut().push(format!("get_project:{id}"));
-            Ok(json!({ "revision": self.revision }))
+            Ok(self.existing_project.clone())
         }
 
         fn put_project(&self, id: &str, body: &Value, session_id: &str) -> Result<Value> {
@@ -515,6 +706,155 @@ mod tests {
 
     fn json_map(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap_or_default()
+    }
+
+    fn sample_foreground_project() -> Value {
+        json!({
+            "revision": 7,
+            "record": {
+                "meta": {
+                    "id": "ui-proj",
+                    "name": "Existing Part",
+                    "objects": 1,
+                    "savedAt": 12345
+                },
+                "doc": {
+                    "objects": [
+                        {
+                            "id": 1,
+                            "name": "existing.stl",
+                            "rotX": 90,
+                            "rotY": 0,
+                            "scale": [1, 1, 1],
+                            "extruder": 2,
+                            "settings": { "wall_loops": 4 },
+                            "instances": [
+                                { "id": 2, "x": 80, "y": 140, "rotZ": 45 }
+                            ],
+                            "source": "existing-asset.stl"
+                        }
+                    ],
+                    "plateIndex": 1,
+                    "printer": "Bambu Lab P1S",
+                    "process": "0.16mm Optimal",
+                    "dirty": {
+                        "machine": { "nozzle_diameter": [0.4] },
+                        "process": { "sparse_infill_density": "25%", "layer_height": 0.16 }
+                    },
+                    "projectPresets": {
+                        "machine": {},
+                        "process": {},
+                        "filaments": ["Generic PLA"]
+                    },
+                    "filamentEdits": { "0": { "color": "#ff0000" } },
+                    "files": {
+                        "existing-asset.stl": "existing.stl"
+                    }
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn project_tool_reads_foreground_state_and_handles_missing() {
+        let missing = FakeTransport::with_project(None);
+        let res = project_with_transport(&missing, "proj-missing").expect("missing ok");
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["exists"], json!(false));
+        assert_eq!(res["slicer_url"], json!("/slicer/p/proj-missing"));
+
+        let present = FakeTransport::with_project(Some(sample_foreground_project()));
+        let res = project_with_transport(&present, "ui-proj").expect("present ok");
+        assert_eq!(res["exists"], json!(true));
+        assert_eq!(res["revision"], json!(7));
+        assert_eq!(res["printer"], json!("Bambu Lab P1S"));
+        assert_eq!(res["process"], json!("0.16mm Optimal"));
+        assert_eq!(res["dirty"]["process"]["sparse_infill_density"], json!("25%"));
+        assert_eq!(res["objects"][0]["instances"][0]["x"], json!(80));
+        assert_eq!(res["objects"][0]["rotX"], json!(90));
+    }
+
+    #[test]
+    fn sync_project_preserves_existing_settings_and_transforms() {
+        let fake = FakeTransport::with_project(Some(sample_foreground_project()));
+        let overrides = SliceOverrides {
+            printer: None,
+            process: None,
+            settings: Some(json_map(json!({ "layer_height": 0.12 }))),
+        };
+        let req = ProjectSyncRequest {
+            project_id: "ui-proj",
+            model_name: "updated",
+            ext: "stl",
+            asset_key: "updated-new.stl",
+            bytes: b"solid updated",
+            session_id: "sess-1",
+            overrides: &overrides,
+        };
+
+        sync_project(&fake, &req).expect("sync");
+        let body = fake.captured_project_body.borrow().clone().expect("body");
+        assert_eq!(body["expectedRevision"], json!(7));
+        assert_eq!(body["record"]["doc"]["printer"], json!("Bambu Lab P1S"));
+        assert_eq!(body["record"]["doc"]["process"], json!("0.16mm Optimal"));
+        assert_eq!(
+            body["record"]["doc"]["dirty"]["process"]["sparse_infill_density"],
+            json!("25%")
+        );
+        assert_eq!(
+            body["record"]["doc"]["dirty"]["process"]["layer_height"],
+            json!(0.12)
+        );
+        assert_eq!(
+            body["record"]["doc"]["dirty"]["machine"]["nozzle_diameter"],
+            json!([0.4])
+        );
+        assert_eq!(body["record"]["doc"]["objects"][0]["rotX"], json!(90));
+        assert_eq!(body["record"]["doc"]["objects"][0]["extruder"], json!(2));
+        assert_eq!(
+            body["record"]["doc"]["objects"][0]["instances"][0]["x"],
+            json!(80)
+        );
+        assert_eq!(
+            body["record"]["doc"]["objects"][0]["source"],
+            json!("updated-new.stl")
+        );
+        assert!(body["record"]["doc"]["files"].get("existing-asset.stl").is_none());
+        assert_eq!(
+            body["record"]["doc"]["files"]["updated-new.stl"],
+            json!("updated.stl")
+        );
+    }
+
+    #[test]
+    fn slice_ui_target_inherits_foreground_settings_and_slices_existing_plate() {
+        let mut fake = FakeTransport::with_project(Some(sample_foreground_project()));
+        fake.assets
+            .insert("existing-asset.stl".to_string(), b"solid existing".to_vec());
+        let args = json_map(json!({
+            "project_id": "ui-proj",
+            "target": "ui",
+            "settings": { "wall_loops": 3 }
+        }));
+
+        let res = slice_with_transport(&fake, None, &args).expect("slice foreground plate");
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["project_id"], json!("ui-proj"));
+
+        let spec = fake.captured_slice_spec.borrow().clone().expect("spec");
+        assert_eq!(spec["printer"], json!("Bambu Lab P1S"));
+        assert_eq!(spec["process"], json!("0.16mm Optimal"));
+        assert_eq!(spec["settings"]["sparse_infill_density"], json!("25%"));
+        assert_eq!(spec["settings"]["wall_loops"], json!(3));
+        assert_eq!(spec["files"][0]["name"], json!("existing.stl"));
+
+        let body = fake.captured_project_body.borrow().clone().expect("body");
+        assert_eq!(body["record"]["doc"]["objects"][0]["source"], json!("existing-asset.stl"));
+        assert_eq!(body["record"]["doc"]["dirty"]["process"]["wall_loops"], json!(3));
+        assert_eq!(
+            body["record"]["doc"]["dirty"]["process"]["sparse_infill_density"],
+            json!("25%")
+        );
     }
 
     #[test]
@@ -583,12 +923,13 @@ mod tests {
         assert!(res.get("sync_warning").is_none());
 
         let steps = fake.steps.borrow().clone();
-        assert_eq!(steps[0], "upload");
-        assert!(steps[1].starts_with("put_asset:ui-proj-deadbeef1234.stl"));
-        assert!(steps[2].starts_with("lease:ui-proj:"));
-        assert_eq!(steps[3], "get_project:ui-proj");
-        assert!(steps[4].starts_with("put_project:ui-proj:"));
-        assert_eq!(steps[5], "slice");
+        assert_eq!(steps[0], "get_project:ui-proj");
+        assert_eq!(steps[1], "upload");
+        assert!(steps[2].starts_with("put_asset:ui-proj-deadbeef1234.stl"));
+        assert!(steps[3].starts_with("lease:ui-proj:"));
+        assert_eq!(steps[4], "get_project:ui-proj");
+        assert!(steps[5].starts_with("put_project:ui-proj:"));
+        assert_eq!(steps[6], "slice");
 
         let spec = fake.captured_slice_spec.borrow().clone().expect("spec");
         assert_eq!(spec["printer"], json!("X1C"));

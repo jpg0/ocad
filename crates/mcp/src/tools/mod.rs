@@ -61,6 +61,7 @@ pub fn dispatch(
         "read_chat" => projects::read_chat(renderer, args).map(ToolResult::json),
         "search_chats" => projects::search_chats(renderer, args).map(ToolResult::json),
         "slicer_status" => pancake::status(args).map(ToolResult::json),
+        "slicer_project" => pancake::project(args).map(ToolResult::json),
         "slicer_slice" => pancake::slice(renderer, args).map(ToolResult::json),
         "slicer_inspect" => pancake::inspect(args).map(ToolResult::json),
         "slicer_render" => pancake::render(args),
@@ -449,8 +450,18 @@ pub fn list(deg: f64) -> Value {
             )
         ),
         tool(
+            "slicer_project",
+            "Read the current foreground PancakeSlicer project state: objects on the build plate (with transforms and source assets), active printer and process profiles, dirty setting overrides, and filaments.",
+            plain_schema(
+                json!({
+                    "project_id": { "type": "string", "description": "Optional PancakeSlicer project ID (defaults to PANCAKE_PROJECT_ID)." }
+                }),
+                vec![]
+            )
+        ),
+        tool(
             "slicer_slice",
-            "Slice an OCAD/OpenSCAD model (rendered to binary STL or STEP) or an already-uploaded sha256 using PancakeSlicer and wait for the job to finish. Defaults to `target: \"ui\"`, which also syncs the model and printer/process/settings overrides to the foreground PancakeSlicer project; use `target: \"headless\"` only for an isolated background slice.",
+            "Slice an OCAD/OpenSCAD model (rendered to binary STL or STEP), an already-uploaded sha256, or the current foreground plate (when `model`, `source`, and `sha256` are omitted with `target: \"ui\"`) using PancakeSlicer and wait for the job to finish. Defaults to `target: \"ui\"`, which inherits foreground printer/process/settings unless overridden and merges updates non-destructively into the foreground PancakeSlicer project; use `target: \"headless\"` only for an isolated background slice.",
             schema(
                 json!({
                     "target": { "type": "string", "enum": ["ui", "headless"], "description": "Use \"ui\" (default) to apply the model and overrides to the foreground PancakeSlicer session, or \"headless\" for an isolated background slice." },
