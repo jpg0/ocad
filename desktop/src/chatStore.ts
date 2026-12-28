@@ -101,7 +101,12 @@ export function reduceChatEvent(
     case "tool":
       next.messages = [
         ...state.messages,
-        { role: "tool", text: `Tool: ${event.name}` },
+        {
+          role: "tool",
+          text: `Tool: ${event.name}`,
+          toolName: event.name,
+          toolInput: event.input,
+        },
       ];
       if (
         event.name.endsWith("slicer_slice") ||

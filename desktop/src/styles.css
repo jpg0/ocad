@@ -887,12 +887,92 @@ button.slicer-btn {
 
 .chat-msg.tool {
   align-self: flex-start;
-  background: rgba(59, 130, 246, 0.1);
-  border: 1px solid rgba(59, 130, 246, 0.25);
-  color: #93c5fd;
-  font-family: "SF Mono", Menlo, monospace;
-  font-size: 11px;
-  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.3;
+  padding: 4px 9px 4px 5px;
+  white-space: nowrap;
+  max-width: 100%;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.chat-msg.tool:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-alt);
+}
+
+.chat-msg.tool + .chat-msg.tool {
+  margin-top: -3px;
+}
+
+.chat-tool-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.chat-tool-icon.ocad {
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+}
+
+.chat-tool-icon.slicer {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+.chat-tool-icon.printer {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+
+.chat-tool-icon.files {
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+}
+
+.chat-tool-icon.web {
+  background: rgba(6, 182, 212, 0.16);
+  color: #22d3ee;
+}
+
+.chat-tool-icon.generic {
+  background: rgba(148, 163, 184, 0.12);
+  color: #94a3b8;
+}
+
+.chat-tool-body {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.chat-tool-task {
+  color: var(--text);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-tool-meta {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 .chat-msg.error {

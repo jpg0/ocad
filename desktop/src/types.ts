@@ -127,6 +127,8 @@ export type ChatEvent =
 export interface ChatMessage {
   role: "user" | "assistant" | "tool" | "error" | "note";
   text: string;
+  toolName?: string;
+  toolInput?: Record<string, unknown>;
 }
 
 export interface ChatThread {

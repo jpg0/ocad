@@ -10,6 +10,7 @@ import {
 import { CodeEditor } from "./editor";
 import { ApiError, HttpApiClient, type ApiClient } from "./ipc";
 import { renderMarkdown } from "./markdown";
+import { describeToolCall, renderToolMessage } from "./toolDisplay";
 import { escapeHtml, ModalHost } from "./modals";
 import { SlicerController } from "./slicerController";
 import type {
@@ -1482,6 +1483,10 @@ class OcadWebApp {
       el.className = `chat-msg ${msg.role}`;
       if (msg.role === "assistant") {
         el.appendChild(renderMarkdown(msg.text));
+      } else if (msg.role === "tool") {
+        const info = describeToolCall(msg.text, msg.toolName, msg.toolInput);
+        el.title = info.rawName;
+        el.appendChild(renderToolMessage(info));
       } else {
         el.textContent = msg.text;
       }
