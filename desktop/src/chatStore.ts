@@ -105,7 +105,10 @@ export function reduceChatEvent(
       ];
       if (
         event.name.endsWith("slicer_slice") ||
-        event.name.endsWith("slicer_send_to_plate")
+        event.name.endsWith("slicer_send_to_plate") ||
+        event.name.endsWith("slicer_settings") ||
+        event.name.endsWith("slicer_filaments") ||
+        event.name.endsWith("slicer_objects")
       ) {
         if (event.input?.target !== "headless") {
           effects.push({

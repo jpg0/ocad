@@ -41,6 +41,9 @@ const FORWARDED_TOOL_INPUT_SUFFIXES: &[&str] = &[
     "set_viewport",
     "slicer_slice",
     "slicer_send_to_plate",
+    "slicer_settings",
+    "slicer_filaments",
+    "slicer_objects",
 ];
 
 fn should_forward_tool_input(tool_name: &str) -> bool {
@@ -518,7 +521,10 @@ fn handle_stream_line(
                                     if let Some(input) = item.get("input") {
                                         let mut enriched = input.clone();
                                         if (name.ends_with("slicer_slice")
-                                            || name.ends_with("slicer_send_to_plate"))
+                                            || name.ends_with("slicer_send_to_plate")
+                                            || name.ends_with("slicer_settings")
+                                            || name.ends_with("slicer_filaments")
+                                            || name.ends_with("slicer_objects"))
                                             && enriched
                                                 .get("target")
                                                 .and_then(Value::as_str)
@@ -739,7 +745,7 @@ pub async fn send_chat_handler(
             .and_then(|p| p.pancake_project_id)
             .unwrap_or_else(|| format!("ocad-{}", crate::pancake::sanitize_id(&project_bg)));
         let sys_prompt = format!(
-            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). The foreground PancakeSlicer project ID is `{pancake_project_id}`. Call `slicer_project` to inspect the current foreground plate, printer, process, and settings before assuming what is loaded. Prefer the UI session (`target: \"ui\"`, the default) when calling `slicer_slice` or `slicer_send_to_plate`; `slicer_slice` inherits foreground printer/process/settings unless overridden, merges updates non-destructively, and can re-slice the current foreground plate directly when `model`, `source`, and `sha256` are omitted. Use `target: \"headless\"` only when you intentionally want an isolated background run without changing the user's foreground model. Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
+            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). The foreground PancakeSlicer project ID is `{pancake_project_id}`. Call `slicer_project` to inspect the current foreground plate, printer, process, filaments, and settings before assuming what is loaded. Use `slicer_settings` to switch printer/process profiles or edit/reset process and machine settings, `slicer_filaments` to edit filament slots, filament overrides, or extruder assignments, and `slicer_objects` to transform, clone, rename, remove, or apply per-object settings to models on the plate. Prefer the UI session (`target: \"ui\"`, the default) when calling `slicer_slice` or `slicer_send_to_plate`; `slicer_slice` inherits foreground printer/process/filaments/settings unless overridden, merges updates non-destructively, and can re-slice the current foreground plate directly when `model`, `source`, and `sha256` are omitted. Use `target: \"headless\"` only when you intentionally want an isolated background run without changing the user's foreground model. Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
             project_dir.display()
         );
 

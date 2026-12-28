@@ -8,7 +8,11 @@ use crate::pancake::client::{
     slice_id, PancakeClient, PancakeTransport, ProjectSyncRequest, SliceOverrides,
 };
 use crate::pancake::http::url_encode;
-use crate::pancake::sync::{extract_foreground_state, project_revision};
+use crate::pancake::sync::{
+    extract_foreground_state, project_revision, update_project_filaments, update_project_objects,
+    update_project_settings, FilamentUpdateRequest, ObjectAction, ObjectExtruderAssignment,
+    ObjectSelector, ObjectUpdateRequest, SettingsUpdateRequest,
+};
 use crate::tools::{backend, boolean, integer, optional_number, RenderedImage, ToolResult};
 
 const DEFAULT_SLICE_DEG: f64 = 2.0;
@@ -228,6 +232,14 @@ fn project_with_transport<T: PancakeTransport + ?Sized>(
         .and_then(|d| d.get("filamentEdits"))
         .cloned()
         .unwrap_or_else(|| json!({}));
+    let project_materials = doc
+        .and_then(|d| d.get("projectMaterials"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let project_slot_values = doc
+        .and_then(|d| d.get("projectSlotValues"))
+        .cloned()
+        .unwrap_or(Value::Null);
     let objects = doc
         .and_then(|d| d.get("objects"))
         .cloned()
@@ -251,8 +263,415 @@ fn project_with_transport<T: PancakeTransport + ?Sized>(
         "dirty": dirty,
         "filaments": filaments,
         "filament_edits": filament_edits,
+        "project_materials": project_materials,
+        "project_slot_values": project_slot_values,
         "objects": objects,
         "files": files,
+    }))
+}
+
+pub fn filaments(args: &Map<String, Value>) -> Result<Value> {
+    let client = PancakeClient::connect()?;
+    let project_id = optional_str(args, "project_id")
+        .map(str::to_string)
+        .or_else(env_project_id)
+        .context("missing `project_id` and PANCAKE_PROJECT_ID is not set")?;
+    filaments_with_transport(&client, &project_id, args)
+}
+
+fn parse_filament_update_request(args: &Map<String, Value>) -> Result<FilamentUpdateRequest> {
+    let filaments = match args.get("filaments") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let name = item
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .context("`filaments` must be an array of non-empty profile name strings")?;
+                out.push(name.to_string());
+            }
+            Some(out)
+        }
+        Some(_) => bail!("`filaments` must be an array of strings"),
+    };
+
+    let slot = match args.get("slot") {
+        None | Some(Value::Null) => None,
+        Some(val) => {
+            let n = val
+                .as_u64()
+                .context("`slot` must be a positive 1-based integer")?;
+            if n == 0 {
+                bail!("`slot` is 1-based and must be >= 1");
+            }
+            Some(n as usize)
+        }
+    };
+
+    let profile = optional_str(args, "profile").map(str::to_string);
+    let slot_settings = match args.get("settings") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => Some(map.clone()),
+        Some(_) => bail!("`settings` must be a JSON object"),
+    };
+
+    if (profile.is_some() || slot_settings.is_some()) && slot.is_none() {
+        bail!("`profile` and `settings` require `slot` (1-based filament slot index)");
+    }
+
+    let filament_edits = match args.get("filament_edits") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => Some(map.clone()),
+        Some(_) => bail!("`filament_edits` must be a JSON object"),
+    };
+
+    let replace_edits = boolean(args, "replace_edits", false)?;
+
+    let mut assignments = Vec::new();
+    if let Some(raw_assignments) = args.get("assignments") {
+        if !raw_assignments.is_null() {
+            let items = raw_assignments
+                .as_array()
+                .context("`assignments` must be an array")?;
+            for item in items {
+                let obj = item
+                    .as_object()
+                    .context("each entry in `assignments` must be an object")?;
+                let extruder = obj
+                    .get("extruder")
+                    .and_then(Value::as_u64)
+                    .filter(|&n| n >= 1)
+                    .context("each assignment requires a 1-based integer `extruder` >= 1")?;
+                let target = match obj.get("object") {
+                    None | Some(Value::Null) => ObjectSelector::All,
+                    Some(Value::Number(n)) => {
+                        let id = n
+                            .as_u64()
+                            .context("assignment `object` numeric id must be a non-negative integer")?;
+                        ObjectSelector::Id(id)
+                    }
+                    Some(Value::String(s)) if !s.trim().is_empty() => {
+                        ObjectSelector::Name(s.trim().to_string())
+                    }
+                    Some(_) => bail!("assignment `object` must be an object id integer or name string"),
+                };
+                assignments.push(ObjectExtruderAssignment { target, extruder });
+            }
+        }
+    }
+
+    if filaments.is_none()
+        && profile.is_none()
+        && slot_settings.is_none()
+        && filament_edits.is_none()
+        && assignments.is_empty()
+    {
+        bail!(
+            "specify at least one of `filaments`, `slot` with `profile`/`settings`, `filament_edits`, or `assignments`"
+        );
+    }
+
+    Ok(FilamentUpdateRequest {
+        filaments,
+        slot,
+        profile,
+        slot_settings,
+        filament_edits,
+        replace_edits,
+        assignments,
+    })
+}
+
+fn filaments_with_transport<T: PancakeTransport + ?Sized>(
+    transport: &T,
+    project_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value> {
+    let req = parse_filament_update_request(args)?;
+    let session_id = format!("ocad-mcp-{}", unique_stamp());
+    let updated = update_project_filaments(transport, project_id, &session_id, &req)?;
+
+    let doc = updated.get("record").and_then(|r| r.get("doc"));
+    let filaments = doc
+        .and_then(|d| d.get("projectPresets"))
+        .and_then(|p| p.get("filaments"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let filament_edits = doc
+        .and_then(|d| d.get("filamentEdits"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let objects: Vec<Value> = doc
+        .and_then(|d| d.get("objects"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|obj| {
+                    json!({
+                        "id": obj.get("id").cloned().unwrap_or(Value::Null),
+                        "name": obj.get("name").cloned().unwrap_or(Value::Null),
+                        "extruder": obj.get("extruder").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(json!({
+        "ok": true,
+        "project_id": project_id,
+        "slicer_url": format!("/slicer/p/{project_id}"),
+        "filaments": filaments,
+        "filament_edits": filament_edits,
+        "objects": objects,
+    }))
+}
+
+fn parse_string_list(args: &Map<String, Value>, key: &str) -> Result<Vec<String>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let s = item
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .with_context(|| format!("`{key}` must be an array of non-empty strings"))?;
+                out.push(s.to_string());
+            }
+            Ok(out)
+        }
+        Some(_) => bail!("`{key}` must be an array of strings"),
+    }
+}
+
+pub fn settings(args: &Map<String, Value>) -> Result<Value> {
+    let client = PancakeClient::connect()?;
+    let project_id = optional_str(args, "project_id")
+        .map(str::to_string)
+        .or_else(env_project_id)
+        .context("missing `project_id` and PANCAKE_PROJECT_ID is not set")?;
+    settings_with_transport(&client, &project_id, args)
+}
+
+fn settings_with_transport<T: PancakeTransport + ?Sized>(
+    transport: &T,
+    project_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value> {
+    let printer = optional_str(args, "printer").map(str::to_string);
+    let process = optional_str(args, "process").map(str::to_string);
+    let process_settings = match args.get("settings").or_else(|| args.get("process_settings")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => Some(map.clone()),
+        Some(_) => bail!("`settings` must be a JSON object"),
+    };
+    let machine_settings = match args.get("machine_settings") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => Some(map.clone()),
+        Some(_) => bail!("`machine_settings` must be a JSON object"),
+    };
+    let unset_process = parse_string_list(args, "unset")?;
+    let unset_machine = parse_string_list(args, "unset_machine")?;
+    let reset_process = boolean(args, "reset_process", false)?;
+    let reset_machine = boolean(args, "reset_machine", false)?;
+    let plate_index = match args.get("plate_index") {
+        None | Some(Value::Null) => None,
+        Some(val) => {
+            let n = val
+                .as_u64()
+                .filter(|&v| v >= 1)
+                .context("`plate_index` must be a 1-based integer >= 1")?;
+            Some(n)
+        }
+    };
+
+    if printer.is_none()
+        && process.is_none()
+        && process_settings.is_none()
+        && machine_settings.is_none()
+        && unset_process.is_empty()
+        && unset_machine.is_empty()
+        && !reset_process
+        && !reset_machine
+        && plate_index.is_none()
+    {
+        bail!(
+            "specify at least one of `printer`, `process`, `settings`, `machine_settings`, `unset`, `unset_machine`, `reset_process`, `reset_machine`, or `plate_index`"
+        );
+    }
+
+    let req = SettingsUpdateRequest {
+        printer,
+        process,
+        process_settings,
+        machine_settings,
+        unset_process,
+        unset_machine,
+        reset_process,
+        reset_machine,
+        plate_index,
+    };
+    let session_id = format!("ocad-mcp-{}", unique_stamp());
+    let updated = update_project_settings(transport, project_id, &session_id, &req)?;
+
+    let doc = updated.get("record").and_then(|r| r.get("doc"));
+    Ok(json!({
+        "ok": true,
+        "project_id": project_id,
+        "slicer_url": format!("/slicer/p/{project_id}"),
+        "printer": doc.and_then(|d| d.get("printer")).cloned().unwrap_or(Value::Null),
+        "process": doc.and_then(|d| d.get("process")).cloned().unwrap_or(Value::Null),
+        "plate_index": doc.and_then(|d| d.get("plateIndex")).cloned().unwrap_or(Value::Null),
+        "dirty": doc.and_then(|d| d.get("dirty")).cloned().unwrap_or_else(|| json!({ "machine": {}, "process": {} })),
+    }))
+}
+
+pub fn objects(args: &Map<String, Value>) -> Result<Value> {
+    let client = PancakeClient::connect()?;
+    let project_id = optional_str(args, "project_id")
+        .map(str::to_string)
+        .or_else(env_project_id)
+        .context("missing `project_id` and PANCAKE_PROJECT_ID is not set")?;
+    objects_with_transport(&client, &project_id, args)
+}
+
+fn parse_scale(args: &Map<String, Value>) -> Result<Option<[f64; 3]>> {
+    match args.get("scale") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let s = n.as_f64().context("`scale` must be a finite number")?;
+            if !s.is_finite() || s <= 0.0 {
+                bail!("`scale` must be positive");
+            }
+            Ok(Some([s, s, s]))
+        }
+        Some(Value::Array(arr)) if arr.len() == 3 => {
+            let mut out = [1.0; 3];
+            for (idx, item) in arr.iter().enumerate() {
+                let s = item
+                    .as_f64()
+                    .context("`scale` elements must be positive numbers")?;
+                if !s.is_finite() || s <= 0.0 {
+                    bail!("`scale` elements must be positive");
+                }
+                out[idx] = s;
+            }
+            Ok(Some(out))
+        }
+        Some(_) => bail!("`scale` must be a positive number or [sx, sy, sz]"),
+    }
+}
+
+fn objects_with_transport<T: PancakeTransport + ?Sized>(
+    transport: &T,
+    project_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value> {
+    let action_name = required_str(args, "action")?;
+    let target = match args.get("object") {
+        None | Some(Value::Null) => ObjectSelector::All,
+        Some(Value::Number(n)) => {
+            let id = n
+                .as_u64()
+                .context("`object` numeric id must be a non-negative integer")?;
+            ObjectSelector::Id(id)
+        }
+        Some(Value::String(s)) if !s.trim().is_empty() => ObjectSelector::Name(s.trim().to_string()),
+        Some(_) => bail!("`object` must be an object id integer or name string"),
+    };
+    let instance_id = match args.get("instance_id") {
+        None | Some(Value::Null) => None,
+        Some(val) => Some(
+            val.as_u64()
+                .context("`instance_id` must be a non-negative integer")?,
+        ),
+    };
+
+    let action = match action_name {
+        "transform" => {
+            let x = optional_number(args, "x")?;
+            let y = optional_number(args, "y")?;
+            let rot_x = optional_number(args, "rot_x")?;
+            let rot_y = optional_number(args, "rot_y")?;
+            let rot_z = optional_number(args, "rot_z")?;
+            let scale = parse_scale(args)?;
+            if x.is_none()
+                && y.is_none()
+                && rot_x.is_none()
+                && rot_y.is_none()
+                && rot_z.is_none()
+                && scale.is_none()
+            {
+                bail!("action \"transform\" requires at least one of x, y, rot_x, rot_y, rot_z, or scale");
+            }
+            ObjectAction::Transform {
+                x,
+                y,
+                rot_x,
+                rot_y,
+                rot_z,
+                scale,
+            }
+        }
+        "set_settings" => {
+            let settings = match args.get("settings") {
+                None | Some(Value::Null) => Map::new(),
+                Some(Value::Object(map)) => map.clone(),
+                Some(_) => bail!("`settings` must be a JSON object"),
+            };
+            let unset = parse_string_list(args, "unset")?;
+            let replace = boolean(args, "replace", false)?;
+            if settings.is_empty() && unset.is_empty() && !replace {
+                bail!("action \"set_settings\" requires `settings`, `unset`, or `replace: true`");
+            }
+            ObjectAction::SetSettings {
+                settings,
+                unset,
+                replace,
+            }
+        }
+        "clone" => {
+            let count = integer(args, "count", 1)?;
+            if count == 0 {
+                bail!("`count` must be >= 1");
+            }
+            let spacing_x = optional_number(args, "spacing_x")?.unwrap_or(25.0);
+            let spacing_y = optional_number(args, "spacing_y")?.unwrap_or(0.0);
+            ObjectAction::Clone {
+                count,
+                spacing_x,
+                spacing_y,
+            }
+        }
+        "remove" => ObjectAction::Remove,
+        "rename" => {
+            let name = required_str(args, "name")?.to_string();
+            ObjectAction::Rename { name }
+        }
+        other => bail!(
+            "unknown slicer_objects action {other:?}; expected transform, set_settings, clone, remove, or rename"
+        ),
+    };
+
+    let req = ObjectUpdateRequest {
+        target,
+        instance_id,
+        action,
+    };
+    let session_id = format!("ocad-mcp-{}", unique_stamp());
+    let (updated, matched) = update_project_objects(transport, project_id, &session_id, &req)?;
+
+    let doc = updated.get("record").and_then(|r| r.get("doc"));
+    Ok(json!({
+        "ok": true,
+        "project_id": project_id,
+        "slicer_url": format!("/slicer/p/{project_id}"),
+        "matched": matched,
+        "objects": doc.and_then(|d| d.get("objects")).cloned().unwrap_or_else(|| json!([])),
     }))
 }
 
@@ -360,6 +779,9 @@ fn slice_with_transport<T: PancakeTransport + ?Sized>(
         if let Some(ref process) = fg.process {
             spec.insert("process".to_string(), Value::String(process.clone()));
         }
+        if !fg.filaments.is_empty() {
+            spec.insert("filaments".to_string(), json!(fg.filaments));
+        }
         if !fg.process_settings.is_empty() {
             spec.insert(
                 "settings".to_string(),
@@ -392,6 +814,7 @@ fn slice_with_transport<T: PancakeTransport + ?Sized>(
     let overrides = SliceOverrides::from_args(args);
     let has_overrides = overrides.printer.is_some()
         || overrides.process.is_some()
+        || overrides.filaments.is_some()
         || overrides.settings.as_ref().is_some_and(|m| !m.is_empty());
 
     let mut sync_warning: Option<String> = None;
@@ -780,6 +1203,7 @@ mod tests {
         let overrides = SliceOverrides {
             printer: None,
             process: None,
+            filaments: None,
             settings: Some(json_map(json!({ "layer_height": 0.12 }))),
         };
         let req = ProjectSyncRequest {
@@ -844,6 +1268,7 @@ mod tests {
         let spec = fake.captured_slice_spec.borrow().clone().expect("spec");
         assert_eq!(spec["printer"], json!("Bambu Lab P1S"));
         assert_eq!(spec["process"], json!("0.16mm Optimal"));
+        assert_eq!(spec["filaments"], json!(["Generic PLA"]));
         assert_eq!(spec["settings"]["sparse_infill_density"], json!("25%"));
         assert_eq!(spec["settings"]["wall_loops"], json!(3));
         assert_eq!(spec["files"][0]["name"], json!("existing.stl"));
@@ -864,6 +1289,7 @@ mod tests {
         let overrides = SliceOverrides {
             printer: Some("P1S".to_string()),
             process: Some("0.20mm".to_string()),
+            filaments: None,
             settings: Some(json_map(json!({ "infill": 20 }))),
         };
         let req = ProjectSyncRequest {
@@ -975,6 +1401,180 @@ mod tests {
         assert_eq!(res["project_id"], json!("plate-1"));
         assert_eq!(res["asset_key"], json!("part-1.stl"));
         assert!(res["warning"].as_str().unwrap_or("").contains("bad schema"));
+    }
+
+    #[test]
+    fn filaments_tool_edits_slots_merges_overrides_and_assigns_extruder() {
+        let fake = FakeTransport::with_project(Some(sample_foreground_project()));
+        let args = json_map(json!({
+            "slot": 1,
+            "profile": "Bambu PLA Basic @BBL X1C",
+            "settings": { "nozzle_temperature": ["220"] },
+            "assignments": [{ "object": 1, "extruder": 1 }]
+        }));
+
+        let res = filaments_with_transport(&fake, "ui-proj", &args).expect("filaments update");
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["project_id"], json!("ui-proj"));
+        assert_eq!(res["filaments"], json!(["Bambu PLA Basic @BBL X1C"]));
+        assert_eq!(res["filament_edits"]["0"]["color"], json!("#ff0000"));
+        assert_eq!(
+            res["filament_edits"]["0"]["nozzle_temperature"],
+            json!(["220"])
+        );
+        assert_eq!(res["objects"][0]["extruder"], json!(1));
+
+        let body = fake.captured_project_body.borrow().clone().expect("body");
+        assert_eq!(body["expectedRevision"], json!(7));
+        assert_eq!(body["record"]["doc"]["printer"], json!("Bambu Lab P1S"));
+        assert_eq!(body["record"]["doc"]["objects"][0]["rotX"], json!(90));
+    }
+
+    #[test]
+    fn filaments_tool_replaces_filaments_and_edits_when_requested() {
+        let fake = FakeTransport::with_project(Some(sample_foreground_project()));
+        let args = json_map(json!({
+            "filaments": ["Generic PLA", "Generic PETG"],
+            "filament_edits": { "1": { "filament_colour": ["#00ff00"] } },
+            "replace_edits": true,
+            "assignments": [{ "object": "existing.stl", "extruder": 2 }]
+        }));
+
+        let res = filaments_with_transport(&fake, "ui-proj", &args).expect("replace filaments");
+        assert_eq!(res["filaments"], json!(["Generic PLA", "Generic PETG"]));
+        assert!(res["filament_edits"].get("0").is_none());
+        assert_eq!(
+            res["filament_edits"]["1"]["filament_colour"],
+            json!(["#00ff00"])
+        );
+        assert_eq!(res["objects"][0]["extruder"], json!(2));
+    }
+
+    #[test]
+    fn filaments_tool_validates_inputs() {
+        let fake = FakeTransport::with_project(Some(sample_foreground_project()));
+        assert!(filaments_with_transport(&fake, "ui-proj", &Map::new()).is_err());
+        assert!(filaments_with_transport(
+            &fake,
+            "ui-proj",
+            &json_map(json!({ "profile": "Generic PLA" }))
+        )
+        .is_err());
+        assert!(filaments_with_transport(
+            &fake,
+            "ui-proj",
+            &json_map(json!({ "slot": 0, "profile": "Generic PLA" }))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn settings_tool_switches_profiles_merges_and_resets_dirty_overrides() {
+        let fake = FakeTransport::with_project(Some(sample_foreground_project()));
+        let args = json_map(json!({
+            "printer": "Bambu Lab X1C",
+            "settings": { "wall_loops": 4 },
+            "unset": ["layer_height"],
+            "machine_settings": { "bed_mesh_min": [0, 0] },
+            "plate_index": 2
+        }));
+
+        let res = settings_with_transport(&fake, "ui-proj", &args).expect("settings update");
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["printer"], json!("Bambu Lab X1C"));
+        assert_eq!(res["process"], json!("0.16mm Optimal"));
+        assert_eq!(res["plate_index"], json!(2));
+        assert_eq!(res["dirty"]["process"]["sparse_infill_density"], json!("25%"));
+        assert_eq!(res["dirty"]["process"]["wall_loops"], json!(4));
+        assert!(res["dirty"]["process"].get("layer_height").is_none());
+        assert_eq!(res["dirty"]["machine"]["bed_mesh_min"], json!([0, 0]));
+        assert_eq!(res["dirty"]["machine"]["nozzle_diameter"], json!([0.4]));
+
+        let reset_args = json_map(json!({ "reset_process": true, "reset_machine": true }));
+        let res2 = settings_with_transport(&fake, "ui-proj", &reset_args).expect("reset");
+        assert_eq!(res2["dirty"]["process"], json!({}));
+        assert_eq!(res2["dirty"]["machine"], json!({}));
+    }
+
+    #[test]
+    fn objects_tool_transforms_overrides_clones_renames_and_removes() {
+        let fake = FakeTransport::with_project(Some(sample_foreground_project()));
+
+        let res = objects_with_transport(
+            &fake,
+            "ui-proj",
+            &json_map(json!({
+                "action": "transform",
+                "object": 1,
+                "x": 100,
+                "y": 110,
+                "rot_x": 0,
+                "rot_z": 180,
+                "scale": 1.5
+            })),
+        )
+        .expect("transform");
+        assert_eq!(res["matched"], json!(1));
+        assert_eq!(res["objects"][0]["rotX"], json!(0.0));
+        assert_eq!(res["objects"][0]["scale"], json!([1.5, 1.5, 1.5]));
+        assert_eq!(res["objects"][0]["instances"][0]["x"], json!(100.0));
+        assert_eq!(res["objects"][0]["instances"][0]["rotZ"], json!(180.0));
+
+        let res_cfg = objects_with_transport(
+            &fake,
+            "ui-proj",
+            &json_map(json!({
+                "action": "set_settings",
+                "object": "existing.stl",
+                "settings": { "sparse_infill_density": "40%" }
+            })),
+        )
+        .expect("set_settings");
+        assert_eq!(res_cfg["objects"][0]["settings"]["wall_loops"], json!(4));
+        assert_eq!(
+            res_cfg["objects"][0]["settings"]["sparse_infill_density"],
+            json!("40%")
+        );
+
+        let res_clone = objects_with_transport(
+            &fake,
+            "ui-proj",
+            &json_map(json!({
+                "action": "clone",
+                "object": 1,
+                "count": 2,
+                "spacing_x": 30
+            })),
+        )
+        .expect("clone");
+        assert_eq!(res_clone["objects"][0]["instances"].as_array().unwrap().len(), 3);
+        assert_eq!(res_clone["objects"][0]["instances"][1]["x"], json!(110.0));
+        assert_eq!(res_clone["objects"][0]["instances"][2]["x"], json!(140.0));
+
+        let res_rename = objects_with_transport(
+            &fake,
+            "ui-proj",
+            &json_map(json!({
+                "action": "rename",
+                "object": 1,
+                "name": "bracket.stl"
+            })),
+        )
+        .expect("rename");
+        assert_eq!(res_rename["objects"][0]["name"], json!("bracket.stl"));
+
+        let res_remove = objects_with_transport(
+            &fake,
+            "ui-proj",
+            &json_map(json!({
+                "action": "remove",
+                "object": 1
+            })),
+        )
+        .expect("remove");
+        assert_eq!(res_remove["objects"].as_array().unwrap().len(), 0);
+        let body = fake.captured_project_body.borrow().clone().expect("body");
+        assert_eq!(body["record"]["doc"]["files"], json!({}));
     }
 
     #[test]
