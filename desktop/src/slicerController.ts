@@ -30,6 +30,11 @@ export class SlicerController {
   private slicerUrlByProject = new Map<string, string>();
   private pendingAutoSliceSync = new Map<string, SlicerOverrides>();
   private slicerSyncInFlight = false;
+  private localSyncProjectId: string | null = null;
+  private suppressEchoByProject = new Map<
+    string,
+    { url: string; expiresAt: number }
+  >();
   private autoSliceAttempt = 0;
   private currentSlicerUrl = "";
 
@@ -108,10 +113,15 @@ export class SlicerController {
     if (!pancakeConfigured) return false;
     if (this.slicerSyncInFlight) return false;
     if (!project || !filePath || !isEditable) return false;
+    if (this.pendingAutoSliceSync.has(project.id)) return false;
     if (project.pancake_project_id || this.slicerUrlByProject.has(project.id)) {
       return false;
     }
     return true;
+  }
+
+  hasPendingAutoSliceSync(projectId: string): boolean {
+    return this.pendingAutoSliceSync.has(projectId);
   }
 
   queuePendingAutoSliceSync(projectId: string, overrides: SlicerOverrides): void {
@@ -168,9 +178,27 @@ export class SlicerController {
     this.lastSentSourceByFile.delete(sourceKey(projectId, filePath));
   }
 
+  shouldReloadFrameOnSlicerUpdated(
+    projectId: string,
+    slicerUrl: string
+  ): boolean {
+    if (this.localSyncProjectId === projectId) {
+      return false;
+    }
+    const echo = this.suppressEchoByProject.get(projectId);
+    if (echo) {
+      this.suppressEchoByProject.delete(projectId);
+      if (echo.url === slicerUrl && Date.now() <= echo.expiresAt) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   deleteProject(projectId: string): void {
     this.slicerUrlByProject.delete(projectId);
     this.pendingAutoSliceSync.delete(projectId);
+    this.suppressEchoByProject.delete(projectId);
     const prefix = `${projectId}:`;
     for (const key of this.lastSentSourceByFile.keys()) {
       if (key.startsWith(prefix)) {
@@ -189,6 +217,7 @@ export class SlicerController {
   ): Promise<SendToSlicerResult | null> {
     if (this.slicerSyncInFlight) return null;
     this.slicerSyncInFlight = true;
+    this.localSyncProjectId = req.projectId;
     callbacks.onStateChange?.();
     try {
       await callbacks.beforeSend?.();
@@ -203,9 +232,16 @@ export class SlicerController {
         settings: req.overrides?.settings,
       });
       this.recordSent(req.projectId, req.filePath, req.source, res.slicer_url);
+      if (res.pancake_project_id) {
+        this.suppressEchoByProject.set(req.projectId, {
+          url: res.slicer_url,
+          expiresAt: Date.now() + 5000,
+        });
+      }
       return res;
     } finally {
       this.slicerSyncInFlight = false;
+      this.localSyncProjectId = null;
       callbacks.onStateChange?.();
     }
   }

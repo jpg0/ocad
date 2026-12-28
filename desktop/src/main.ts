@@ -1157,9 +1157,23 @@ class OcadWebApp {
     }
   }
 
+  private navigateSlicerFrame(url: string): void {
+    const targetHref = new URL(url, window.location.origin).href;
+    if (this.slicerFrame.src === targetHref) {
+      try {
+        if (this.slicerFrame.contentWindow) {
+          this.slicerFrame.contentWindow.location.reload();
+          return;
+        }
+      } catch {
+      }
+    }
+    this.slicerFrame.src = url;
+  }
+
   private reloadSlicerFrame(): void {
     const url = this.slicer.activeUrl || "/slicer/";
-    this.slicerFrame.src = url;
+    this.navigateSlicerFrame(url);
   }
 
   private updatePrintStripState(): void {
@@ -1294,7 +1308,7 @@ class OcadWebApp {
   private triggerSlicerAutoSlice(): void {
     const attempt = this.slicer.nextAutoSliceAttempt();
     const startPolling = (): void => {
-      const deadline = Date.now() + 15000;
+      const deadline = Date.now() + 20000;
       const tick = (): void => {
         if (!this.slicer.isCurrentAutoSliceAttempt(attempt)) return;
         if (Date.now() > deadline) {
@@ -1304,14 +1318,16 @@ class OcadWebApp {
         let doc: Document | null = null;
         try {
           doc = this.slicerFrame.contentDocument;
-        } catch {
+        } catch (err) {
+          this.log("warn", `Cannot access PancakeSlicer iframe: ${String(err)}`);
           return;
         }
         if (doc) {
           const buttons = Array.from(doc.querySelectorAll("button"));
           const sliceBtn = buttons.find((btn) => {
-            const label = btn.textContent?.trim();
-            return (label === "Slice plate" || label === "Slice") && !btn.disabled;
+            const label =
+              btn.textContent?.replace(/\s+/g, " ").trim().toLowerCase() ?? "";
+            return (label === "slice plate" || label === "slice") && !btn.disabled;
           });
           if (sliceBtn) {
             sliceBtn.click();
@@ -1372,13 +1388,15 @@ class OcadWebApp {
       if (this.docs.activeProjectId === projectId) {
         this.slicer.setCurrentUrl(res.slicer_url);
         this.sliceOpenTabLink.href = res.slicer_url;
-        if (autoSlice) {
-          this.triggerSlicerAutoSlice();
-        }
-        this.slicerFrame.src = res.slicer_url;
       }
       if (this.mode !== "slice") {
         this.setMode("slice");
+      }
+      if (this.docs.activeProjectId === projectId) {
+        if (autoSlice) {
+          this.triggerSlicerAutoSlice();
+        }
+        this.navigateSlicerFrame(res.slicer_url);
       }
       this.log(
         "info",
@@ -1393,6 +1411,18 @@ class OcadWebApp {
       this.slicerBtn.disabled = false;
       this.sliceResyncBtn.disabled = false;
       this.updateSlicerStaleUI();
+      const activeId = this.docs.activeProjectId;
+      if (
+        activeId &&
+        this.health.pancake_configured &&
+        !this.chat.get(activeId).streaming &&
+        this.slicer.hasPendingAutoSliceSync(activeId)
+      ) {
+        const pendingOverrides = this.slicer.consumePendingAutoSliceSync(activeId);
+        if (pendingOverrides !== undefined) {
+          void this.handleSendToSlicer(pendingOverrides, true);
+        }
+      }
     }
   }
 
@@ -1578,14 +1608,20 @@ class OcadWebApp {
           }
           break;
         case "triggerSlicerSync": {
+          if (
+            effect.projectId !== this.docs.activeProjectId ||
+            !this.health.pancake_configured
+          ) {
+            this.slicer.clearPendingAutoSliceSync(effect.projectId);
+            break;
+          }
+          if (this.slicer.isSyncInFlight) {
+            break;
+          }
           const pendingOverrides = this.slicer.consumePendingAutoSliceSync(
             effect.projectId
           );
-          if (
-            pendingOverrides !== undefined &&
-            effect.projectId === this.docs.activeProjectId &&
-            this.health.pancake_configured
-          ) {
+          if (pendingOverrides !== undefined) {
             void this.handleSendToSlicer(pendingOverrides, true);
           }
           break;
@@ -1650,7 +1686,14 @@ class OcadWebApp {
         );
         if (isActive) {
           this.sliceOpenTabLink.href = ev.slicer_url;
-          this.slicerFrame.src = ev.slicer_url;
+          if (
+            this.slicer.shouldReloadFrameOnSlicerUpdated(
+              ev.project,
+              ev.slicer_url
+            )
+          ) {
+            this.navigateSlicerFrame(ev.slicer_url);
+          }
           this.updateSlicerStaleUI();
         }
         break;
