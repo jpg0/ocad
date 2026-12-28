@@ -892,7 +892,16 @@ fn parse_models_list(value: &Value) -> Vec<ManyfoldModel> {
     } else {
         return Vec::new();
     };
-    items.iter().filter_map(parse_model).collect()
+    items
+        .iter()
+        .filter_map(|item| {
+            let mut model = parse_model(item)?;
+            if model.files.is_empty() {
+                model.files = extract_has_part_entries(item);
+            }
+            Some(model)
+        })
+        .collect()
 }
 
 fn parse_model(value: &Value) -> Option<ManyfoldModel> {
@@ -991,6 +1000,31 @@ fn extract_model_files(value: &Value) -> Vec<String> {
             .or_else(|| item.get("name"))
             .and_then(Value::as_str)
         {
+            if !name.is_empty() {
+                out.push(name.to_string());
+            }
+        } else if let Some(at_id) = item.get("@id").and_then(Value::as_str) {
+            if let Some(last) = trailing_path_segment(at_id) {
+                out.push(last.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn extract_has_part_entries(value: &Value) -> Vec<String> {
+    let Some(arr) = value.get("hasPart").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            if !s.is_empty() {
+                out.push(s.to_string());
+            }
+        } else if let Some(name) = extract_filename_from_file_payload(item) {
+            out.push(name);
+        } else if let Some(name) = item.get("name").and_then(Value::as_str) {
             if !name.is_empty() {
                 out.push(name.to_string());
             }
@@ -1796,5 +1830,25 @@ mod tests {
                 ("sub/part.ml".to_string(), "sub/part.stl".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn parse_models_list_counts_has_part_without_breaking_parse_model() {
+        let item = json!({
+            "@id": "/models/mf-1",
+            "public_id": "mf-1",
+            "name": "grinder-holder",
+            "slug": "grinder-holder",
+            "hasPart": [
+                { "@id": "/models/mf-1/model_files/101" },
+                { "@id": "/models/mf-1/model_files/102", "contentUrl": "/models/mf-1/raw/grinder-holder.ml" }
+            ]
+        });
+        let single = parse_model(&item).unwrap();
+        assert!(single.files.is_empty());
+
+        let listed = parse_models_list(&json!({ "member": [item] }));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].files, vec!["101", "grinder-holder.ml"]);
     }
 }

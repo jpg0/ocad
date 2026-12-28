@@ -2368,7 +2368,12 @@ class OcadWebApp {
         title.textContent = m.name;
         const sub = document.createElement("div");
         sub.className = "manyfold-item-sub";
-        sub.textContent = `${m.slug} · ${m.files.length} files`;
+        const meta: string[] = [];
+        if (m.slug) meta.push(m.slug);
+        if (m.files.length > 0) {
+          meta.push(`${m.files.length} ${m.files.length === 1 ? "file" : "files"}`);
+        }
+        sub.textContent = meta.join(" · ");
         info.appendChild(title);
         info.appendChild(sub);
 
