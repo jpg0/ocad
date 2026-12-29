@@ -42,9 +42,6 @@ const KNOWN_OCAD_TOOLS: Record<string, KnownTool> = {
   request_feature: { brand: "ocad", app: "OCAD", task: "Log feature request" },
   slicer_status: { brand: "slicer", app: "Slicer", task: "Check slicer status" },
   slicer_project: { brand: "slicer", app: "Slicer", task: "Inspect slicer plate" },
-  slicer_settings: { brand: "slicer", app: "Slicer", task: "Edit slicer settings" },
-  slicer_filaments: { brand: "slicer", app: "Slicer", task: "Edit project filaments" },
-  slicer_objects: { brand: "slicer", app: "Slicer", task: "Edit plate objects" },
   slicer_slice: { brand: "slicer", app: "Slicer", task: "Slice model" },
   slicer_inspect: { brand: "slicer", app: "Slicer", task: "Inspect slice" },
   slicer_render: { brand: "slicer", app: "Slicer", task: "Render slice preview" },
@@ -58,6 +55,43 @@ const KNOWN_OCAD_TOOLS: Record<string, KnownTool> = {
     app: "Printers",
     task: "Check printers",
   },
+};
+
+const KNOWN_PANCAKESLICER_TOOLS: Record<string, KnownTool> = {
+  workspace: { brand: "slicer", app: "PancakeSlicer", task: "Manage workspace" },
+  projects: { brand: "slicer", app: "PancakeSlicer", task: "Manage slicer projects" },
+  list_profiles: { brand: "slicer", app: "PancakeSlicer", task: "List slicer profiles" },
+  resolve_profiles: { brand: "slicer", app: "PancakeSlicer", task: "Resolve slicer profiles" },
+  library: { brand: "slicer", app: "PancakeSlicer", task: "Manage library" },
+  printer_ams: { brand: "printer", app: "Printers", task: "Inspect printer AMS" },
+  fleet_overview: { brand: "printer", app: "Printers", task: "Check printer fleet" },
+  list_printers: { brand: "printer", app: "Printers", task: "List printers" },
+  printer_status: { brand: "printer", app: "Printers", task: "Check printer status" },
+  printer_preflight: { brand: "printer", app: "Printers", task: "Run printer preflight" },
+  printer_control: { brand: "printer", app: "Printers", task: "Control printer" },
+  printer_device: { brand: "printer", app: "Printers", task: "Control printer device" },
+  printer_macro: { brand: "printer", app: "Printers", task: "Run printer macro" },
+  printer_skip_objects: { brand: "printer", app: "Printers", task: "Skip print objects" },
+  printer_manage: { brand: "printer", app: "Printers", task: "Manage printers" },
+  camera_snapshot: { brand: "printer", app: "Printers", task: "Capture camera snapshot" },
+  printer_job_thumbnail: { brand: "printer", app: "Printers", task: "Fetch job thumbnail" },
+  slice_model: { brand: "slicer", app: "PancakeSlicer", task: "Slice model" },
+  get_job: { brand: "slicer", app: "PancakeSlicer", task: "Inspect slice job" },
+  list_jobs: { brand: "slicer", app: "PancakeSlicer", task: "List slice jobs" },
+  cancel_job: { brand: "slicer", app: "PancakeSlicer", task: "Cancel slice job" },
+  slice_inspect: { brand: "slicer", app: "PancakeSlicer", task: "Inspect slice" },
+  slice_compare: { brand: "slicer", app: "PancakeSlicer", task: "Compare slices" },
+  slice_render: { brand: "slicer", app: "PancakeSlicer", task: "Render slice preview" },
+  top_surfaces: { brand: "slicer", app: "PancakeSlicer", task: "Inspect top surfaces" },
+  stress_inspect: { brand: "slicer", app: "PancakeSlicer", task: "Inspect print stress" },
+  download_job: { brand: "slicer", app: "PancakeSlicer", task: "Download sliced file" },
+  send_job: { brand: "printer", app: "Printers", task: "Send print job" },
+  print_queue: { brand: "printer", app: "Printers", task: "Manage print queue" },
+  reprints: { brand: "printer", app: "Printers", task: "Manage reprints" },
+  settings: { brand: "slicer", app: "PancakeSlicer", task: "Manage slicer settings" },
+  tokens: { brand: "slicer", app: "PancakeSlicer", task: "Manage API tokens" },
+  status: { brand: "slicer", app: "PancakeSlicer", task: "Check slicer status" },
+  api: { brand: "slicer", app: "PancakeSlicer", task: "Call slicer API" },
 };
 
 const KNOWN_BUILTIN_TOOLS: Record<string, KnownTool> = {
@@ -94,7 +128,9 @@ function humanizeIdentifier(name: string): string {
 }
 
 function formatServerName(server: string): string {
-  if (server.toLowerCase() === "ocad") return "OCAD";
+  const lower = server.toLowerCase();
+  if (lower === "ocad") return "OCAD";
+  if (lower === "pancakeslicer") return "PancakeSlicer";
   return humanizeIdentifier(server);
 }
 
@@ -179,6 +215,24 @@ export function describeToolCall(
         rawName,
       };
     }
+  }
+
+  if (server === "pancakeslicer") {
+    const knownSlicer = KNOWN_PANCAKESLICER_TOOLS[shortName];
+    if (knownSlicer) {
+      return {
+        brand: knownSlicer.brand,
+        app: knownSlicer.app,
+        task: knownSlicer.task,
+        rawName,
+      };
+    }
+    return {
+      brand: "slicer",
+      app: "PancakeSlicer",
+      task: humanizeIdentifier(shortName),
+      rawName,
+    };
   }
 
   const knownBuiltin = KNOWN_BUILTIN_TOOLS[rawName];

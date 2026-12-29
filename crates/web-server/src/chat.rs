@@ -41,9 +41,6 @@ const FORWARDED_TOOL_INPUT_SUFFIXES: &[&str] = &[
     "set_viewport",
     "slicer_slice",
     "slicer_send_to_plate",
-    "slicer_settings",
-    "slicer_filaments",
-    "slicer_objects",
 ];
 
 fn should_forward_tool_input(tool_name: &str) -> bool {
@@ -427,7 +424,7 @@ fn parse_claude_jsonl_messages(content: &str) -> Vec<ChatThreadMessage> {
 }
 
 fn build_mcp_config(config: &AppConfig) -> Value {
-    let mut args = vec![
+    let args = vec![
         "--engine".to_string(),
         config.engine.to_string_lossy().into_owned(),
         "--lib".to_string(),
@@ -435,14 +432,40 @@ fn build_mcp_config(config: &AppConfig) -> Value {
         "--index".to_string(),
         config.index_path().to_string_lossy().into_owned(),
     ];
-    let _ = &mut args;
-    json!({
-        "mcpServers": {
-            "ocad": {
-                "command": config.mcp.to_string_lossy(),
-                "args": args
-            }
+    let mut servers = serde_json::Map::new();
+    servers.insert(
+        "ocad".to_string(),
+        json!({
+            "command": config.mcp.to_string_lossy(),
+            "args": args
+        }),
+    );
+    if let Some(url) = config
+        .pancake_url
+        .as_deref()
+        .map(|u| u.trim().trim_end_matches('/'))
+        .filter(|u| !u.is_empty())
+    {
+        let mut entry = serde_json::Map::new();
+        entry.insert("type".to_string(), Value::String("http".to_string()));
+        entry.insert("url".to_string(), Value::String(format!("{url}/mcp")));
+        if let Some(tok) = config
+            .pancake_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            entry.insert(
+                "headers".to_string(),
+                json!({
+                    "Authorization": format!("Bearer {tok}")
+                }),
+            );
         }
+        servers.insert("pancakeslicer".to_string(), Value::Object(entry));
+    }
+    json!({
+        "mcpServers": Value::Object(servers)
     })
 }
 
@@ -521,10 +544,7 @@ fn handle_stream_line(
                                     if let Some(input) = item.get("input") {
                                         let mut enriched = input.clone();
                                         if (name.ends_with("slicer_slice")
-                                            || name.ends_with("slicer_send_to_plate")
-                                            || name.ends_with("slicer_settings")
-                                            || name.ends_with("slicer_filaments")
-                                            || name.ends_with("slicer_objects"))
+                                            || name.ends_with("slicer_send_to_plate"))
                                             && enriched
                                                 .get("target")
                                                 .and_then(Value::as_str)
@@ -745,7 +765,7 @@ pub async fn send_chat_handler(
             .and_then(|p| p.pancake_project_id)
             .unwrap_or_else(|| format!("ocad-{}", crate::pancake::sanitize_id(&project_bg)));
         let sys_prompt = format!(
-            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). The foreground PancakeSlicer project ID is `{pancake_project_id}`. Call `slicer_project` to inspect the current foreground plate, printer, process, filaments, and settings before assuming what is loaded. Use `slicer_settings` to switch printer/process profiles or edit/reset process and machine settings, `slicer_filaments` to edit filament slots, filament overrides, or extruder assignments, and `slicer_objects` to transform, clone, rename, remove, or apply per-object settings to models on the plate. Prefer the UI session (`target: \"ui\"`, the default) when calling `slicer_slice` or `slicer_send_to_plate`; `slicer_slice` inherits foreground printer/process/filaments/settings unless overridden, merges updates non-destructively, and can re-slice the current foreground plate directly when `model`, `source`, and `sha256` are omitted. Use `target: \"headless\"` only when you intentionally want an isolated background run without changing the user's foreground model. Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
+            "You are working inside the OCAD project `{project_bg}` at `{}`. The active file is `{active_file}` (mode: {active_mode}). The foreground PancakeSlicer project ID is `{pancake_project_id}`. PancakeSlicer's native MCP server (`mcp__pancakeslicer__*`) is connected for inspecting, editing, and slicing the foreground project `{pancake_project_id}` (including `workspace`, `projects`, `list_profiles`, `resolve_profiles`, `library`, `printer_ams`, `slice_model`, and related tools). Use `mcp__ocad__slicer_send_to_plate` to render and upload OCAD/OpenSCAD models to the foreground plate. Edit files in this directory directly when making changes, and use the `mcp__ocad__*` tools when helpful. Before writing or restructuring a model, call the `dsl_guide` tool. You can switch the user's visible viewport tab between `design`, `slice`, and `print` with `mcp__ocad__set_viewport` (for example, switch to `slice` once slicing finishes).",
             project_dir.display()
         );
 
@@ -758,7 +778,7 @@ pub async fn send_chat_handler(
             "--permission-mode",
             "dontAsk",
             "--allowedTools",
-            "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,mcp__ocad__*",
+            "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,mcp__ocad__*,mcp__pancakeslicer__*",
             "--strict-mcp-config",
             "--append-system-prompt",
             &sys_prompt,
@@ -1012,8 +1032,48 @@ mod tests {
         assert!(should_forward_tool_input("mcp__ocad__set_viewport"));
         assert!(should_forward_tool_input("mcp__ocad__slicer_slice"));
         assert!(should_forward_tool_input("mcp__ocad__slicer_send_to_plate"));
+        assert!(!should_forward_tool_input("mcp__ocad__slicer_settings"));
+        assert!(!should_forward_tool_input("mcp__ocad__slicer_filaments"));
+        assert!(!should_forward_tool_input("mcp__ocad__slicer_objects"));
         assert!(!should_forward_tool_input("mcp__ocad__render"));
         assert!(!should_forward_tool_input("set_viewport_extra"));
+    }
+
+    #[test]
+    fn build_mcp_config_adds_pancakeslicer_http_server_when_configured() {
+        let mut cfg = test_config();
+        let without = build_mcp_config(&cfg);
+        assert!(without.pointer("/mcpServers/ocad").is_some());
+        assert!(without.pointer("/mcpServers/pancakeslicer").is_none());
+
+        cfg.pancake_token = Some("orphan-token".to_string());
+        let token_only = build_mcp_config(&cfg);
+        assert!(token_only.pointer("/mcpServers/pancakeslicer").is_none());
+
+        cfg.pancake_url = Some("http://localhost:8080/".to_string());
+        cfg.pancake_token = None;
+        let url_only = build_mcp_config(&cfg);
+        assert_eq!(
+            url_only.pointer("/mcpServers/pancakeslicer"),
+            Some(&json!({
+                "type": "http",
+                "url": "http://localhost:8080/mcp"
+            }))
+        );
+
+        cfg.pancake_url = Some("  http://localhost:8080///  ".to_string());
+        cfg.pancake_token = Some("  secret-tok  ".to_string());
+        let with_auth = build_mcp_config(&cfg);
+        assert_eq!(
+            with_auth.pointer("/mcpServers/pancakeslicer"),
+            Some(&json!({
+                "type": "http",
+                "url": "http://localhost:8080/mcp",
+                "headers": {
+                    "Authorization": "Bearer secret-tok"
+                }
+            }))
+        );
     }
 
     #[test]

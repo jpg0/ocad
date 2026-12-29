@@ -62,9 +62,6 @@ pub fn dispatch(
         "search_chats" => projects::search_chats(renderer, args).map(ToolResult::json),
         "slicer_status" => pancake::status(args).map(ToolResult::json),
         "slicer_project" => pancake::project(args).map(ToolResult::json),
-        "slicer_settings" => pancake::settings(args).map(ToolResult::json),
-        "slicer_filaments" => pancake::filaments(args).map(ToolResult::json),
-        "slicer_objects" => pancake::objects(args).map(ToolResult::json),
         "slicer_slice" => pancake::slice(renderer, args).map(ToolResult::json),
         "slicer_inspect" => pancake::inspect(args).map(ToolResult::json),
         "slicer_render" => pancake::render(args),
@@ -458,122 +455,6 @@ pub fn list(deg: f64) -> Value {
             plain_schema(
                 json!({
                     "project_id": { "type": "string", "description": "Optional PancakeSlicer project ID (defaults to PANCAKE_PROJECT_ID)." }
-                }),
-                vec![]
-            )
-        ),
-        tool(
-            "slicer_settings",
-            "Edit the foreground PancakeSlicer project's printer profile, process profile, process/machine setting overrides, or active plate index non-destructively (including unsetting or resetting dirty overrides).",
-            plain_schema(
-                json!({
-                    "project_id": { "type": "string", "description": "Optional PancakeSlicer project ID (defaults to PANCAKE_PROJECT_ID)." },
-                    "printer": { "type": "string", "description": "Switch the active printer profile." },
-                    "process": { "type": "string", "description": "Switch the active process profile." },
-                    "settings": { "type": "object", "description": "Process setting overrides to merge into `dirty.process` (e.g. layer_height, wall_loops, sparse_infill_density, enable_support)." },
-                    "machine_settings": { "type": "object", "description": "Machine setting overrides to merge into `dirty.machine`." },
-                    "unset": { "type": "array", "items": { "type": "string" }, "description": "Keys to remove from `dirty.process`." },
-                    "unset_machine": { "type": "array", "items": { "type": "string" }, "description": "Keys to remove from `dirty.machine`." },
-                    "reset_process": { "type": "boolean", "description": "Clear all `dirty.process` overrides before applying `settings` (default false)." },
-                    "reset_machine": { "type": "boolean", "description": "Clear all `dirty.machine` overrides before applying `machine_settings` (default false)." },
-                    "plate_index": { "type": "integer", "minimum": 1, "description": "Active 1-based plate index." }
-                }),
-                vec![]
-            )
-        ),
-        tool(
-            "slicer_objects",
-            "Edit objects and instances on the foreground PancakeSlicer build plate: transform (move, rotate, scale), set per-object print settings, clone copies, rename, or remove objects/instances.",
-            plain_schema(
-                json!({
-                    "project_id": { "type": "string", "description": "Optional PancakeSlicer project ID (defaults to PANCAKE_PROJECT_ID)." },
-                    "action": {
-                        "type": "string",
-                        "enum": ["transform", "set_settings", "clone", "remove", "rename"],
-                        "description": "Object operation to perform."
-                    },
-                    "object": {
-                        "type": ["integer", "string"],
-                        "description": "Target object ID or name; omit to target all objects on the plate."
-                    },
-                    "instance_id": {
-                        "type": "integer",
-                        "description": "Optional instance ID for transform, clone, or remove."
-                    },
-                    "x": { "type": "number", "description": "Build-plate X position in mm (for transform)." },
-                    "y": { "type": "number", "description": "Build-plate Y position in mm (for transform)." },
-                    "rot_x": { "type": "number", "description": "X rotation in degrees (for transform)." },
-                    "rot_y": { "type": "number", "description": "Y rotation in degrees (for transform)." },
-                    "rot_z": { "type": "number", "description": "Z rotation in degrees (for transform)." },
-                    "scale": {
-                        "oneOf": [
-                            { "type": "number" },
-                            { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
-                        ],
-                        "description": "Uniform scale factor or [sx, sy, sz] (for transform)."
-                    },
-                    "settings": { "type": "object", "description": "Per-object setting overrides to merge (for set_settings)." },
-                    "unset": { "type": "array", "items": { "type": "string" }, "description": "Per-object setting keys to remove (for set_settings)." },
-                    "replace": { "type": "boolean", "description": "Replace existing per-object settings instead of merging (for set_settings)." },
-                    "count": { "type": "integer", "minimum": 1, "description": "Number of duplicate instances to add (for clone, default 1)." },
-                    "spacing_x": { "type": "number", "description": "X offset in mm between cloned instances (default 25)." },
-                    "spacing_y": { "type": "number", "description": "Y offset in mm between cloned instances (default 0)." },
-                    "name": { "type": "string", "description": "New object name (for rename)." }
-                }),
-                vec!["action"]
-            )
-        ),
-        tool(
-            "slicer_filaments",
-            "Edit the foreground PancakeSlicer project's filaments non-destructively: set filament slot profiles, merge or replace per-slot filament setting overrides (e.g. colour, temperatures, flow ratio), and assign build-plate objects to 1-based extruder/filament slots.",
-            plain_schema(
-                json!({
-                    "project_id": { "type": "string", "description": "Optional PancakeSlicer project ID (defaults to PANCAKE_PROJECT_ID)." },
-                    "filaments": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Replace the project's ordered list of filament profile names (slots 1..N)."
-                    },
-                    "slot": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "1-based filament slot index to update with `profile` and/or `settings`."
-                    },
-                    "profile": {
-                        "type": "string",
-                        "description": "Filament profile name for `slot` (e.g. from `slicer_status`)."
-                    },
-                    "settings": {
-                        "type": "object",
-                        "description": "Filament parameter overrides to merge into `filamentEdits` for `slot` (e.g. filament_colour, nozzle_temperature, hot_plate_temp)."
-                    },
-                    "filament_edits": {
-                        "type": "object",
-                        "description": "Map of 0-based slot keys (e.g. \"0\", \"1\") to filament setting override objects."
-                    },
-                    "replace_edits": {
-                        "type": "boolean",
-                        "description": "Replace existing edits for the target slot or all slots instead of merging (default false)."
-                    },
-                    "assignments": {
-                        "type": "array",
-                        "description": "Assign objects on the plate to 1-based extruder/filament slots.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "object": {
-                                    "type": ["integer", "string"],
-                                    "description": "Object id or name to assign; omit to assign all objects on the plate."
-                                },
-                                "extruder": {
-                                    "type": "integer",
-                                    "minimum": 1,
-                                    "description": "1-based filament slot / extruder index."
-                                }
-                            },
-                            "required": ["extruder"]
-                        }
-                    }
                 }),
                 vec![]
             )

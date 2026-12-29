@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::pancake::http::{self, url_encode, HttpResponse};
 pub use crate::pancake::sync::{
-    PancakeTransport, ProjectSyncRequest, SliceOverrides,
+    LibraryPrinter, PancakeTransport, ProjectSyncRequest, SliceOverrides,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -122,6 +122,11 @@ impl PancakeClient {
 
     pub fn printers(&self) -> Result<Value> {
         self.request_json("GET", "/api/v1/printers", &[], None, DEFAULT_READ_TIMEOUT)
+    }
+
+    pub fn list_library_printers(&self) -> Result<Vec<LibraryPrinter>> {
+        let value = self.request_json("GET", "/api/library", &[], None, DEFAULT_READ_TIMEOUT)?;
+        Ok(parse_library_printers(&value))
     }
 
     pub fn processes(&self) -> Result<Value> {
@@ -297,6 +302,53 @@ impl PancakeTransport for PancakeClient {
     fn put_project(&self, id: &str, body: &Value, session_id: &str) -> Result<Value> {
         PancakeClient::put_project(self, id, body, session_id)
     }
+
+    fn list_library_printers(&self) -> Result<Vec<LibraryPrinter>> {
+        PancakeClient::list_library_printers(self)
+    }
+}
+
+fn is_archived(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|v| v != 0.0),
+        Some(_) => true,
+    }
+}
+
+pub fn parse_library_printers(value: &Value) -> Vec<LibraryPrinter> {
+    let printers = value
+        .get("document")
+        .and_then(|d| d.get("printers"))
+        .and_then(Value::as_array)
+        .or_else(|| value.get("printers").and_then(Value::as_array))
+        .or_else(|| value.as_array());
+
+    let Some(printers) = printers else {
+        return Vec::new();
+    };
+
+    printers
+        .iter()
+        .filter_map(|item| {
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let archived = is_archived(item.get("archived"));
+            Some(LibraryPrinter { id, name, archived })
+        })
+        .collect()
 }
 
 pub fn slice_state(value: &Value) -> &str {
@@ -558,6 +610,35 @@ mod tests {
         let client = PancakeClient::new("http://127.0.0.1:1", None);
         let err = client.api_passthrough("GET", "/other/path", None).unwrap_err();
         assert!(err.to_string().contains("/api/"));
+    }
+
+    #[test]
+    fn lists_library_printers_from_api_library() {
+        let (url, handle) = spawn_mock(vec![(
+            200,
+            "application/json",
+            br#"{"document":{"printers":[{"id":"printer:old","name":"Old Printer","archived":"2026-01-01T00:00:00Z"},{"id":"printer:p1s","name":"Bambu Lab P1S"}]},"problems":{},"notices":[]}"#.to_vec(),
+        )]);
+        let client = PancakeClient::new(url, None);
+        let printers = client.list_library_printers().unwrap();
+        assert_eq!(
+            printers,
+            vec![
+                LibraryPrinter {
+                    id: "printer:old".to_string(),
+                    name: "Old Printer".to_string(),
+                    archived: true,
+                },
+                LibraryPrinter {
+                    id: "printer:p1s".to_string(),
+                    name: "Bambu Lab P1S".to_string(),
+                    archived: false,
+                },
+            ]
+        );
+
+        let reqs = handle.join().unwrap();
+        assert!(reqs[0].head.starts_with("GET /api/library HTTP/1.1\r\n"));
     }
 
     #[test]

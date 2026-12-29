@@ -88,6 +88,7 @@ pub trait PancakeTransport: Send + Sync {
     fn put_asset<'a>(&'a self, asset_key: &'a str, bytes: &'a [u8]) -> BoxFuture<'a, Result<()>>;
     fn take_lease<'a>(&'a self, project_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>>;
     fn get_project<'a>(&'a self, project_id: &'a str) -> BoxFuture<'a, Option<Value>>;
+    fn resolve_printer_id<'a>(&'a self, requested: Option<&'a str>) -> BoxFuture<'a, Option<String>>;
     fn put_project<'a>(
         &'a self,
         project_id: &'a str,
@@ -185,6 +186,17 @@ impl PancakeTransport for HttpPancakeTransport<'_> {
         })
     }
 
+    fn resolve_printer_id<'a>(&'a self, requested: Option<&'a str>) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let library_url = format!("{}/api/library", self.base);
+            let library = match self.apply_auth(self.http.get(&library_url)).send().await {
+                Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok()?,
+                _ => return None,
+            };
+            resolve_printer_id_from_library(&library, requested)
+        })
+    }
+
     fn put_project<'a>(
         &'a self,
         project_id: &'a str,
@@ -208,6 +220,114 @@ impl PancakeTransport for HttpPancakeTransport<'_> {
             Ok(())
         })
     }
+}
+
+fn is_archived(record: &Value) -> bool {
+    match record.get("archived") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(_) => true,
+    }
+}
+
+pub fn resolve_printer_id_from_library(library: &Value, requested: Option<&str>) -> Option<String> {
+    let printers = library
+        .get("document")
+        .and_then(|d| d.get("printers"))
+        .or_else(|| library.get("printers"))
+        .or_else(|| library.get("items"))
+        .and_then(Value::as_array)?;
+
+    let live: Vec<&Value> = printers
+        .iter()
+        .filter(|p| {
+            !is_archived(p)
+                && p.get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|id| !id.is_empty())
+        })
+        .collect();
+
+    if live.is_empty() {
+        return None;
+    }
+
+    let id_of = |p: &&Value| {
+        p.get("id")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+    };
+
+    let Some(needle) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+        return live.first().and_then(id_of);
+    };
+
+    if let Some(p) = live
+        .iter()
+        .find(|p| p.get("id").and_then(Value::as_str).map(str::trim) == Some(needle))
+    {
+        return id_of(p);
+    }
+
+    if let Some(p) = live.iter().find(|p| {
+        p.get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|n| n.eq_ignore_ascii_case(needle))
+    }) {
+        return id_of(p);
+    }
+
+    if let Some(p) = live.iter().find(|p| {
+        p.get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|m| m.eq_ignore_ascii_case(needle))
+    }) {
+        return id_of(p);
+    }
+
+    if let Some(p) = live.iter().find(|p| {
+        p.get("nozzles")
+            .and_then(Value::as_array)
+            .is_some_and(|nozzles| {
+                nozzles.iter().any(|n| {
+                    n.get("variant")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|v| v.eq_ignore_ascii_case(needle))
+                })
+            })
+    }) {
+        return id_of(p);
+    }
+
+    let lower = needle.to_ascii_lowercase();
+    if let Some(p) = live.iter().find(|p| {
+        let name_hit = p
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.to_ascii_lowercase().contains(&lower));
+        let model_hit = p
+            .get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.to_ascii_lowercase().contains(&lower));
+        let variant_hit = p
+            .get("nozzles")
+            .and_then(Value::as_array)
+            .is_some_and(|nozzles| {
+                nozzles.iter().any(|n| {
+                    n.get("variant")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v.to_ascii_lowercase().contains(&lower))
+                })
+            });
+        name_hit || model_hit || variant_hit
+    }) {
+        return id_of(p);
+    }
+
+    None
 }
 
 fn project_revision(value: &Value) -> u64 {
@@ -492,8 +612,41 @@ async fn try_sync_project<T: PancakeTransport + ?Sized>(
         .await?;
     let existing = transport.get_project(pancake_project_id).await;
     let expected_revision = existing.as_ref().map(project_revision).unwrap_or(0);
+    let override_printer = req
+        .overrides
+        .printer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let existing_printer = existing
+        .as_ref()
+        .and_then(|v| v.get("record").or(Some(v)))
+        .and_then(|r| r.get("doc"))
+        .and_then(|d| d.get("printer"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let resolved_printer = match (override_printer, existing_printer) {
+        (Some(requested), _) => transport.resolve_printer_id(Some(requested)).await,
+        (None, None) => transport.resolve_printer_id(None).await,
+        (None, Some(current)) => match transport.resolve_printer_id(Some(current)).await {
+            Some(id) => Some(id),
+            None => transport.resolve_printer_id(None).await,
+        },
+    };
+
+    let effective_overrides = resolved_printer.map(|printer_id| {
+        let mut overrides = req.overrides.clone();
+        overrides.printer = Some(printer_id);
+        overrides
+    });
+    let effective_req = ProjectSyncRequest {
+        overrides: effective_overrides.as_ref().unwrap_or(req.overrides),
+        ..*req
+    };
     let payload = build_project_record(
-        req,
+        &effective_req,
         existing.as_ref(),
         pancake_project_id,
         &asset_key,
@@ -1190,6 +1343,8 @@ mod tests {
     struct InMemoryTransport {
         steps: Mutex<Vec<String>>,
         revision: u64,
+        existing_project: Option<Value>,
+        library: Option<Value>,
         fail_upload: Option<String>,
         fail_put_project: Option<String>,
         captured_payload: Mutex<Option<Value>>,
@@ -1200,6 +1355,8 @@ mod tests {
             Self {
                 steps: Mutex::new(Vec::new()),
                 revision,
+                existing_project: None,
+                library: None,
                 fail_upload: None,
                 fail_put_project: None,
                 captured_payload: Mutex::new(None),
@@ -1252,7 +1409,26 @@ mod tests {
                     .lock()
                     .expect("lock")
                     .push(format!("get_rev:{project_id}"));
-                Some(json!({ "revision": self.revision }))
+                Some(
+                    self.existing_project
+                        .clone()
+                        .unwrap_or_else(|| json!({ "revision": self.revision })),
+                )
+            })
+        }
+
+        fn resolve_printer_id<'a>(
+            &'a self,
+            requested: Option<&'a str>,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async move {
+                self.steps.lock().expect("lock").push(format!(
+                    "resolve_printer:{}",
+                    requested.unwrap_or("<default>")
+                ));
+                self.library
+                    .as_ref()
+                    .and_then(|lib| resolve_printer_id_from_library(lib, requested))
             })
         }
 
@@ -1307,6 +1483,7 @@ mod tests {
                 "put_asset:ocad-my-project-abcdef123456.stl",
                 "lease:custom-id:ocad-web-sync",
                 "get_rev:custom-id",
+                "resolve_printer:P1S",
                 "put_project:custom-id:ocad-web-sync",
             ]
         );
@@ -1353,5 +1530,273 @@ mod tests {
         assert!(res.pancake_project_id.is_none());
         assert_eq!(res.slicer_url, "/slicer/");
         assert!(res.warning.unwrap_or_default().contains("rejected"));
+    }
+
+    #[test]
+    fn resolve_printer_id_from_library_skips_archived_and_matches_names() {
+        let lib = json!({
+            "document": {
+                "printers": [
+                    {
+                        "id": "printer:old-archived",
+                        "name": "Bambu Lab P1S",
+                        "model": "Bambu Lab P1S",
+                        "archived": { "at": 1700000000, "operationId": "op-1" },
+                        "nozzles": [{ "variant": "Bambu Lab P1S 0.4 nozzle", "diameter": 0.4 }]
+                    },
+                    {
+                        "id": "printer:live-p1s",
+                        "name": "Desk P1S",
+                        "model": "Bambu Lab P1S",
+                        "nozzles": [{ "variant": "Bambu Lab P1S 0.4 nozzle", "diameter": 0.4 }]
+                    },
+                    {
+                        "id": "printer:live-a1",
+                        "name": "A1 Mini",
+                        "model": "Bambu Lab A1 mini",
+                        "nozzles": [{ "variant": "Bambu Lab A1 mini 0.4 nozzle", "diameter": 0.4 }]
+                    }
+                ]
+            }
+        });
+
+        assert_eq!(
+            resolve_printer_id_from_library(&lib, None).as_deref(),
+            Some("printer:live-p1s")
+        );
+        assert_eq!(
+            resolve_printer_id_from_library(&lib, Some("printer:live-a1")).as_deref(),
+            Some("printer:live-a1")
+        );
+        assert_eq!(
+            resolve_printer_id_from_library(&lib, Some("printer:old-archived")),
+            None
+        );
+        assert_eq!(
+            resolve_printer_id_from_library(&lib, Some("desk p1s")).as_deref(),
+            Some("printer:live-p1s")
+        );
+        assert_eq!(
+            resolve_printer_id_from_library(&lib, Some("Bambu Lab A1 mini 0.4 nozzle")).as_deref(),
+            Some("printer:live-a1")
+        );
+        assert_eq!(
+            resolve_printer_id_from_library(&lib, Some("P1S")).as_deref(),
+            Some("printer:live-p1s")
+        );
+        assert_eq!(
+            resolve_printer_id_from_library(&lib, Some("Nonexistent Printer")),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_project_with_resolves_default_and_display_name_printer_ids() {
+        let library = json!({
+            "document": {
+                "printers": [
+                    {
+                        "id": "printer:archived-1",
+                        "name": "Retired",
+                        "archived": true
+                    },
+                    {
+                        "id": "printer:p1s-001",
+                        "name": "Workshop P1S",
+                        "model": "Bambu Lab P1S",
+                        "nozzles": [{ "variant": "Bambu Lab P1S 0.4 nozzle", "diameter": 0.4 }]
+                    },
+                    {
+                        "id": "printer:x1c-002",
+                        "name": "Office X1C",
+                        "model": "Bambu Lab X1 Carbon",
+                        "nozzles": [{ "variant": "Bambu Lab X1 Carbon 0.4 nozzle", "diameter": 0.4 }]
+                    }
+                ]
+            }
+        });
+
+        let mut transport_default = InMemoryTransport::ok(0);
+        transport_default.library = Some(library.clone());
+        let req_default = ProjectSyncRequest {
+            project_id: "new-proj",
+            project_name: "New Proj",
+            existing_pancake_id: None,
+            bytes: b"solid a",
+            ext: "stl",
+            sha256: "111122223333",
+            triangles: 10,
+            overrides: &SliceOverrides::default(),
+        };
+        sync_project_with(&transport_default, &req_default)
+            .await
+            .expect("sync default");
+        let payload_default = transport_default
+            .captured_payload
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("payload");
+        assert_eq!(
+            payload_default["record"]["doc"]["printer"],
+            json!("printer:p1s-001")
+        );
+
+        let mut transport_named = InMemoryTransport::ok(1);
+        transport_named.library = Some(library.clone());
+        let req_named = ProjectSyncRequest {
+            project_id: "named-proj",
+            project_name: "Named Proj",
+            existing_pancake_id: None,
+            bytes: b"solid b",
+            ext: "stl",
+            sha256: "444455556666",
+            triangles: 10,
+            overrides: &SliceOverrides {
+                printer: Some("Office X1C".to_string()),
+                process: None,
+                settings: None,
+            },
+        };
+        sync_project_with(&transport_named, &req_named)
+            .await
+            .expect("sync named");
+        let payload_named = transport_named
+            .captured_payload
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("payload");
+        assert_eq!(
+            payload_named["record"]["doc"]["printer"],
+            json!("printer:x1c-002")
+        );
+
+        let mut transport_stale = InMemoryTransport::ok(2);
+        transport_stale.library = Some(library);
+        transport_stale.existing_project = Some(json!({
+            "revision": 2,
+            "record": {
+                "meta": { "id": "ocad-stale-proj", "revision": 2 },
+                "doc": {
+                    "printer": "printer:archived-1",
+                    "objects": []
+                }
+            }
+        }));
+        let req_stale = ProjectSyncRequest {
+            project_id: "stale-proj",
+            project_name: "Stale Proj",
+            existing_pancake_id: None,
+            bytes: b"solid c",
+            ext: "stl",
+            sha256: "777788889999",
+            triangles: 10,
+            overrides: &SliceOverrides::default(),
+        };
+        sync_project_with(&transport_stale, &req_stale)
+            .await
+            .expect("sync stale");
+        let payload_stale = transport_stale
+            .captured_payload
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("payload");
+        assert_eq!(
+            payload_stale["record"]["doc"]["printer"],
+            json!("printer:p1s-001")
+        );
+    }
+
+    #[tokio::test]
+    async fn http_transport_resolves_printer_id_from_library_endpoint() {
+        let saw_doc = Arc::new(Mutex::new(None::<Value>));
+        let saw_doc_clone = Arc::clone(&saw_doc);
+
+        let mock = Router::new()
+            .route(
+                "/api/v1/files",
+                post(|| async { (StatusCode::OK, Json(json!({ "ok": true }))) }),
+            )
+            .route(
+                "/api/assets/{key}",
+                put(|| async { (StatusCode::OK, Json(json!({ "ok": true }))) }),
+            )
+            .route(
+                "/api/project-leases/{id}",
+                post(|| async { (StatusCode::OK, Json(json!({ "ok": true }))) }),
+            )
+            .route(
+                "/api/library",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "document": {
+                                "printers": [
+                                    {
+                                        "id": "printer:p1s-live",
+                                        "name": "Bambu Lab P1S",
+                                        "model": "Bambu Lab P1S",
+                                        "nozzles": [{ "variant": "Bambu Lab P1S 0.4 nozzle", "diameter": 0.4 }]
+                                    }
+                                ]
+                            },
+                            "problems": {},
+                            "notices": []
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/projects/{id}",
+                get(|| async { StatusCode::NOT_FOUND }).put(move |Json(body): Json<Value>| {
+                    let doc = Arc::clone(&saw_doc_clone);
+                    async move {
+                        *doc.lock().expect("lock") = body
+                            .get("record")
+                            .and_then(|r| r.get("doc"))
+                            .cloned();
+                        (StatusCode::OK, Json(json!({ "revision": 1 })))
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock).await;
+        });
+
+        let dir = unique_temp_dir("sync-library");
+        let cfg = test_config(&dir, Some(format!("http://{addr}")), None);
+        let client = PancakeClient::new(&cfg);
+        let bytes = b"solid lib";
+        let sha = sha256_hex(bytes);
+
+        let res = client
+            .upload_and_sync_project(&ProjectSyncRequest {
+                project_id: "fresh",
+                project_name: "Fresh",
+                existing_pancake_id: None,
+                bytes,
+                ext: "stl",
+                sha256: &sha,
+                triangles: 8,
+                overrides: &SliceOverrides::default(),
+            })
+            .await
+            .expect("sync ok");
+
+        assert!(res.warning.is_none());
+        let doc = saw_doc.lock().expect("lock").clone().expect("doc captured");
+        assert_eq!(
+            doc.get("printer").and_then(Value::as_str),
+            Some("printer:p1s-live")
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
