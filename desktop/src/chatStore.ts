@@ -117,6 +117,18 @@ export function reduceChatEvent(
             },
           });
         }
+      } else if (
+        event.name.endsWith("__slice_model") ||
+        (event.name.endsWith("__workspace") && event.input?.action === "slice")
+      ) {
+        effects.push({
+          type: "queueSlicerRefresh",
+          projectId,
+          request: {
+            pancakeProjectId: extractPancakeProjectId(event.input),
+            autoSlice: true,
+          },
+        });
       } else if (event.name.endsWith("set_viewport")) {
         const mode = event.input?.mode;
         if (mode === "design" || mode === "slice" || mode === "print") {

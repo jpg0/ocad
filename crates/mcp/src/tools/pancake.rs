@@ -414,8 +414,7 @@ fn slice_with_transport<T: PancakeTransport + ?Sized>(
         if let Some((label, bytes)) = exported_model.as_ref() {
             let stem = safe_stem(label);
             let sha = primary_sha256.as_deref().unwrap_or("model");
-            let short_len = sha.len().min(12);
-            let asset_key = format!("{project_id}-{}.{format}", &sha[..short_len]);
+            let asset_key = format!("sha256-{sha}");
             let req = ProjectSyncRequest {
                 project_id,
                 model_name: &stem,
@@ -580,9 +579,19 @@ fn send_to_plate_with_transport<T: PancakeTransport + ?Sized>(
     let ui_target = use_ui_target(args)?;
     let stem = safe_stem(label);
     let stamp = unique_stamp();
-    let asset_key = optional_str(args, "asset_key")
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{stem}-{stamp}.stl"));
+    let asset_key = match optional_str(args, "asset_key") {
+        Some(key) => key.to_string(),
+        None => transport
+            .upload_file(bytes)
+            .ok()
+            .and_then(|v| {
+                v.get("sha256")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(|sha| format!("sha256-{sha}"))
+            })
+            .unwrap_or_else(|| format!("{stem}-{stamp}.stl")),
+    };
     let project_id = optional_str(args, "project_id")
         .map(str::to_string)
         .or_else(|| if ui_target { env_project_id() } else { None })
@@ -1005,7 +1014,7 @@ mod tests {
         let steps = fake.steps.borrow().clone();
         assert_eq!(steps[0], "get_project:ui-proj");
         assert_eq!(steps[1], "upload");
-        assert!(steps[2].starts_with("put_asset:ui-proj-deadbeef1234.stl"));
+        assert_eq!(steps[2], "put_asset:sha256-deadbeef12345678");
         assert!(steps[3].starts_with("lease:ui-proj:"));
         assert_eq!(steps[4], "get_project:ui-proj");
         assert!(steps[5].starts_with("put_project:ui-proj:"));

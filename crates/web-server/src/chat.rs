@@ -41,6 +41,8 @@ const FORWARDED_TOOL_INPUT_SUFFIXES: &[&str] = &[
     "set_viewport",
     "slicer_slice",
     "slicer_send_to_plate",
+    "__slice_model",
+    "__workspace",
 ];
 
 fn should_forward_tool_input(tool_name: &str) -> bool {
@@ -543,15 +545,18 @@ fn handle_stream_line(
                                 let payload = if should_forward_tool_input(name) {
                                     if let Some(input) = item.get("input") {
                                         let mut enriched = input.clone();
-                                        if (name.ends_with("slicer_slice")
+                                        let is_ocad_slicer = (name.ends_with("slicer_slice")
                                             || name.ends_with("slicer_send_to_plate"))
                                             && enriched
                                                 .get("target")
                                                 .and_then(Value::as_str)
-                                                != Some("headless")
-                                        {
+                                                != Some("headless");
+                                        let is_pancake_slicer = name.ends_with("__slice_model")
+                                            || name.ends_with("__workspace");
+                                        if is_ocad_slicer || is_pancake_slicer {
                                             let effective_pid = enriched
                                                 .get("project_id")
+                                                .or_else(|| enriched.get("project"))
                                                 .and_then(Value::as_str)
                                                 .map(str::trim)
                                                 .filter(|s| !s.is_empty())
@@ -563,7 +568,9 @@ fn handle_stream_line(
                                                     Value::String(effective_pid.clone()),
                                                 );
                                             }
-                                            *synced_pancake_id = Some(effective_pid);
+                                            if is_ocad_slicer {
+                                                *synced_pancake_id = Some(effective_pid);
+                                            }
                                         }
                                         json!({ "type": "tool", "name": name, "input": enriched })
                                     } else {

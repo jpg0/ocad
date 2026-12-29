@@ -598,13 +598,11 @@ pub async fn sync_project_with<T: PancakeTransport + ?Sized>(
 
 async fn try_sync_project<T: PancakeTransport + ?Sized>(
     transport: &T,
-    sanitized_project: &str,
+    _sanitized_project: &str,
     pancake_project_id: &str,
     req: &ProjectSyncRequest<'_>,
 ) -> Result<()> {
-    let short_len = req.sha256.len().min(12);
-    let short_sha = &req.sha256[..short_len];
-    let asset_key = format!("ocad-{sanitized_project}-{short_sha}.{}", req.ext);
+    let asset_key = format!("sha256-{}", req.sha256);
 
     transport.put_asset(&asset_key, req.bytes).await?;
     transport
@@ -1480,7 +1478,7 @@ mod tests {
             steps,
             vec![
                 "upload",
-                "put_asset:ocad-my-project-abcdef123456.stl",
+                "put_asset:sha256-abcdef1234567890",
                 "lease:custom-id:ocad-web-sync",
                 "get_rev:custom-id",
                 "resolve_printer:P1S",
@@ -1500,10 +1498,10 @@ mod tests {
         assert_eq!(payload["record"]["doc"]["process"], Value::Null);
         assert_eq!(
             payload["record"]["doc"]["objects"][0]["source"],
-            json!("ocad-my-project-abcdef123456.stl")
+            json!("sha256-abcdef1234567890")
         );
         assert_eq!(
-            payload["record"]["doc"]["files"]["ocad-my-project-abcdef123456.stl"],
+            payload["record"]["doc"]["files"]["sha256-abcdef1234567890"],
             json!("Bracket.stl")
         );
     }
